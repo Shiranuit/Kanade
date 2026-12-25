@@ -66,6 +66,9 @@ pub struct Pattern {
     pub name: String,
     pub length: f64,
     pub notes: Vec<Note>,
+    /// The theme of the collection it was made from.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme: Option<String>,
 }
 
 impl Pattern {
@@ -518,6 +521,9 @@ pub struct Project {
     /// Ways to export this song.
     #[serde(default)]
     pub recipes: Vec<Recipe>,
+    /// The style sheet of its collection that it follows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
     #[serde(default)]
     pub scenes: Vec<Scene>,
     #[serde(default)]
@@ -541,7 +547,7 @@ impl Default for Project {
             key: None,
             tracks: vec![master],
             layers: vec![],
-            recipes: vec![], scenes: vec![], runs: vec![],
+            recipes: vec![], style: None, scenes: vec![], runs: vec![],
             patterns: vec![],
             clips: vec![],
             comments: vec![],
@@ -736,12 +742,17 @@ impl Project {
 
     pub fn add_pattern(&mut self, name: &str, length: f64) -> Id {
         let id = self.new_id();
-        self.patterns.push(Arc::new(Pattern { id, name: name.into(), length, notes: vec![] }));
+        self.patterns.push(Arc::new(Pattern { id, name: name.into(), length, notes: vec![], theme: None }));
         id
     }
     /// `name`, or `name 2` and so on when that is taken.
     pub fn free_name(&self, name: &str) -> String {
         std::iter::once(name.to_owned()).chain((2..).map(|n| format!("{name} {n}"))).find(|n| !self.patterns.iter().any(|q| q.name == *n)).unwrap_or_default()
+    }
+
+    /// The same for tracks.
+    pub fn free_track_name(&self, name: &str) -> String {
+        std::iter::once(name.to_owned()).chain((2..).map(|n| format!("{name} {n}"))).find(|n| !self.tracks.iter().any(|t| t.name == *n)).unwrap_or_default()
     }
 
     pub fn add_clip(&mut self, track: Id, start: f64, length: f64, content: Content) -> Result<Id> {

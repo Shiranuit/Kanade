@@ -163,9 +163,8 @@ impl Key {
     pub fn contains(self, pitch: u8) -> bool {
         self.scale.steps().contains(&((pitch + 12 - self.root % 12) % 12))
     }
-    /// Is this key usually written with flats?
-    pub fn flats(self) -> bool {
-        // The major key with the same notes, or for short scales with the closest ones.
+    /// The root of the major key with the same notes, or for short scales with the closest ones.
+    pub fn major(self) -> u8 {
         let up = match self.scale {
             Scale::Major | Scale::MajorPentatonic | Scale::WholeTone => 0,
             Scale::Lydian => 7,
@@ -175,8 +174,11 @@ impl Key {
             Scale::Phrygian | Scale::PhrygianDominant | Scale::In | Scale::Insen => 8,
             Scale::Locrian => 1,
         };
-        let major = (self.root + up) % 12;
-        matches!(major, 5 | 10 | 3 | 8 | 1)
+        (self.root + up) % 12
+    }
+    /// Is this key usually written with flats?
+    pub fn flats(self) -> bool {
+        matches!(self.major(), 5 | 10 | 3 | 8 | 1)
     }
     pub fn name(self) -> String {
         format!("{} {}", pitch_class_name(self.root, self.flats()), self.scale.name())

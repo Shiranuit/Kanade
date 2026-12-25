@@ -30,7 +30,7 @@ use crate::{Studio, View, mapping};
 const GUIDE: &str = "Kanade is a music studio. Several songs can be open at once, and several agents can work at the same time: every tool takes `song`, the number that song_create, song_open or songs_list gives. Work only on your own song unless asked otherwise.
 
 HOW A SONG IS BUILT
-Each track has one sound, one level and its own effects: an instrument, or recordings. Patterns hold notes; a pattern placed on a track is played by that track's instrument. Shared tracks only collect sound from others, such as one reverb (\"Hall\") that several tracks send to; everything ends in \"Master\". Tracks can be grouped into layers, such as rhythm, melody or voices, to be heard, levelled and exported as one. Scenes are named states of the layers, such as calm or full, and can follow each other in a run. Times are in beats (quarter notes) from 0; levels in dB; pan from -1 to 1. Things can be named by their number or by their exact name.
+Each track has one sound, one level and its own effects: an instrument, or recordings. Patterns hold notes; a pattern placed on a track is played by that track's instrument. Shared tracks only collect sound from others, such as one reverb (\"Hall\") that several tracks send to; everything ends in \"Master\". Tracks can be grouped into layers, such as rhythm, melody or voices, to be heard, levelled and exported as one. Scenes are named states of the layers, such as calm or full, and can follow each other in a run. A collection is a folder of songs that share themes, sounds and style sheets. Times are in beats (quarter notes) from 0; levels in dB; pan from -1 to 1. Things can be named by their number or by their exact name.
 
 NOTES
 Melody text: `D5:1.5 E5:.5 | F5 r:2 A5@110 [D4 F4 A4]:4`. A note, `:` length in beats (kept until changed), `@` strength 1-127 for that note, `r` a rest, [ ] a chord, `|` only for reading. C4 is middle C (60).
@@ -222,6 +222,130 @@ pub struct SongChange {
     pub loop_beats: Option<Vec<f64>>,
     /// Forget an export recipe.
     pub remove_recipe: Option<String>,
+    /// Style sheet of its collection to follow; `check` compares with it. "" for none.
+    pub style: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CollectionRead {
+    /// Folder of the collection. Or give a song that lies in it.
+    pub folder: Option<PathBuf>,
+    /// Also says which songs go well after this one.
+    pub song: Option<SongId>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct KeepTheme {
+    /// Pattern of `song`.
+    pub pattern: Which,
+    pub name: String,
+    #[serde(default)]
+    pub about: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct KeepSound {
+    /// Track of `song`: its instrument with settings, effects, level and pan.
+    pub track: Which,
+    pub name: String,
+    #[serde(default)]
+    pub about: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct StyleSet {
+    pub name: String,
+    pub about: Option<String>,
+    /// Begin with what `song` is like: tempo, scale, instruments, loudness and tone.
+    #[serde(default)]
+    pub like_song: bool,
+    /// Slowest and fastest, in beats per minute.
+    pub tempo: Option<[f64; 2]>,
+    /// Scales such as "minor", or whole keys such as "D minor".
+    pub keys: Option<Vec<String>>,
+    pub beats_per_bar: Option<u32>,
+    /// Words, one of which is in the name of every track, instrument or sound file, such as "strings".
+    pub instruments: Option<Vec<String>>,
+    /// Words that must not appear there.
+    pub avoid: Option<Vec<String>>,
+    /// Quietest and loudest, in LUFS.
+    pub loudness: Option<[f64; 2]>,
+    /// Energy in the seven regions of hearing in dB, as `listen` gives them.
+    pub tone: Option<[f32; 7]>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Shared {
+    Theme,
+    Style,
+    Sound,
+    Recipe,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct Forget {
+    pub kind: Shared,
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CollectionChange {
+    /// Folder of the collection. Not needed when `song` lies in it.
+    pub folder: Option<PathBuf>,
+    /// Song that something is kept from.
+    pub song: Option<SongId>,
+    /// Make `folder` a collection.
+    #[serde(default)]
+    pub create: bool,
+    pub name: Option<String>,
+    pub notes: Option<String>,
+    /// Keep a melody, to use in other songs. Replaces the theme with this name.
+    pub keep_theme: Option<KeepTheme>,
+    pub keep_sound: Option<KeepSound>,
+    /// Name of an export recipe of `song` to keep for all songs.
+    pub keep_recipe: Option<String>,
+    /// Make or change a style sheet; only what is given changes.
+    pub style: Option<StyleSet>,
+    pub remove: Option<Forget>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CollectionPlace {
+    pub song: SongId,
+    /// Folder of the collection, for a song that does not lie in it.
+    pub folder: Option<PathBuf>,
+    /// Theme to place, as a new pattern.
+    pub theme: Option<String>,
+    /// Sound to use: on `track`, or on a new track without it.
+    pub sound: Option<String>,
+    pub track: Option<Which>,
+    /// Where the theme begins.
+    #[serde(default)]
+    pub beat: f64,
+    /// Instead of the key of the song.
+    pub key: Option<String>,
+    /// Only move the melody, so that one in minor stays in minor.
+    #[serde(default)]
+    pub keep_scale: bool,
+    /// Without it, those the instrument can play.
+    pub octaves: Option<i32>,
+    /// 2 is half as fast. Without it, whichever of 0.5, 1 and 2 keeps its pace.
+    pub stretch: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CollectionExport {
+    /// Folder of the collection. Or give a song that lies in it.
+    pub folder: Option<PathBuf>,
+    pub song: Option<SongId>,
+    /// Folder to write to, as a full path.
+    pub to: PathBuf,
+    /// Recipe of the collection. Without it, each song uses its own first one.
+    pub recipe: Option<String>,
+    /// Also those that have not changed since.
+    #[serde(default)]
+    pub all: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -774,6 +898,7 @@ pub enum Panel {
     Browser,
     Comments,
     Layers,
+    Collection,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -1067,11 +1192,19 @@ fn check_font(path: &Path, bank: u8, program: u8) -> Result<String> {
     }
 }
 
+fn folder_of(s: &Studio, folder: &Option<PathBuf>, song: Option<SongId>) -> Result<crate::collection::Collection> {
+    match (folder, song) {
+        (Some(f), _) => crate::collection::Collection::open(f),
+        (None, Some(i)) => s.collection_of(i),
+        _ => fail("Give `folder`, or a `song` that lies in it"),
+    }
+}
+
 /// The recipe an agent asks for: a saved one, or a plain one, with its own wishes on top.
-fn recipe(p: &Project, a: &Export) -> Result<Recipe> {
+fn recipe(p: &Project, a: &Export, shared: impl FnOnce(&str) -> Option<Recipe>) -> Result<Recipe> {
     let mut r = match &a.recipe {
-        Some(n) => match p.recipes.iter().find(|r| r.name.eq_ignore_ascii_case(n)) {
-            Some(r) => r.clone(),
+        Some(n) => match p.recipes.iter().find(|r| r.name.eq_ignore_ascii_case(n)).cloned().or_else(|| shared(n)) {
+            Some(r) => r,
             None => return fail(format!("There is no recipe \"{n}\". There are: {}", p.recipes.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(", "))),
         },
         None => Recipe::default(),
@@ -1101,7 +1234,7 @@ fn recipe(p: &Project, a: &Export) -> Result<Recipe> {
 /// Writes a song as asked, and remembers how when a name is given for it.
 pub fn export(s: &Studio, by: &Author, a: &Export, progress: impl FnMut(f32) -> bool + Send) -> Result<String> {
     let p = s.song(a.song)?.project();
-    let mut r = recipe(&p, a)?;
+    let mut r = recipe(&p, a, |n| s.collection_of(a.song).ok()?.get(n).ok())?;
     let place = a.path.clone().or(r.place.as_ref().map(|f| f.with_file_name(format!("{}.{}", f.file_name().unwrap_or_default().to_string_lossy(), r.ending))));
     let mut t = String::new();
     if let Some(n) = a.save_as.as_ref().map(|n| n.trim()).filter(|n| !n.is_empty()) {
@@ -1289,6 +1422,7 @@ impl Server {
                         _ => return fail("loop_beats must be [from, to]"),
                     };
                 }
+                if let Some(x) = a.style { p.style = Some(x.trim().to_owned()).filter(|x| !x.is_empty()) }
                 if let Some(n) = a.remove_recipe {
                     let before = p.recipes.len();
                     p.recipes.retain(|r| !r.name.eq_ignore_ascii_case(&n));
@@ -1749,6 +1883,112 @@ impl Server {
                 Ok(format!("Layer [{id}] {name} holds {}", p.rows().filter(|t| t.layer == Some(id)).map(|t| t.name.as_str()).collect::<Vec<_>>().join(", ")))
             })?;
             Ok(t.into())
+        })
+        .await
+    }
+
+    #[tool(description = "Look into a collection: a folder of songs that belong together, with the themes (melodies), sounds, style sheets and export recipes they share. Says which songs go well after one another", annotations(read_only_hint = true))]
+    async fn collection(&self, Parameters(a): Parameters<CollectionRead>, call: Call) -> Out {
+        self.run(call, move |s, _| {
+            let c = folder_of(s, &a.folder, a.song)?;
+            Ok(crate::collection::words(s, &c, a.song.and_then(|i| s.song(i).ok()?.lock().path.clone()).as_deref()).into())
+        })
+        .await
+    }
+
+    #[tool(description = "Make a collection, or keep something in it for all its songs: a melody as a theme, a track's sound, an export recipe, or a style sheet (tempo, scales, instruments, tone, things to avoid) that songs can follow")]
+    async fn collection_change(&self, Parameters(a): Parameters<CollectionChange>, call: Call) -> Out {
+        use crate::collection::{Collection, KeptSound, Style, Theme};
+        self.run(call, move |s, by| {
+            let mut c = if a.create { Collection::create(a.folder.as_deref().ok_or_else(|| Error("Give `folder`".into()))?, a.name.as_deref().unwrap_or_default())? } else { folder_of(s, &a.folder, a.song)? };
+            let mut t = if a.create { format!("{} is a collection now. Save songs into its folder\n", c.head.name) } else { String::new() };
+            if a.name.is_some() && !a.create || a.notes.is_some() {
+                if let Some(x) = a.name { c.head.name = x }
+                if let Some(x) = a.notes { c.head.notes = x }
+                c.save()?;
+                t += "Changed\n";
+            }
+            let song = || a.song.ok_or_else(|| Error("Give `song`, to keep something from it".into()));
+            if let Some(x) = &a.keep_theme {
+                let q = pattern(&*s.song(song()?)?.project(), &x.pattern)?;
+                s.keep_theme(by, &c, song()?, q, x.name.trim(), &x.about)?;
+                let _ = writeln!(t, "The theme {} is kept", x.name);
+            }
+            if let Some(x) = &a.keep_sound {
+                let k = track(&*s.song(song()?)?.project(), &x.track)?;
+                s.keep_sound(&c, song()?, k, x.name.trim(), &x.about)?;
+                let _ = writeln!(t, "The sound {} is kept", x.name);
+            }
+            if let Some(n) = &a.keep_recipe {
+                let p = s.song(song()?)?.project();
+                let mut r = p.recipes.iter().find(|r| r.name.eq_ignore_ascii_case(n)).cloned().ok_or_else(|| Error(format!("The song has no recipe \"{n}\"")))?;
+                r.place = None;
+                c.keep(&r)?;
+                let _ = writeln!(t, "The recipe {} is kept", r.name);
+            }
+            if let Some(x) = a.style {
+                finite(&x.tempo.iter().chain(&x.loudness).flatten().map(|v| Some(*v)).collect::<Vec<_>>())?;
+                let mut y = c.get::<Style>(&x.name).unwrap_or_default();
+                if x.like_song { y = s.style_like(song()?, x.name.trim())? }
+                y.name = x.name.trim().into();
+                for k in x.keys.iter().flatten() { if Key::parse(k).is_err() { Key::parse(&format!("C {k}"))?; } }
+                if let Some(v) = x.about { y.about = v }
+                if let Some(v) = x.keys { y.keys = v }
+                if let Some(v) = x.instruments { y.instruments = v }
+                if let Some(v) = x.avoid { y.avoid = v }
+                y.tempo = x.tempo.or(y.tempo);
+                y.beats_per_bar = x.beats_per_bar.or(y.beats_per_bar);
+                y.loudness = x.loudness.or(y.loudness);
+                y.tone = x.tone.or(y.tone);
+                c.keep(&y)?;
+                let _ = writeln!(t, "The style sheet {} is kept. Songs follow it with song_change `style`", y.name);
+            }
+            if let Some(x) = &a.remove {
+                match x.kind {
+                    Shared::Theme => c.remove::<Theme>(&x.name),
+                    Shared::Style => c.remove::<Style>(&x.name),
+                    Shared::Sound => c.remove::<KeptSound>(&x.name),
+                    Shared::Recipe => c.remove::<Recipe>(&x.name),
+                }?;
+                let _ = writeln!(t, "{} is removed", x.name);
+            }
+            if t.is_empty() { return fail("Say what to change") }
+            Ok(t.into())
+        })
+        .await
+    }
+
+    #[tool(description = "Use something of the collection in a song: a theme, fitted to its key, pace and instrument, or a kept sound with its effects")]
+    async fn collection_place(&self, Parameters(a): Parameters<CollectionPlace>, call: Call) -> Out {
+        self.run(call, move |s, by| {
+            finite(&[Some(a.beat), a.stretch])?;
+            let c = folder_of(s, &a.folder, Some(a.song))?;
+            let mut on = a.track.as_ref().map(|w| track(&*s.song(a.song)?.project(), w)).transpose()?;
+            let mut t = String::new();
+            if let Some(n) = &a.sound {
+                let x: crate::collection::KeptSound = c.get(n)?;
+                let id = s.edit(a.song, by, &format!("Use the sound {}", x.name), |p| x.put(&c, p, on))?;
+                let _ = writeln!(t, "The sound {} is on track [{id}]", x.name);
+                on = Some(id);
+            }
+            if let Some(n) = &a.theme {
+                let fit = crate::collection::Fit { key: a.key.as_deref().map(Key::parse).transpose()?, keep_scale: a.keep_scale, octaves: a.octaves, stretch: a.stretch };
+                let (q, clip) = s.place_theme(by, &c, a.song, n, on.ok_or_else(|| Error("Give `track`".into()))?, a.beat.max(0.0), &fit)?;
+                let p = s.song(a.song)?.project();
+                let q = p.pattern(q)?;
+                let _ = writeln!(t, "Pattern [{}] {}, {} beats, clip [{clip}]\n{}", q.id, q.name, num(q.length), text::melody(q, p.beats_per_bar, p.key.is_some_and(|k| k.flats())).join("\n"));
+            }
+            if t.is_empty() { return fail("Give `theme` or `sound`") }
+            Ok(t.into())
+        })
+        .await
+    }
+
+    #[tool(description = "Export all songs of a collection that have changed since they were last exported there")]
+    async fn collection_export(&self, Parameters(a): Parameters<CollectionExport>, call: Call) -> Out {
+        self.run(call, move |s, _| {
+            let c = folder_of(s, &a.folder, a.song)?;
+            Ok(s.export_collection(&c, &a.to, a.recipe.as_deref(), a.all)?.into())
         })
         .await
     }

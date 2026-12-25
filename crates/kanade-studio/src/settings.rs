@@ -20,6 +20,8 @@ pub struct Settings {
     pub plugin_folders: Vec<PathBuf>,
     pub follow: bool,
     pub recent: Vec<PathBuf>,
+    /// The collection that was open last.
+    pub collection: Option<PathBuf>,
     /// Sound devices by name; the system's choice when `None`.
     pub output: Option<String>,
     pub input: Option<String>,
@@ -37,7 +39,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: 0, folders: vec![], plugin_folders: vec![], follow: true, recent: vec![], output: None, input: None, block: None, cores: None, memory: None, kept: None, layout: None }
+        Self { theme: 0, folders: vec![], plugin_folders: vec![], follow: true, recent: vec![], collection: None, output: None, input: None, block: None, cores: None, memory: None, kept: None, layout: None }
     }
 }
 

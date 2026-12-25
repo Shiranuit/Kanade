@@ -25,6 +25,7 @@ pub enum Tab {
     Helper,
     Comments,
     Layers,
+    Collection,
 }
 
 /// Which part of the window Delete, Ctrl+A and the like act on.
@@ -160,6 +161,7 @@ pub struct App {
     done: mpsc::Receiver<Done>,
     pub busy: Vec<(u64, String)>,
     pub going: crate::layers::Going,
+    pub shelf: crate::collection::Shelf,
     jobs: u64,
     toasts: Vec<(String, bool, Instant)>,
     title: String,
@@ -272,6 +274,7 @@ impl App {
             done,
             busy: vec![],
             going: Default::default(),
+            shelf: Default::default(),
             jobs: 0,
             toasts: vec![],
             title: String::new(),
@@ -424,6 +427,7 @@ impl App {
                 Panel::Browser => Tab::Browser,
                 Panel::Comments => Tab::Comments,
                 Panel::Layers => Tab::Layers,
+                Panel::Collection => Tab::Collection,
             }).or(v.tab);
         }
     }
@@ -1035,6 +1039,7 @@ impl App {
                     "roll" => v.tab = Some(Tab::Roll),
                     "mixer" => v.tab = Some(Tab::Mixer),
                     "layers" => v.tab = Some(Tab::Layers),
+                    "collection" => v.tab = Some(Tab::Collection),
                     "comments" => v.tab = Some(Tab::Comments),
                     "helper" => v.tab = Some(Tab::Helper),
                     "out" => self.layout.take_out(Tab::Mixer),

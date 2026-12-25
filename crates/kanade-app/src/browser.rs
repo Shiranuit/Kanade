@@ -225,7 +225,7 @@ fn arrow(p: &Painter, c: Pos2, open: bool, color: Color32) {
     triangle(p, if open { [c + vec2(-4.0, -2.0), c + vec2(4.0, -2.0), c + vec2(0.0, 3.0)] } else { [c + vec2(-2.0, -4.0), c + vec2(3.0, 0.0), c + vec2(-2.0, 4.0)] }, color);
 }
 
-fn line(ui: &mut Ui, depth: usize, text: &str, mark: Option<Color32>, open: Option<bool>, on: bool) -> Response {
+pub fn line(ui: &mut Ui, depth: usize, text: &str, mark: Option<Color32>, open: Option<bool>, on: bool) -> Response {
     let (r, x) = ui.allocate_exact_size(vec2(ui.available_width(), 25.0), Sense::click_and_drag());
     if !ui.is_rect_visible(r) { return x }
     let t = th();

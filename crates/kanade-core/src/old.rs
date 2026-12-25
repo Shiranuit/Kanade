@@ -85,7 +85,7 @@ pub fn upgrade(mut o: Song) -> Project {
             let id = if i == 0 { q.id } else { new_id() };
             let voice = o.channels.iter().find(|x| x.id == *c).map_or("", |c| c.name.as_str());
             let notes = q.notes.iter().filter(|n| n.channel == *c).map(|n| Note { start: n.start, length: n.length, pitch: n.pitch, velocity: n.velocity }).collect();
-            patterns.push(Arc::new(Pattern { id, name: if many { format!("{} {voice}", q.name) } else { q.name.clone() }, length: q.length, notes }));
+            patterns.push(Arc::new(Pattern { id, name: if many { format!("{} {voice}", q.name) } else { q.name.clone() }, length: q.length, notes, theme: None }));
             parts.entry(q.id).or_default().push((*c, id));
         }
     }
@@ -183,7 +183,7 @@ pub fn upgrade(mut o: Song) -> Project {
     // Names tell tracks apart, and a strip often had the name of its instrument.
     let names: Vec<String> = all.iter().filter(|t| t.source != Source::Bus).map(|t| t.name.clone()).collect();
     all.iter_mut().filter(|t| t.source == Source::Bus && names.contains(&t.name)).for_each(|t| t.name += " (shared)");
-    let mut p = Project { format: FORMAT, name: o.name, author: o.author, notes: o.notes, tempo: o.tempo, beats_per_bar: o.beats_per_bar, key: o.key, tracks: all, layers: vec![], recipes: vec![], scenes: vec![], runs: vec![], patterns, clips, comments: vec![], automation, markers: o.markers, loop_range: o.loop_range, next_id: next };
+    let mut p = Project { format: FORMAT, name: o.name, author: o.author, notes: o.notes, tempo: o.tempo, beats_per_bar: o.beats_per_bar, key: o.key, tracks: all, layers: vec![], recipes: vec![], style: None, scenes: vec![], runs: vec![], patterns, clips, comments: vec![], automation, markers: o.markers, loop_range: o.loop_range, next_id: next };
     p.tidy();
     p
 }

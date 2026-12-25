@@ -13,6 +13,11 @@ fn problem(e: impl std::fmt::Display) -> Error {
     Error(format!("The song file could not be handled: {e}"))
 }
 
+/// Could this file hold a song?
+pub fn is_song(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "kanade") && path.is_file()
+}
+
 /// Every plugin in the song with the id of the track or effect that owns it.
 pub fn plugins(p: &Project) -> Vec<(Id, &PluginRef)> {
     let a = p.tracks.iter().filter_map(|t| if let Some(Instrument::Plugin(r)) = t.instrument().map(|i| &**i) { Some((t.id, r)) } else { None });

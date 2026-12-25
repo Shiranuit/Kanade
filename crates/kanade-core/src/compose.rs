@@ -47,6 +47,29 @@ pub fn is_minor(key: Key) -> bool {
     !s.contains(&4) && (s.contains(&3) || s.contains(&8) || s.contains(&1))
 }
 
+/// For every step of one scale the step of another that takes its place. Steps that differ stay different as long
+/// as the other scale has enough of them, so that a melody keeps its shape.
+fn matched(old: &[u8], new: &[u8]) -> Vec<u8> {
+    let far = |a: u8, b: u8| a.abs_diff(b) as u32;
+    if old.len() > new.len() { return old.iter().map(|a| *new.iter().min_by_key(|b| far(*a, **b)).unwrap_or(a)).collect() }
+    let choices = (0u32..1 << new.len()).filter(|m| m & 1 == 1 && m.count_ones() as usize == old.len()).map(|m| new.iter().enumerate().filter(|x| m >> x.0 & 1 == 1).map(|x| *x.1).collect::<Vec<u8>>());
+    choices.min_by_key(|c| old.iter().zip(c).map(|(a, b)| far(*a, *b)).sum::<u32>()).unwrap_or_else(|| old.to_vec())
+}
+
+/// Moves notes from one key to another, up or down by whichever is nearer. Unless the scale is kept, notes of the
+/// old scale become those of the new one: a melody in minor turns major. Notes outside of the scale only move.
+pub fn fit(notes: &mut [Note], from: Key, to: Key, keep_scale: bool) {
+    let by = (to.root as i32 - from.root as i32 + 6).rem_euclid(12) - 6;
+    let old = from.scale.steps();
+    let new = matched(old, to.scale.steps());
+    for n in notes {
+        let up = n.pitch as i32 - from.root as i32;
+        let (octave, step) = (up.div_euclid(12), up.rem_euclid(12));
+        let step = old.iter().position(|s| *s as i32 == step).filter(|_| !keep_scale).map_or(step, |i| new[i] as i32);
+        n.pitch = (from.root as i32 + by + octave * 12 + step).clamp(0, 127) as u8;
+    }
+}
+
 /// A scale with seven notes, which chords can be built from.
 fn full(key: Key) -> Key {
     if key.scale.steps().len() == 7 { key } else { Key { root: key.root, scale: if is_minor(key) { Scale::Minor } else { Scale::Major } } }
@@ -285,6 +308,29 @@ mod tests {
             }
         }
         assert_eq!(names(&rows(key("D minor"), Some("heroic"))[0].chords), "Dm Bb F C");
+    }
+
+    #[test]
+    fn melodies_fit_other_keys() {
+        let play = |list: &[u8], a: &str, b: &str, keep| {
+            let mut n: Vec<Note> = list.iter().map(|p| Note { start: 0.0, length: 1.0, pitch: *p, velocity: 90 }).collect();
+            fit(&mut n, key(a), key(b), keep);
+            n.iter().map(|n| n.pitch).collect::<Vec<_>>()
+        };
+        assert_eq!(play(&[62, 65, 69, 70], "D minor", "F major", false), [65, 69, 72, 74]);
+        assert_eq!(play(&[62, 65, 69, 70], "D minor", "C minor", true), [60, 63, 67, 68]);
+        // A short scale stays as varied as it was.
+        assert_eq!(play(&[62, 63, 67, 69, 70, 74], "D in", "D major", false), [62, 64, 67, 69, 71, 74]);
+        // There and back within one key, for all scales that have as many notes.
+        for (a, b) in Scale::ALL.iter().flat_map(|a| Scale::ALL.map(|b| (*a, b))).filter(|(a, b)| a.steps().len() == b.steps().len()) {
+            let (a, b) = (Key { root: 4, scale: a }, Key { root: 4, scale: b });
+            let mut n: Vec<Note> = (40..90).filter(|p| a.contains(*p)).map(|p| Note { start: 0.0, length: 1.0, pitch: p, velocity: 90 }).collect();
+            let old = n.clone();
+            fit(&mut n, a, b, false);
+            assert!(n.iter().all(|x| b.contains(x.pitch)));
+            fit(&mut n, b, a, false);
+            assert_eq!(n, old);
+        }
     }
 
     #[test]

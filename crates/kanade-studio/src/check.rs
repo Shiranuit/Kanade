@@ -73,6 +73,7 @@ pub fn check(s: &Studio, song: SongId, w: &Wish, progress: impl FnMut(f32) -> bo
     for x in &whole.problems { say(true, x.clone(), vec![], from, to) }
 
     let l = sound::loudness(&whole.sound, RATE)?;
+    if let Some(x) = s.style_of(song, &p) { for (text, tracks) in x.compare(&p, Some((&whole.sound, RATE)))? { say(false, text, tracks, from, to) } }
     let limited = p.track(MASTER).is_ok_and(|t| t.effects.iter().any(|e| e.enabled && matches!(*e.kind, kanade_core::EffectKind::Limiter { .. })));
     if l.true_peak > 0.0 {
         // The loudest place shows where to begin.

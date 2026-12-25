@@ -10,6 +10,7 @@ use kanade_core::{Echo, Id, Recipe, SongId, Stretch};
 use crate::files::FileDialog;
 use crate::app::{App, Shown};
 use crate::look::*;
+use kanade_studio::collection::Collection;
 
 pub enum Rename {
     Track(Id, String),
@@ -18,6 +19,10 @@ pub enum Rename {
     Run(Id, String),
     Pattern(Id, String),
     Marker(f64, String),
+    Collection(Collection, String),
+    /// Keep a pattern or the sound of a track in a collection, under this name.
+    Theme(Collection, Id, String),
+    Sound(Collection, Id, String),
 }
 
 #[derive(Default)]
@@ -67,7 +72,7 @@ impl Dialogs {
     }
 }
 
-fn modal(ui: &Ui, id: &str, width: f32, content: impl FnOnce(&mut Ui)) -> bool {
+pub fn modal(ui: &Ui, id: &str, width: f32, content: impl FnOnce(&mut Ui)) -> bool {
     let t = th();
     let frame = Frame::new().fill(t.raised).stroke(Stroke::new(1.0, t.line)).corner_radius(12).inner_margin(22).shadow(eframe::egui::epaint::Shadow { offset: [0, 14], blur: 44, spread: 0, color: Color32::from_black_alpha(170) });
     Modal::new(eframe::egui::Id::unique(id)).frame(frame).backdrop_color(Color32::from_black_alpha(120)).show(ui.ctx(), |ui| {
@@ -76,15 +81,15 @@ fn modal(ui: &Ui, id: &str, width: f32, content: impl FnOnce(&mut Ui)) -> bool {
     }).should_close()
 }
 
-fn accent(ui: &mut Ui, text: &str) -> bool {
+pub fn accent(ui: &mut Ui, text: &str) -> bool {
     let t = th();
     ui.add(Button::new(RichText::new(text).color(t.on_accent).family(bold())).fill(t.accent).min_size(vec2(96.0, 32.0))).clicked()
 }
-fn plain(ui: &mut Ui, text: &str) -> bool {
+pub fn plain(ui: &mut Ui, text: &str) -> bool {
     ui.add(Button::new(text).min_size(vec2(84.0, 32.0))).clicked()
 }
 /// Buttons at the right end, the main one last.
-fn row(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
+pub fn row(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
     ui.add_space(12.0);
     ui.allocate_ui_with_layout(vec2(ui.available_width(), 34.0), Layout::right_to_left(Align::Center), content);
 }
@@ -276,6 +281,7 @@ fn keys_page(ui: &mut Ui) {
 
 fn rename(app: &mut App, ui: &Ui, s: &Shown) {
     let Some(mut r) = app.dialogs.rename.take() else { return };
+    let keeps = matches!(r, Rename::Theme(..) | Rename::Sound(..));
     let (title, text) = match &mut r {
         Rename::Track(_, x) => ("Track", x),
         Rename::Layer(_, x) => ("Layer", x),
@@ -283,6 +289,9 @@ fn rename(app: &mut App, ui: &Ui, s: &Shown) {
         Rename::Run(_, x) => ("Run of scenes", x),
         Rename::Pattern(_, x) => ("Pattern", x),
         Rename::Marker(_, x) => ("Marker", x),
+        Rename::Collection(_, x) => ("Collection", x),
+        Rename::Theme(_, _, x) => ("Theme", x),
+        Rename::Sound(_, _, x) => ("Sound", x),
     };
     let (mut ok, mut no) = (false, false);
     no |= modal(ui, "rename", 320.0, |ui| {
@@ -298,23 +307,30 @@ fn rename(app: &mut App, ui: &Ui, s: &Shown) {
         }
         ok = e.response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         row(ui, |ui| {
-            ok |= accent(ui, "Rename");
+            ok |= accent(ui, if keeps { "Keep" } else { "Rename" });
             no |= plain(ui, "Cancel");
         });
     });
     if ok || no { ui.ctx().data_mut(|d| d.remove::<bool>(eframe::egui::Id::unique("rename fresh"))) }
     if ok {
-        app.edit(s, "Rename", |p| {
-            match &r {
-                Rename::Layer(i, x) => p.layer_mut(*i)?.name = x.clone(),
-                Rename::Scene(i, x) => p.scene_mut(*i)?.name = x.clone(),
-                Rename::Run(i, x) => p.run_mut(*i)?.name = x.clone(),
-                Rename::Track(i, x) => p.track_mut(*i)?.name = x.clone(),
-                Rename::Pattern(i, x) => p.pattern_mut(*i)?.name = x.clone(),
-                Rename::Marker(at, x) => if let Some(m) = p.markers.iter_mut().find(|m| m.beat == *at) { m.name = x.clone() },
-            }
-            Ok(())
-        });
+        let done = match &mut r {
+            Rename::Collection(c, x) => { c.head.name = std::mem::take(x); c.save() }
+            Rename::Theme(c, i, x) => app.studio.keep_theme(&kanade_core::Author::User, c, s.id, *i, x.trim(), ""),
+            Rename::Sound(c, i, x) => app.studio.keep_sound(c, s.id, *i, x.trim(), ""),
+            _ => { app.edit(s, "Rename", |p| {
+                match &r {
+                    Rename::Layer(i, x) => p.layer_mut(*i)?.name = x.clone(),
+                    Rename::Scene(i, x) => p.scene_mut(*i)?.name = x.clone(),
+                    Rename::Run(i, x) => p.run_mut(*i)?.name = x.clone(),
+                    Rename::Track(i, x) => p.track_mut(*i)?.name = x.clone(),
+                    Rename::Pattern(i, x) => p.pattern_mut(*i)?.name = x.clone(),
+                    Rename::Marker(at, x) => if let Some(m) = p.markers.iter_mut().find(|m| m.beat == *at) { m.name = x.clone() },
+                    _ => {}
+                }
+                Ok(())
+            }); return }
+        };
+        app.done_with(done);
     } else if !no {
         app.dialogs.rename = Some(r);
     }

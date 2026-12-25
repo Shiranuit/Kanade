@@ -1,6 +1,7 @@
 //! Everything Kanade can do with songs. The window and the agents both work through this.
 
 pub mod check;
+pub mod collection;
 pub mod cores;
 pub mod export;
 pub mod jobs;
@@ -10,7 +11,7 @@ pub mod mapping;
 pub mod serve;
 pub mod settings;
 pub mod tools;
-mod text;
+pub mod text;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -41,6 +42,8 @@ pub struct Studio {
     pub kept: Arc<kept::Kept>,
     recovery: PathBuf,
     copied: Mutex<HashMap<SongId, u64>>,
+    /// What was read from files that are not open, with their age and size.
+    facts: Mutex<HashMap<PathBuf, (std::time::SystemTime, u64, collection::Facts)>>,
 }
 
 #[derive(Debug, Clone)]
@@ -75,7 +78,7 @@ pub fn home() -> PathBuf {
 impl Studio {
     pub fn new(home: &Path) -> Arc<Self> {
         let settings = Arc::new(Shelf::open(home.join("settings.json")));
-        let studio = Arc::new(Self { workspace: Workspace::new(home.join("samples")), cores: cores::Cores::new(settings.clone()), jobs: Default::default(), kept: Arc::new(kept::Kept::new(home.join("kept"), settings.clone())), settings, view: Mutex::default(), recordings: home.join("recordings"), live: Mutex::default(), recovery: home.join("recovery"), copied: Mutex::default() });
+        let studio = Arc::new(Self { workspace: Workspace::new(home.join("samples")), cores: cores::Cores::new(settings.clone()), jobs: Default::default(), kept: Arc::new(kept::Kept::new(home.join("kept"), settings.clone())), settings, view: Mutex::default(), recordings: home.join("recordings"), live: Mutex::default(), recovery: home.join("recovery"), copied: Mutex::default(), facts: Mutex::default() });
         let weak = Arc::downgrade(&studio);
         std::thread::spawn(move || {
             let (mut seen, mut failed) = Default::default();

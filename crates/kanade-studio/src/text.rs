@@ -41,7 +41,7 @@ pub fn effect(kind: &EffectKind) -> String {
 }
 
 /// Floats stored in 32 bits print with long tails; three decimals are plenty.
-fn round(v: &mut serde_json::Value) {
+pub fn round(v: &mut serde_json::Value) {
     match v {
         serde_json::Value::Number(n) if n.is_f64() => *v = serde_json::json!((n.as_f64().unwrap_or(0.0) * 1000.0).round() / 1000.0),
         serde_json::Value::Array(a) => a.iter_mut().for_each(round),

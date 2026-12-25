@@ -60,14 +60,21 @@ impl Workspace {
 
     /// Opens a file. A song that is already open is shared rather than opened twice.
     pub fn open(&self, path: &Path) -> Result<Arc<Song>> {
-        if let Some(s) = self.songs().into_iter().find(|s| s.lock().path.as_ref().is_some_and(|q| same_file(path, q))) {
-            return Ok(s);
-        }
+        if let Some(s) = self.at(path) { return Ok(s) }
+        Ok(self.add(self.read(path)?, Some(path.to_owned())))
+    }
+
+    /// The open song that is kept in this file.
+    pub fn at(&self, path: &Path) -> Option<Arc<Song>> {
+        self.songs().into_iter().find(|s| s.lock().path.as_ref().is_some_and(|q| same_file(path, q)))
+    }
+
+    /// What a file holds, without opening it as a song.
+    pub fn read(&self, path: &Path) -> Result<Project> {
         // Every file unpacks into its own folder, even when two songs have the same name.
         let full = path.canonicalize().map_err(|e| Error(format!("Could not open {}: {e}", path.display())))?;
         let key = full.to_string_lossy().bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
-        let project = file::load(path, &self.cache.join(format!("{key:016x}")))?;
-        Ok(self.add(project, Some(path.to_owned())))
+        file::load(path, &self.cache.join(format!("{key:016x}")))
     }
 
     pub fn songs(&self) -> Vec<Arc<Song>> {

@@ -1,5 +1,6 @@
 //! Writes a song to files that fit together: the whole, its layers and its tracks, with a description beside them.
 
+use std::borrow::Cow;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -79,6 +80,12 @@ pub fn layers(p: &Project) -> Vec<(String, Vec<Id>, bool)> {
 /// Writes what the recipe asks for. `path` is the file of the whole song; the others are named after it.
 /// `progress` runs from 0 to 1 and can stop the work by returning false.
 pub fn export(s: &Studio, song: SongId, r: &Recipe, path: &Path, overwrite: bool, progress: impl FnMut(f32) -> bool + Send) -> Result<String> {
+    let p = s.current(song)?;
+    export_project(s, &p, r, path, overwrite, progress)
+}
+
+/// The same for a song that need not be open.
+pub fn export_project(s: &Studio, p: &Project, r: &Recipe, path: &Path, overwrite: bool, progress: impl FnMut(f32) -> bool + Send) -> Result<String> {
     if !path.is_absolute() {
         return fail("Give a full path");
     }
@@ -94,20 +101,20 @@ pub fn export(s: &Studio, song: SongId, r: &Recipe, path: &Path, overwrite: bool
     if !(r.mix || r.layers || r.tracks) {
         return fail("Choose what to write: the whole song, its layers or its tracks");
     }
-    let p = s.current(song)?;
+    let p = Cow::Borrowed(p);
     let mut given = None;
     let p = match (&r.run, &r.scene) {
         (Some(n), _) => {
             let run = p.runs.iter().find(|x| x.name.eq_ignore_ascii_case(n)).ok_or_else(|| kanade_core::Error(format!("There is no run of scenes \"{n}\"")))?.id;
             let (q, beats) = p.with_run(run)?;
             given = Some((0.0, beats));
-            std::sync::Arc::new(q)
+            Cow::Owned(q)
         }
         (None, Some(n)) => {
             let scene = p.scenes.iter().find(|x| x.name.eq_ignore_ascii_case(n)).ok_or_else(|| kanade_core::Error(format!("There is no scene \"{n}\"")))?.id;
             let mut q = (*p).clone();
             q.apply_scene(scene)?;
-            std::sync::Arc::new(q)
+            Cow::Owned(q)
         }
         _ => p,
     };
