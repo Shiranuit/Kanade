@@ -57,7 +57,7 @@ impl Studio {
     }
 
     /// Looks for a licence beside a file and in the folders above, but not beyond the folder of sounds it lies in.
-    fn beside(&self, folder: &Path) -> Option<(Origin, PathBuf)> {
+    fn licence_near(&self, folder: &Path) -> Option<(Origin, PathBuf)> {
         let roots = self.settings.get().folders;
         for (i, f) in folder.ancestors().take(6).enumerate() {
             // The top of a disk says nothing about a sound, and neither does the user's own folder.
@@ -82,7 +82,7 @@ impl Studio {
         if let Some(k) = known.iter().filter(|k| path.starts_with(&k.path)).max_by_key(|k| k.path.components().count()) { return (Some(k.origin.clone()), None) }
         if path.starts_with(&self.recordings) { return (Some(Origin { title: "Own recordings".into(), licence: "Recorded in Kanade".into(), ..Default::default() }), None) }
         let folder = path.parent().unwrap_or(path).to_owned();
-        let near = seen.entry(folder.clone()).or_insert_with(|| self.beside(&folder)).clone();
+        let near = seen.entry(folder.clone()).or_insert_with(|| self.licence_near(&folder)).clone();
         let own = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sf2")).then(|| read_font(path)).flatten();
         match (near, own) {
             // A file beside it says more about the licence, the SoundFont more about who made it.

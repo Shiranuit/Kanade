@@ -168,6 +168,7 @@ pub struct App {
     pub versions: crate::versions::Versions,
     pub scripts: crate::scripts::Scripts,
     pub origins: crate::origins::Origins,
+    pub beside: crate::beside::Beside,
     jobs: u64,
     toasts: Vec<(String, bool, Instant)>,
     title: String,
@@ -285,6 +286,7 @@ impl App {
             versions: Default::default(),
             scripts: Default::default(),
             origins: Default::default(),
+            beside: Default::default(),
             jobs: 0,
             toasts: vec![],
             title: String::new(),
@@ -584,6 +586,10 @@ impl App {
 
     /// Plays a recording once, beside the song.
     pub fn listen_to(&mut self, path: PathBuf) {
+        self.listen_at(path, -4.0)
+    }
+    /// The same at a chosen level, in dB.
+    pub fn listen_at(&mut self, path: PathBuf, gain_db: f32) {
         if self.preview.is_none() {
             let place = Studio::new(&std::env::temp_dir().join("kanade-listen"));
             let (output, block) = (self.settings.output.clone(), self.settings.block);
@@ -605,7 +611,7 @@ impl App {
             song.lock().edit(Author::User, "Listen", |p| {
                 *p = Project::default();
                 let t = p.add_track("Listen", Source::Recordings);
-                p.add_clip(t, 0.0, seconds * 2.0, Content::Audio { path, seconds, gain_db: -4.0, fade_in: 0.0, fade_out: 0.0, semitones: 0.0, reverse: false, effects: vec![] })
+                p.add_clip(t, 0.0, seconds * 2.0, Content::Audio { path, seconds, gain_db, fade_in: 0.0, fade_out: 0.0, semitones: 0.0, reverse: false, effects: vec![] })
             })?;
             live.ready();
             live.play(Some(0.0));
@@ -761,6 +767,7 @@ impl App {
             ui.separator();
             if item(ui, "Import MIDI...", "") { self.import_midi(s) }
             if item(ui, "Check the song", "F9") { crate::helper::check(self, s) }
+            if item(ui, "Compare with another piece...", "") { self.beside.open = true }
             if item(ui, "Where the sounds come from...", "") { self.origins.open = true }
             if item(ui, "Export sound...", "Ctrl+E") { self.dialogs.start_export(s) }
             if item(ui, "Export MIDI...", "") {
@@ -1091,6 +1098,7 @@ impl App {
                     }
                     "export" => self.dialogs.start_export(&s),
                     "origins" => self.origins.open = true,
+                    "beside" => { self.beside.open = true; if let Ok(f) = std::env::var("KANADE_BESIDE") { crate::beside::compare(self, &s, f.into()) } }
                     "check" => crate::helper::check(self, &s),
                     _ => {
                         if let Some(n) = word.strip_prefix("track").and_then(|n| n.parse::<usize>().ok()).and_then(|n| s.p.tracks.get(n)) { self.choose(&s, n.id) }

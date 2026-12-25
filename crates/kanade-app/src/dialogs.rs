@@ -109,6 +109,7 @@ pub fn show(app: &mut App, ui: &mut Ui, s: Option<&Shown>) {
     crate::sections::window(app, ui.ctx(), s);
     crate::scripts::window(app, ui.ctx(), s);
     crate::origins::window(app, ui.ctx(), s);
+    crate::beside::window(app, ui.ctx(), s);
     rename(app, ui, s);
     details(app, ui, s);
     export(app, ui, s);

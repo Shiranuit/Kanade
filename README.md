@@ -14,6 +14,14 @@ A music studio that people and AI assistants can use together. *Kanade* (奏で)
 - **Comments.** Choose part of a track, or some notes, and say what should change. Your assistant reads it, answers in the thread and does the work.
 - **Sounds.** A built-in synth, SoundFonts, folders of recordings, drum kits and VST3 plugins. Plugins are sorted by kind and show their interface inside Kanade. Each runs in a process of its own, so a crash does not take your song with it. Any single sound can become an instrument: its note is recognized.
 - **Recording.** From a microphone or from what the computer plays, alone or in time with the song.
+- **Layers, scenes and sections.** Tracks form layers that can play together or alone. A scene remembers which of them are heard and how loud. Sections can loop, lead on, or be played in another order. All of it can be exported ready for a game engine.
+- **Alternatives and versions.** Keep a version before trying something. Give one place several alternatives and listen to each. If you like, assistants change nothing directly, but make proposals that you accept part by part.
+- **Collections.** A folder of songs that belong together, with shared themes, sounds and style sheets, checked and exported in one go.
+- **Check.** Kanade plays the song silently and names faults: too loud, hidden or silent tracks, notes that rub, loops that click, layers that do not work without each other.
+- **Beside another piece.** Compare tone, loudness, width and dynamics with a recording you like. Only measured, nothing is copied.
+- **Scripts.** Small programs in [Luau](https://luau.org) change songs, draw automation and build instruments and effects from simple parts. They can use every tool, run as one undoable step, and touch files only if you allow it.
+- **Songs as text.** Save a song as a folder with one readable file per track and pattern, for git.
+- **Where sounds come from.** Kanade reads licences beside your samples, warns about unknown ones and writes the credits.
 - **Help with composing.** Chord rows by mood, what could come next, chords for a melody, and a look over your notes.
 - **Your arrangement.** Drag the parts of the window where you like, or give them windows of their own.
 - **Harmony.** Chord names above the notes, scale shading, key guessing, clash checks. Japanese scales are included.

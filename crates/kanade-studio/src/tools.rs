@@ -38,7 +38,7 @@ Chord rows: `chords`, such as Am F C G, with a `style`; `compose` suggests some 
 Drum text: `X..x o...`, one character per step: X accent, x normal, o soft, `.` nothing.
 
 GOOD HABITS
-Read the song with song_read before changing it. Check harmony with `harmony`, and find faults with `check`. Look closer with `listen`: it measures loudness and tone balance and returns a picture of the sound. Every change is one undoable step. Before larger changes keep a `version`; offer several ideas for a part as `alternatives`. For many similar changes or calculated notes and curves write a `script`; a `patch` makes a sound of your own. Real instruments need varied strength, breathing space and small timing differences (pattern_shape humanize). Give each instrument its own register, and place it near or far with level, EQ and a send to a shared reverb. The user can leave comments on parts of the song: song_read lists the open ones, comments_read shows the notes they are about. Do what they ask, answer with comment_write what you changed, and leave closing them to the user. You can also leave comments yourself, to ask or to point something out. Save with song_save; unsaved work is only kept as a recovery copy.
+Read the song with song_read before changing it. Check harmony with `harmony`, and find faults with `check`. Look closer with `listen`: it measures loudness and tone balance and returns a picture of the sound. Every change is one undoable step. Before larger changes keep a `version`; offer several ideas for a part as `alternatives`. For many similar changes or calculated notes and curves write a `script`; a `patch` makes a sound of your own. `compare` measures the song beside a piece the user likes; `origins` keeps the makers and licences of its sounds. Real instruments need varied strength, breathing space and small timing differences (pattern_shape humanize). Give each instrument its own register, and place it near or far with level, EQ and a send to a shared reverb. The user can leave comments on parts of the song: song_read lists the open ones, comments_read shows the notes they are about. Do what they ask, answer with comment_write what you changed, and leave closing them to the user. You can also leave comments yourself, to ask or to point something out. Save with song_save; unsaved work is only kept as a recovery copy.
 Long work, such as an export: give any tool `background`: true and it answers at once with a job number for `jobs`, so other work can go on.
 Plugins may take a while to load. If one waits for the user, open its window with plugin_window and tell the user.";
 
@@ -1185,6 +1185,26 @@ pub struct Listen {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct Compare {
+    pub song: SongId,
+    /// Sound file of the other piece: .wav, .flac, .mp3, .ogg or .m4a.
+    pub path: PathBuf,
+    /// Only a part of the file, in seconds.
+    pub path_from: Option<f64>,
+    pub path_to: Option<f64>,
+    /// Only a part of the song, in beats.
+    pub from: Option<f64>,
+    pub to: Option<f64>,
+    /// These tracks alone.
+    #[serde(default)]
+    pub solo: Vec<Which>,
+    pub scene: Option<Which>,
+    /// Leave out the pictures.
+    #[serde(default)]
+    pub no_picture: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct Jobs {
     /// Number of a job. Without it, all are listed.
     pub job: Option<u64>,
@@ -1363,7 +1383,7 @@ macro_rules! tools {
         }
     };
 }
-tools!(songs_list song_create song_open song_save song_close song_read song_change track_add track_change pattern_write pattern_read pattern_shape clips_place clips_change effect_add effect_change layer_change collection collection_change collection_place collection_export version alternatives proposal origins scene_change scene_run section_order automation_set plugins_list plugin_params plugin_set plugin_window harmony playback record compose settings show comments_read comment_write listen check jobs export history midi_import midi_export sounds_find script);
+tools!(songs_list song_create song_open song_save song_close song_read song_change track_add track_change pattern_write pattern_read pattern_shape clips_place clips_change effect_add effect_change layer_change collection collection_change collection_place collection_export version alternatives proposal origins scene_change scene_run section_order automation_set plugins_list plugin_params plugin_set plugin_window harmony playback record compose settings show comments_read comment_write listen compare check jobs export history midi_import midi_export sounds_find script);
 
 impl Server {
     /// Does the tool only look?
@@ -3050,6 +3070,27 @@ impl Server {
             }
             let pictures = if a.no_picture { vec![] } else { vec![kanade_export::listen::picture(&r.sound, r.rate, 1000, 420)?] };
             Ok(Reply { text: t, pictures })
+        })
+        .await
+    }
+
+    #[tool(description = "Measure a song beside another piece that the user likes the sound of: loudness, quiet to loud, punch, width and tone balance, with where they differ, and a picture of each (the song first). Only for balance and level: never copy its notes", annotations(read_only_hint = true))]
+    async fn compare(&self, Parameters(a): Parameters<Compare>, call: Call) -> Out {
+        self.run(call, move |s, _| {
+            finite(&[a.from, a.to, a.path_from, a.path_to])?;
+            let p = s.song(a.song)?.project();
+            let range = part(&p, a.from, a.to)?;
+            let solo = a.solo.iter().map(|w| track(&p, w)).collect::<Result<Vec<_>>>()?;
+            let on = a.scene.as_ref().map(|w| scene(&p, w)).transpose()?;
+            let there = (a.path_from.is_some() || a.path_to.is_some()).then(|| (a.path_from.unwrap_or(0.0), a.path_to.unwrap_or(f64::MAX)));
+            let b = s.beside(a.song, range, |p| {
+                if let Some(x) = on { let _ = p.apply_scene(x); }
+                p.tracks.iter_mut().filter(|t| solo.contains(&t.id)).for_each(|t| t.solo = true)
+            }, &a.path, there)?;
+            let mut text = crate::beside::words(&b.mine, &b.theirs);
+            if !b.problems.is_empty() { let _ = write!(text, "\nPROBLEMS: {}", b.problems.join("; ")); }
+            let pictures = if a.no_picture { vec![] } else { b.sounds.iter().map(|(x, rate)| kanade_export::listen::picture(x, *rate, 1000, 300)).collect::<Result<_>>()? };
+            Ok(Reply { text, pictures })
         })
         .await
     }
