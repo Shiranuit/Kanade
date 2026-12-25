@@ -1,5 +1,6 @@
 //! Everything Kanade can do with songs. The window and the agents both work through this.
 
+pub mod check;
 pub mod cores;
 pub mod export;
 pub mod live;

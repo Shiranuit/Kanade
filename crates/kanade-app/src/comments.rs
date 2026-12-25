@@ -16,6 +16,10 @@ pub struct Draft {
 }
 
 /// Opens the panel with a new comment on a place.
+pub fn start_with(app: &mut App, s: &Shown, spot: Spot, text: &str) {
+    app.view(s).draft = Some(Draft { spot, text: text.into(), fresh: true });
+    app.view(s).tab = Some(Tab::Comments);
+}
 pub fn start(app: &mut App, s: &Shown, spot: Spot) {
     let v = app.view(s);
     let text = v.draft.take().map(|d| d.text).unwrap_or_default();
@@ -91,8 +95,7 @@ pub fn open(app: &mut App, s: &Shown, id: Id) {
 }
 
 /// Brings the place a comment is about into view.
-fn go(app: &mut App, s: &Shown, c: &Comment) {
-    let x = &c.spot;
+pub fn go(app: &mut App, s: &Shown, x: &Spot) {
     if let Some(q) = x.pattern {
         if let Some(t) = s.p.clips.iter().find(|c| c.pattern() == Some(q)).map(|c| c.track) { app.choose(s, t) }
         let v = app.view(s);
@@ -157,7 +160,7 @@ pub fn show(app: &mut App, ui: &mut Ui, r: Rect, s: &Shown) {
             let x = card(chosen).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 let title = RichText::new(format!("{}{}", if c.done { "\u{2714} " } else { "" }, place(&s.p, &c.spot))).size(11.5).color(t.dim);
-                if ui.add(Label::new(title).truncate().sense(Sense::click())).on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Go there").clicked() { go(app, s, c) }
+                if ui.add(Label::new(title).truncate().sense(Sense::click())).on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Go there").clicked() { go(app, s, &c.spot) }
                 thread(ui, c);
                 let mut answer = false;
                 if chosen {

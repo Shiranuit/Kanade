@@ -195,6 +195,14 @@ pub enum Instrument {
 }
 
 impl Instrument {
+    /// Its keys are different sounds rather than higher and lower notes.
+    pub fn is_drums(&self) -> bool {
+        match self {
+            Self::Sampler { zones, .. } => zones.len() > 1 && zones.iter().all(|z| z.low_key == z.high_key),
+            Self::SoundFont { bank, .. } => *bank == 128,
+            _ => false,
+        }
+    }
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Synth(_) => "Synth",

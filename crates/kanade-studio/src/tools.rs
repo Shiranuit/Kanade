@@ -35,7 +35,7 @@ Chord rows: `chords`, such as Am F C G, with a `style`; `compose` suggests some 
 Drum text: `X..x o...`, one character per step: X accent, x normal, o soft, `.` nothing.
 
 GOOD HABITS
-Read the song with song_read before changing it. Check harmony with `harmony`, and check your work with `listen`: it measures loudness and tone balance and returns a picture of the sound. Every change is one undoable step. Real instruments need varied strength, breathing space and small timing differences (pattern_shape humanize). Give each instrument its own register, and place it near or far with level, EQ and a send to a shared reverb. The user can leave comments on parts of the song: song_read lists the open ones, comments_read shows the notes they are about. Do what they ask, answer with comment_write what you changed, and leave closing them to the user. You can also leave comments yourself, to ask or to point something out. Save with song_save; unsaved work is only kept as a recovery copy.
+Read the song with song_read before changing it. Check harmony with `harmony`, and find faults with `check`. Look closer with `listen`: it measures loudness and tone balance and returns a picture of the sound. Every change is one undoable step. Real instruments need varied strength, breathing space and small timing differences (pattern_shape humanize). Give each instrument its own register, and place it near or far with level, EQ and a send to a shared reverb. The user can leave comments on parts of the song: song_read lists the open ones, comments_read shows the notes they are about. Do what they ask, answer with comment_write what you changed, and leave closing them to the user. You can also leave comments yourself, to ask or to point something out. Save with song_save; unsaved work is only kept as a recovery copy.
 Plugins may take a while to load. If one waits for the user, open its window with plugin_window and tell the user.";
 
 /// A number, or the exact name.
@@ -755,6 +755,18 @@ pub struct Listen {
     /// Leave out the picture.
     #[serde(default)]
     pub no_picture: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct Check {
+    pub song: Option<SongId>,
+    /// Instead of a song: sound files that belong together. Full paths.
+    #[serde(default)]
+    pub files: Vec<PathBuf>,
+    pub from: Option<f64>,
+    pub to: Option<f64>,
+    /// Does it have to repeat without a seam? For a song it is known from its looped part or its recipes.
+    pub looped: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
@@ -1997,6 +2009,19 @@ impl Server {
             }
             let pictures = if a.no_picture { vec![] } else { vec![kanade_export::listen::picture(&r.sound, r.rate, 1000, 420)?] };
             Ok(Reply { text: t, pictures })
+        })
+        .await
+    }
+
+    #[tool(description = "Look a song over for faults, without playing it aloud: too loud, silent or hidden tracks, notes that rub, wrong key, layers that do not work alone or in pairs, loops that click. Or look at sound files: do they loop, are they equally long", annotations(read_only_hint = true))]
+    async fn check(&self, Parameters(a): Parameters<Check>, call: Call) -> Out {
+        self.run(call, move |s, _| {
+            if !a.files.is_empty() { return Ok(crate::check::words(None, &crate::check::files(s, &a.files, a.looped.unwrap_or(false))?).into()) }
+            finite(&[a.from, a.to])?;
+            let Some(song) = a.song else { return fail("Give `song`, or `files`") };
+            let p = s.song(song)?.project();
+            let list = crate::check::check(s, song, &crate::check::Wish { range: part(&p, a.from, a.to)?, looped: a.looped }, |_| true)?;
+            Ok(crate::check::words(Some(&p), &list).into())
         })
         .await
     }

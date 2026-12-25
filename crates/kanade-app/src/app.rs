@@ -584,7 +584,7 @@ impl App {
         let (ctrl, shift, none) = (Modifiers::COMMAND, Modifiers::SHIFT, Modifiers::NONE);
         let (play, start, redo, undo) = (hit(none, egui::Key::Space), hit(none, egui::Key::Home), hit(ctrl | shift, egui::Key::Z) || hit(ctrl, egui::Key::Y), hit(ctrl, egui::Key::Z));
         let (save_as, save, open, new, export, close) = (hit(ctrl | shift, egui::Key::S), hit(ctrl, egui::Key::S), hit(ctrl, egui::Key::O), hit(ctrl, egui::Key::N), hit(ctrl, egui::Key::E), hit(ctrl, egui::Key::W));
-        let settings = hit(ctrl, egui::Key::Comma);
+        let (settings, check) = (hit(ctrl, egui::Key::Comma), hit(none, egui::Key::F9));
         let tab = [(egui::Key::F5, Tab::Roll), (egui::Key::F6, Tab::Mixer), (egui::Key::F7, Tab::Sound), (egui::Key::F8, Tab::Layers)].into_iter().find(|x| hit(none, x.0)).map(|x| x.1);
         if play { self.play_or_stop(s) }
         if start { s.live.seek(0.0) }
@@ -595,6 +595,7 @@ impl App {
         if new { self.create() }
         if close { self.close(s.id, false) }
         if export { self.dialogs.start_export(s) }
+        if check { crate::helper::check(self, s) }
         if settings { self.dialogs.settings = true }
         if tab.is_some() { self.view(s).tab = tab }
         match self.focus {
@@ -720,6 +721,7 @@ impl App {
             if item(ui, "Save with all recordings inside...", "") { self.save(s.id, true, true, |_| ()) }
             ui.separator();
             if item(ui, "Import MIDI...", "") { self.import_midi(s) }
+            if item(ui, "Check the song", "F9") { crate::helper::check(self, s) }
             if item(ui, "Export sound...", "Ctrl+E") { self.dialogs.start_export(s) }
             if item(ui, "Export MIDI...", "") {
                 let p = s.p.clone();
@@ -1027,6 +1029,7 @@ impl App {
                         for x in s.p.rows().filter_map(|c| s.live.plugins.get(c.id)) { if let Err(e) = x.show("Plugin") { eprintln!("{e}") } }
                     }
                     "export" => self.dialogs.start_export(&s),
+                    "check" => crate::helper::check(self, &s),
                     _ => {
                         if let Some(n) = word.strip_prefix("track").and_then(|n| n.parse::<usize>().ok()).and_then(|n| s.p.tracks.get(n)) { self.choose(&s, n.id) }
                         let v = self.view(&s);

@@ -243,7 +243,7 @@ fn assistants_page(app: &mut App, ui: &mut Ui) {
 
 fn keys_page(ui: &mut Ui) {
     const KEYS: [(&str, &[(&str, &str)]); 4] = [
-        ("Everywhere", &[("Space", "Play or stop"), ("Ctrl+Z, Ctrl+Y", "Undo, redo"), ("Ctrl+S", "Save"), ("F5, F6, F7, F8", "Piano roll, mixer, sound, layers")]),
+        ("Everywhere", &[("Space", "Play or stop"), ("Ctrl+Z, Ctrl+Y", "Undo, redo"), ("Ctrl+S", "Save"), ("F5, F6, F7, F8", "Piano roll, mixer, sound, layers"), ("F9", "Check the song")]),
         ("On the song", &[("Double-click", "Add a part, or open one"), ("C", "Cut the clip under the mouse"), ("Drag an edge", "Shorten or lengthen a clip"), ("Shift+drag", "Choose a stretch, to comment on it or cut it out"), ("M", "Mute the chosen clips"), ("Delete", "Remove them"), ("Alt+wheel", "Taller or flatter tracks")]),
         ("In the piano roll", &[("Click", "Add a note"), ("Right-click", "Remove a note"), ("Ctrl+drag", "Choose notes"), ("Arrow up, down", "Move them by one key, with Shift by an octave")]),
         ("On knobs and sliders", &[("Drag up or down", "Change it, with Shift more finely"), ("Double-click", "Back to where it started"), ("Right-click", "Type a value")]),

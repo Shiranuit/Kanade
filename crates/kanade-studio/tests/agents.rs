@@ -1,66 +1,10 @@
 //! Two agents on one Kanade, through the same kind of channel real ones use.
 
-use std::io::{BufRead, BufReader, Write};
-use std::path::PathBuf;
+mod common;
 
-use interprocess::local_socket::{GenericNamespaced, Stream, prelude::*};
-use kanade_studio::{Studio, serve};
+use common::*;
+use kanade_studio::serve;
 use serde_json::{Value, json};
-
-struct Agent {
-    stream: BufReader<Stream>,
-    id: u64,
-}
-
-impl Agent {
-    fn new(channel: &str, name: &str) -> Self {
-        let s = Stream::connect(channel.to_ns_name::<GenericNamespaced>().unwrap()).unwrap();
-        let mut a = Self { stream: BufReader::new(s), id: 0 };
-        let hello = a.ask("initialize", json!({"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": name, "version": "1"}}));
-        assert!(hello["result"]["instructions"].as_str().unwrap().contains("Kanade"));
-        writeln!(a.stream.get_mut(), "{}", json!({"jsonrpc": "2.0", "method": "notifications/initialized"})).unwrap();
-        a
-    }
-    fn ask(&mut self, method: &str, params: Value) -> Value {
-        self.id += 1;
-        writeln!(self.stream.get_mut(), "{}", json!({"jsonrpc": "2.0", "id": self.id, "method": method, "params": params})).unwrap();
-        loop {
-            let mut line = String::new();
-            assert!(self.stream.read_line(&mut line).unwrap() > 0, "the connection was closed");
-            let v: Value = serde_json::from_str(&line).unwrap();
-            if v["id"] == self.id {
-                return v;
-            }
-        }
-    }
-    fn raw(&mut self, tool: &str, args: Value) -> (bool, String, Value) {
-        let r = self.ask("tools/call", json!({"name": tool, "arguments": args}));
-        assert!(r["error"].is_null(), "{tool}: {r}");
-        let r = r["result"].clone();
-        (r["isError"] != true, r["content"][0]["text"].as_str().unwrap().to_owned(), r)
-    }
-    fn ok(&mut self, tool: &str, args: Value) -> String {
-        let (ok, text, _) = self.raw(tool, args);
-        assert!(ok, "{tool}: {text}");
-        text
-    }
-    fn no(&mut self, tool: &str, args: Value) -> String {
-        let (ok, text, _) = self.raw(tool, args);
-        assert!(!ok, "{tool} should refuse, but said: {text}");
-        text
-    }
-}
-
-fn setup(name: &str) -> (String, PathBuf, std::sync::Arc<Studio>) {
-    // No sound is played and no microphone opened.
-    static SILENT: std::sync::Once = std::sync::Once::new();
-    SILENT.call_once(|| unsafe { std::env::set_var("KANADE_SILENT", "1") });
-    let id = format!("kanade-test-{name}-{}", std::process::id());
-    let dir = std::env::temp_dir().join(&id);
-    std::fs::create_dir_all(&dir).unwrap();
-    let studio = Studio::new(&dir);
-    (id, dir, studio)
-}
 
 fn compose(a: &mut Agent, name: &str, dir: &std::path::Path) -> u64 {
     let text = a.ok("song_create", json!({"name": name, "bpm": 120, "key": "D minor"}));
@@ -112,7 +56,7 @@ fn an_agent_gets_through_a_whole_song() {
     let list = tools["result"]["tools"].as_array().unwrap();
     for t in list {
         assert_eq!(t["inputSchema"]["type"], "object", "{t}");
-        let free = ["songs_list", "song_create", "song_open", "plugins_list", "sounds_find", "settings"].contains(&t["name"].as_str().unwrap());
+        let free = ["songs_list", "song_create", "song_open", "plugins_list", "sounds_find", "settings", "check"].contains(&t["name"].as_str().unwrap());
         assert!(free || t["inputSchema"]["required"].as_array().unwrap().contains(&json!("song")), "{} names its song", t["name"]);
     }
     println!("{} tools, {} characters", list.len(), tools["result"].to_string().len());

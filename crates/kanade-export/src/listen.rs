@@ -104,3 +104,114 @@ pub fn picture(sound: &Stereo, rate: u32, width: usize, height: usize) -> Result
     writer.finish().map_err(bad)?;
     Ok(out)
 }
+
+/// How many bands [`bands`] tells apart, each a third of an octave, from 40 Hz up.
+pub const BANDS: usize = 26;
+
+/// The middle of a band, in Hz.
+pub fn band_hz(i: usize) -> f32 {
+    40.0 * 2f32.powf(i as f32 / 3.0)
+}
+
+/// Power in each band, `every` seconds from the start on.
+pub fn bands(sound: &Stereo, rate: u32, every: f64) -> Vec<[f32; BANDS]> {
+    let columns = (sound[0].len() as f64 / rate as f64 / every).round().max(1.0) as usize;
+    let edge = |i: usize| (band_hz(i) * 2f32.powf(-1.0 / 6.0) * SIZE as f32 / rate as f32).round() as usize;
+    power(sound, columns).into_iter().map(|c| std::array::from_fn(|i| c[edge(i).min(c.len() - 1)..edge(i + 1).clamp(edge(i).min(c.len() - 1) + 1, c.len())].iter().sum())).collect()
+}
+
+/// How the end of a loop meets its beginning.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Seam {
+    /// The step of the wave there, against the largest one nearby. Above 1 it stands out.
+    pub click: f32,
+    /// How much louder it gets, in dB, and the most that happens at the other places given.
+    pub level: f32,
+    pub usual_level: f32,
+    /// How different the tone is, from 0 to 1, and the most at the other places.
+    pub tone: f32,
+    pub usual_tone: f32,
+}
+
+/// Looks at the seam of a loop, and at other `places` (in samples) to compare with.
+pub fn seam(sound: &Stereo, rate: u32, places: &[usize]) -> Seam {
+    let n = sound[0].len();
+    let get = |side: usize, i: isize| sound[side][i.rem_euclid(n as isize) as usize];
+    let near = (rate as isize / 50).min(n as isize / 4).max(2);
+    let mut click = 0f32;
+    for side in 0..2 {
+        let step = |i: isize| (get(side, i) - get(side, i - 1)).abs();
+        let around = (-near..near).filter(|i| *i != 0).map(step).fold(0f32, f32::max);
+        let here = step(0);
+        // Steps nobody hears do not count.
+        if here > 0.004 { click = click.max(here / around.max(0.002)) }
+    }
+    let size = (rate as usize / 4).min(n / 2).max(1);
+    let fft = FftPlanner::new().plan_fft_forward(size);
+    let look = |from: isize| -> (f32, [f32; BANDS]) {
+        let mut sum = 0f32;
+        let mut b: Vec<Complex<f32>> = (0..size).map(|i| {
+            let (l, r) = (get(0, from + i as isize), get(1, from + i as isize));
+            sum += l * l + r * r;
+            Complex::new(l, r) * (0.5 - 0.5 * (i as f32 * std::f32::consts::TAU / size as f32).cos())
+        }).collect();
+        fft.process(&mut b);
+        let mut out = [0f32; BANDS];
+        for (k, c) in b.iter().enumerate().skip(1) {
+            let hz = k.min(size - k) as f32 * rate as f32 / size as f32;
+            let i = (3.0 * (hz / 40.0).log2()).round();
+            if (0.0..BANDS as f32).contains(&i) { out[i as usize] += c.norm_sqr().powf(0.3) }
+        }
+        (10.0 * (sum / size as f32).max(1e-9).log10(), out)
+    };
+    let meet = |at: isize| {
+        let (a, b) = (look(at - size as isize), look(at));
+        let dot = |x: &[f32; BANDS], y: &[f32; BANDS]| x.iter().zip(y).map(|(a, b)| a * b).sum::<f32>();
+        let tone = 1.0 - dot(&a.1, &b.1) / (dot(&a.1, &a.1) * dot(&b.1, &b.1)).sqrt().max(1e-9);
+        ((b.0 - a.0).abs(), if a.0.max(b.0) < -70.0 { 0.0 } else { tone.clamp(0.0, 1.0) })
+    };
+    let here = meet(0);
+    let usual = places.iter().filter(|p| **p > size && **p + size < n).map(|p| meet(*p as isize)).fold((0f32, 0f32), |m, x| (m.0.max(x.0), m.1.max(x.1)));
+    Seam { click, level: here.0, usual_level: usual.0, tone: here.1, usual_tone: usual.1 }
+}
+
+/// Beats per minute that a piece seems to have, best first, each with how clearly it shows (0 to 1).
+pub fn tempos(sound: &Stereo, rate: u32) -> Vec<(f32, f32)> {
+    // Rises of the level in a few regions, a hundred times a second.
+    let hop = (rate / 100).max(1) as usize;
+    let mut flux = vec![0f32; sound[0].len() / hop];
+    // Three simple filters part the low, middle and high sounds.
+    for (low, high) in [(0.0, 150.0), (150.0, 2000.0), (2000.0, 9000.0)] {
+        let k = |hz: f32| 1.0 - (-std::f32::consts::TAU * hz / rate as f32).exp();
+        let (a, b) = (k(low), k(high));
+        let (mut x, mut y, mut before) = (0f32, 0f32, -11.5f32);
+        for (i, f) in flux.iter_mut().enumerate() {
+            let mut sum = 0f32;
+            for j in i * hop..(i + 1) * hop {
+                let v = (sound[0][j] + sound[1][j]) * 0.5;
+                y += b * (v - y);
+                x += a * (y - x);
+                sum += (y - x) * (y - x);
+            }
+            let level = (sum / hop as f32 + 1e-5).ln();
+            *f += (level - before).max(0.0);
+            before = level;
+        }
+    }
+    let mean = flux.iter().sum::<f32>() / flux.len().max(1) as f32;
+    flux.iter_mut().for_each(|x| *x -= mean);
+    // A little blur, so that a beat between two steps still meets itself.
+    let flux: Vec<f32> = (0..flux.len()).map(|i| (flux[i.saturating_sub(1)] + 2.0 * flux[i] + flux[(i + 1).min(flux.len() - 1)]) / 4.0).collect();
+    let all = flux.iter().map(|x| x * x).sum::<f32>().max(1e-9);
+    let agree = |lag: f32| {
+        let (i, f) = (lag as usize, lag.fract());
+        if i + 1 >= flux.len() { return 0.0 }
+        (0..flux.len() - i - 1).map(|k| flux[k] * (flux[k + i] * (1.0 - f) + flux[k + i + 1] * f)).sum::<f32>() / all
+    };
+    // A tempo must also hold over two and four beats.
+    let mut out: Vec<(f32, f32)> = (0..=560).map(|i| 50.0 + i as f32 * 0.25).map(|bpm| { let lag = 6000.0 / bpm; (bpm, (agree(lag) + agree(lag * 2.0) + agree(lag * 4.0)) / 3.0) }).collect();
+    out.sort_by(|a, b| b.1.total_cmp(&a.1));
+    let mut best: Vec<(f32, f32)> = vec![];
+    for x in out { if best.len() < 5 && best.iter().all(|b| (b.0 / x.0 - 1.0).abs() > 0.04) { best.push(x) } }
+    best
+}

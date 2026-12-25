@@ -1,12 +1,14 @@
 //! A panel that helps with composing: chords to try, and things in the notes worth a second look.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::time::Duration;
 
 use eframe::egui::*;
 use kanade_core::compose::{self, Advice};
 use kanade_core::theory::{self, Chord, Key};
-use kanade_core::{Content, Id, Instrument, Note, Synth};
+use kanade_core::{Content, Id, Instrument, Note, SongId, Synth};
+use kanade_studio::check::{self, Finding, Wish};
 
 use crate::app::{App, Shown, Tab};
 use crate::look::*;
@@ -18,6 +20,51 @@ pub struct Helper {
     style: usize,
     /// For the pattern and version of the song they were made from.
     advice: Option<(Id, u64, Arc<Vec<Advice>>)>,
+    /// The last look over the song, and the version it was about.
+    found: Option<(SongId, u64, Arc<Vec<Finding>>)>,
+    checking: Option<Arc<AtomicU32>>,
+}
+
+/// Looks the whole song over, and shows here what stands out.
+pub fn check(app: &mut App, s: &Shown) {
+    if app.helper.checking.is_some() { return }
+    app.view(s).tab = Some(Tab::Helper);
+    let progress = Arc::new(AtomicU32::new(0));
+    app.helper.checking = Some(progress.clone());
+    let (studio, id, version, ctx) = (app.studio.clone(), s.id, s.song.lock().revision(), app.ctx.clone());
+    app.work("Checking the song", move || Ok(check::check(&studio, id, &Wish::default(), |x| { progress.store((x * 1000.0) as u32, Relaxed); ctx.request_repaint(); true })), move |app, found| {
+        app.helper.checking = None;
+        match found { Ok(list) => app.helper.found = Some((id, version, Arc::new(list))), Err(e) => app.toast(e.0, true) }
+    });
+}
+
+fn findings(app: &mut App, ui: &mut Ui, s: &Shown) {
+    let t = th();
+    title(ui, "THE WHOLE SONG");
+    if let Some(p) = &app.helper.checking {
+        ui.add(ProgressBar::new(p.load(Relaxed) as f32 / 1000.0).fill(t.accent).desired_height(8.0));
+        return;
+    }
+    let found = app.helper.found.as_ref().filter(|f| f.0 == s.id).map(|f| (f.1, f.2.clone()));
+    ui.horizontal_wrapped(|ui| {
+        if ui.add(Button::new(if found.is_some() { "Check again" } else { "Check the song" }).shortcut_text("F9")).on_hover_text("Plays it silently and looks for faults: too loud, hidden or silent tracks, notes that rub, loops that click").clicked() { check(app, s) }
+        if found.as_ref().is_some_and(|f| f.0 != s.song.lock().revision()) { ui.label(RichText::new("The song has changed since").color(t.faint).size(11.5)); }
+    });
+    let Some((_, list)) = found else { return };
+    if list.is_empty() { ui.label(RichText::new("Nothing stands out.").color(GOOD).size(12.0)); }
+    for (must, head) in [(true, "Must be fixed"), (false, "Worth a look")] {
+        if !list.iter().any(|f| f.must == must) { continue }
+        ui.label(RichText::new(head).size(12.0).family(bold()).color(if must { BAD } else { t.text }));
+        for f in list.iter().filter(|f| f.must == must) {
+            let x = ui.add(Label::new(RichText::new(&f.text).color(if must { WARM } else { t.dim }).size(12.0)).wrap().sense(Sense::click())).on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Click to go there. Right-click for more");
+            let Some(spot) = &f.spot else { continue };
+            if x.clicked() { crate::comments::go(app, s, spot) }
+            x.context_menu(|ui| if ui.button("Ask for help in a comment...").on_hover_text("Starts a comment there, for your assistant to read").clicked() {
+                crate::comments::start_with(app, s, spot.clone(), &f.text);
+                ui.close();
+            });
+        }
+    }
 }
 
 /// Sounds chords one after another, without holding up the window.
@@ -65,6 +112,8 @@ pub fn show(app: &mut App, ui: &mut Ui, r: Rect, s: &Shown) {
                 if ui.button(format!("Use {}", key.name())).on_hover_text("A key is the family of notes that sound at home together").clicked() { app.edit(s, "Set the key", |p| { p.key = Some(key); Ok(()) }); }
             });
         }
+
+        findings(app, ui, s);
 
         // --- chords
         title(ui, "CHORDS");
