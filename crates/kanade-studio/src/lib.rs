@@ -3,6 +3,7 @@
 pub mod live;
 pub mod mapping;
 pub mod serve;
+pub mod settings;
 pub mod tools;
 mod text;
 
@@ -12,10 +13,11 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
 use kanade_core::{Author, Project, Result, Song, SongId, Workspace, file};
-use kanade_engine::{Rendered, Request, render};
+use kanade_engine::{Rendered, Request, Sample, render};
 use kanade_plugins::Plugins;
 
-pub use live::{Live, Status};
+pub use live::{Live, Recording, Status};
+pub use settings::{Settings, Shelf};
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -26,10 +28,35 @@ const RENDERS: usize = 3;
 
 pub struct Studio {
     pub workspace: Workspace,
+    pub settings: Arc<Shelf>,
+    /// What an agent wants the user to see. The window takes it.
+    pub view: Mutex<Option<View>>,
+    /// Where recordings are kept.
+    pub recordings: PathBuf,
     live: Mutex<HashMap<SongId, Arc<Live>>>,
     renders: (Mutex<usize>, Condvar),
     recovery: PathBuf,
     kept: Mutex<HashMap<SongId, u64>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct View {
+    pub song: SongId,
+    pub panel: Option<tools::Panel>,
+    pub instrument: Option<kanade_core::Id>,
+    pub pattern: Option<kanade_core::Id>,
+    pub mixer: Option<kanade_core::Id>,
+}
+
+#[derive(Debug, Clone)]
+pub struct Recorded {
+    pub path: PathBuf,
+    pub seconds: f64,
+    /// Loudest moment, 0 to 1.
+    pub peak: f32,
+    /// Beat it was placed at, and the clip.
+    pub start: Option<f64>,
+    pub clip: Option<kanade_core::Id>,
 }
 
 /// Where Kanade keeps its own files.
@@ -43,7 +70,7 @@ pub fn home() -> PathBuf {
 
 impl Studio {
     pub fn new(home: &Path) -> Arc<Self> {
-        let studio = Arc::new(Self { workspace: Workspace::new(home.join("samples")), live: Mutex::default(), renders: Default::default(), recovery: home.join("recovery"), kept: Mutex::default() });
+        let studio = Arc::new(Self { workspace: Workspace::new(home.join("samples")), settings: Arc::new(Shelf::open(home.join("settings.json"))), view: Mutex::default(), recordings: home.join("recordings"), live: Mutex::default(), renders: Default::default(), recovery: home.join("recovery"), kept: Mutex::default() });
         let weak = Arc::downgrade(&studio);
         std::thread::spawn(move || {
             loop {
@@ -88,7 +115,7 @@ impl Studio {
     /// The song's live sound, started when first needed.
     pub fn live(&self, id: SongId) -> Result<Arc<Live>> {
         let song = self.workspace.song(id)?;
-        Ok(lock(&self.live).entry(id).or_insert_with(|| Live::start(song)).clone())
+        Ok(lock(&self.live).entry(id).or_insert_with(|| Live::start(song, self.settings.clone())).clone())
     }
 
     /// The live sound, only if it is already running.
@@ -145,6 +172,53 @@ impl Studio {
         let result = render(&project, Box::new(plugins.clone()), request, progress);
         plugins.clear();
         result
+    }
+
+    /// Listens to the chosen sound input. With `from`, the song plays from there meanwhile and the recording joins it in time.
+    pub fn record(&self, id: SongId, from: Option<f64>) -> Result<String> {
+        let live = self.live(id)?;
+        live.ready();
+        live.record(self.settings.get().input, from)
+    }
+
+    /// Ends a recording, writes it to a file and, if the song was playing, places it there.
+    pub fn record_end(&self, id: SongId, author: &Author) -> Result<Recorded> {
+        let (song, live) = (self.song(id)?, self.live(id)?);
+        let (mut sound, start) = live.record_end()?;
+        let p = song.project();
+        let rate = sound.rate as f64;
+        let cut = |s: &mut Sample, n: usize| (s.left, s.right) = (s.left[n.min(s.len())..].into(), s.right[n.min(s.right.len())..].into());
+        let mut at = None;
+        if let Some((from, first)) = start {
+            // What came before the song began to play is not part of it.
+            let begin = p.clock().seconds(from);
+            if first < begin { cut(&mut sound, ((begin - first) * rate) as usize) }
+            at = Some(p.clock().beat(first.max(begin)));
+        } else {
+            // A sound on its own should answer at once when a key is pressed.
+            let peak = sound.left.iter().chain(sound.right.iter()).fold(0f32, |a, b| a.max(b.abs()));
+            let first = sound.left.iter().zip(sound.right.iter()).position(|(l, r)| l.abs().max(r.abs()) > peak * 0.05).unwrap_or(0);
+            cut(&mut sound, first.saturating_sub((rate * 0.01) as usize));
+        }
+        if sound.is_empty() { return kanade_core::fail("The recording ended before the song began to play") }
+        let safe: String = p.name.chars().map(|c| if c.is_alphanumeric() || " -_".contains(c) { c } else { '_' }).collect();
+        let path = (1..).map(|n| self.recordings.join(format!("{} take {n}.wav", safe.trim()))).find(|f| !f.exists()).unwrap_or_default();
+        let peak = sound.left.iter().chain(sound.right.iter()).fold(0f32, |a, b| a.max(b.abs()));
+        kanade_export::write(&path, &[sound.left.to_vec(), sound.right.to_vec()], sound.rate, kanade_export::Format::Wav { bits: 32 }, false)?;
+        let seconds = sound.seconds();
+        let clip = match at {
+            None => None,
+            Some(start) => Some(song.lock().edit(author.clone(), "Record", |p| {
+                const NAME: &str = "Recording";
+                let length = p.clock().beat(p.clock().seconds(start) + seconds) - start;
+                let free = p.tracks.iter().find(|t| t.name.starts_with(NAME) && !p.clips.iter().any(|c| c.track == t.id && c.start < start + length && c.end() > start)).map(|t| t.id);
+                let many = p.tracks.iter().filter(|t| t.name.starts_with(NAME)).count();
+                let track = free.unwrap_or_else(|| p.add_track(&if many == 0 { NAME.to_owned() } else { format!("{NAME} {}", many + 1) }));
+                let output = match p.mixer.iter().find(|m| m.name == NAME) { Some(m) => m.id, None => p.add_mixer_track(NAME) };
+                p.add_clip(track, start, length, kanade_core::Content::Audio { path: path.clone(), seconds, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, output, semitones: 0.0 })
+            })?),
+        };
+        Ok(Recorded { path, seconds, peak, start: at, clip })
     }
 
     /// Changes a song as one step that can be undone.

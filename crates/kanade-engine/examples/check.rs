@@ -49,7 +49,7 @@ fn main() -> Result<()> {
     let mut players = vec![];
     for i in 0..2 {
         let p = song(&a[2], -100.0);
-        let mut q = Player::open(Box::new(NoPlugins))?;
+        let mut q = Player::open(Box::new(NoPlugins), &Default::default())?;
         println!("player {i}: {} at {} Hz", q.device, q.rate);
         q.update(&p);
         q.seek(&p, i as f64 * 8.0);

@@ -2,12 +2,13 @@
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::traits::{DeviceTrait, StreamTrait};
 use kanade_core::{Error, Id, Project, Result};
 use rtrb::{Consumer, Producer, RingBuffer};
 
+use crate::devices::{self, Wanted};
 use crate::mixer::{Mixer, Shared};
 use crate::plan::{Builder, Host, Plan};
 use crate::unit::Event;
@@ -34,7 +35,7 @@ struct Feed {
 }
 
 impl Feed {
-    fn fill<T: Copy>(&mut self, data: &mut [T], convert: impl Fn(f32) -> T) {
+    fn fill<T: Copy>(&mut self, data: &mut [T], late: Duration, convert: impl Fn(f32) -> T) {
         crate::fast_floats();
         let start = Instant::now();
         // Old plans must find room to go back, or dropping them here would cost time.
@@ -53,6 +54,8 @@ impl Feed {
             }
         }
         let frames = data.len() / self.channels;
+        let begin = (self.mixer.position() as f64 / self.rate as f64 * 1e9) as i64;
+        self.mixer.shared.origin.store(crate::devices::now() + late.as_nanos() as i64 - begin, Relaxed);
         for part in data.chunks_mut(self.left.len() * self.channels) {
             let n = part.len() / self.channels;
             self.mixer.process(&mut self.left[..n], &mut self.right[..n]);
@@ -92,22 +95,27 @@ pub struct Player {
 }
 
 impl Player {
-    pub fn open(host: Box<dyn Host>) -> Result<Self> {
+    pub fn open(host: Box<dyn Host>, wanted: &Wanted) -> Result<Self> {
         let bad = |e: &dyn std::fmt::Display| Error(format!("The sound output could not be opened: {e}"));
-        let device = cpal::default_host().default_output_device().ok_or_else(|| Error("This computer has no sound output".into()))?;
+        let device = devices::output(wanted.output.as_deref())?;
         let config = device.default_output_config().map_err(|e| bad(&e))?;
-        let (format, config) = (config.sample_format(), cpal::StreamConfig::from(config));
+        let range = *config.buffer_size();
+        let (format, mut config) = (config.sample_format(), cpal::StreamConfig::from(config));
+        if let (Some(n), cpal::SupportedBufferSize::Range { min, max }) = (wanted.block, range) {
+            config.buffer_size = cpal::BufferSize::Fixed(n.clamp(min, max));
+        }
         let (rate, channels) = (config.sample_rate, config.channels as usize);
         let (commands, inbox) = RingBuffer::<Command>::new(1024);
         let (outbox, old) = RingBuffer::<Box<Plan>>::new(1024);
         let mixer = Mixer::new(rate);
         let shared = mixer.shared.clone();
         let mut feed = Feed { mixer, inbox, outbox, left: vec![0.0; 16384], right: vec![0.0; 16384], channels, rate: rate as f32, silent: std::env::var_os("KANADE_SILENT").is_some() };
+        let late = |i: &cpal::OutputCallbackInfo| { let t = i.timestamp(); t.playback.saturating_duration_since(t.callback) };
         let trouble = |e: cpal::Error| eprintln!("Sound output: {e}");
         let stream = match format {
-            cpal::SampleFormat::F32 => device.build_output_stream(config, move |data: &mut [f32], _: &cpal::OutputCallbackInfo| feed.fill(data, |x| x), trouble, None),
-            cpal::SampleFormat::I16 => device.build_output_stream(config, move |data: &mut [i16], _: &cpal::OutputCallbackInfo| feed.fill(data, |x| (x * 32767.0) as i16), trouble, None),
-            cpal::SampleFormat::I32 => device.build_output_stream(config, move |data: &mut [i32], _: &cpal::OutputCallbackInfo| feed.fill(data, |x| (x as f64 * 2147483647.0) as i32), trouble, None),
+            cpal::SampleFormat::F32 => device.build_output_stream(config, move |data: &mut [f32], i: &cpal::OutputCallbackInfo| feed.fill(data, late(i), |x| x), trouble, None),
+            cpal::SampleFormat::I16 => device.build_output_stream(config, move |data: &mut [i16], i: &cpal::OutputCallbackInfo| feed.fill(data, late(i), |x| (x * 32767.0) as i16), trouble, None),
+            cpal::SampleFormat::I32 => device.build_output_stream(config, move |data: &mut [i32], i: &cpal::OutputCallbackInfo| feed.fill(data, late(i), |x| (x as f64 * 2147483647.0) as i32), trouble, None),
             f => return Err(Error(format!("The sound output uses a format Kanade does not know: {f}"))),
         }
         .map_err(|e| bad(&e))?;
@@ -146,6 +154,10 @@ impl Player {
     }
     pub fn is_playing(&self) -> bool {
         self.shared.playing.load(Relaxed)
+    }
+    /// The second of the song that was heard at a moment on the clock of `devices::now`. Below 0 before it began.
+    pub fn second_at(&self, moment: i64) -> f64 {
+        (moment - self.shared.origin.load(Relaxed)) as f64 / 1e9 - self.latency as f64 / self.rate as f64
     }
     /// What is being heard now, in beats.
     pub fn beat(&self, project: &Project) -> f64 {

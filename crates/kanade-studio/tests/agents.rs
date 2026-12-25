@@ -52,6 +52,9 @@ impl Agent {
 }
 
 fn setup(name: &str) -> (String, PathBuf, std::sync::Arc<Studio>) {
+    // No sound is played and no microphone opened.
+    static SILENT: std::sync::Once = std::sync::Once::new();
+    SILENT.call_once(|| unsafe { std::env::set_var("KANADE_SILENT", "1") });
     let id = format!("kanade-test-{name}-{}", std::process::id());
     let dir = std::env::temp_dir().join(&id);
     std::fs::create_dir_all(&dir).unwrap();
@@ -109,7 +112,7 @@ fn an_agent_gets_through_a_whole_song() {
     let list = tools["result"]["tools"].as_array().unwrap();
     for t in list {
         assert_eq!(t["inputSchema"]["type"], "object", "{t}");
-        let free = ["songs_list", "song_create", "song_open", "plugins_list", "sounds_find"].contains(&t["name"].as_str().unwrap());
+        let free = ["songs_list", "song_create", "song_open", "plugins_list", "sounds_find", "settings"].contains(&t["name"].as_str().unwrap());
         assert!(free || t["inputSchema"]["required"].as_array().unwrap().contains(&json!("song")), "{} names its song", t["name"]);
     }
     println!("{} tools, {} characters", list.len(), tools["result"].to_string().len());
@@ -162,4 +165,56 @@ fn an_agent_gets_through_a_whole_song() {
     assert!(std::fs::read_dir(dir.join("recovery")).unwrap().count() == 1);
     drop(a);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_agent_records_and_gets_help_with_composing() {
+    let (id, dir, studio) = setup("record");
+    assert!(std::env::var_os("KANADE_SILENT").is_some());
+    let _agents = serve::start(studio.clone(), id.clone()).unwrap();
+    let mut a = Agent::new(&id, "Recorder");
+    let song = compose(&mut a, "Takes", &dir);
+    // --- help
+    let t = a.ok("compose", json!({"song": song, "want": "rows", "mood": "heroic"}));
+    assert!(t.contains("Dm Bb F C"), "{t}");
+    assert!(a.no("compose", json!({"song": song, "want": "rows", "mood": "sleepy"})).contains("Battle"));
+    assert!(a.ok("compose", json!({"song": song, "want": "next", "chords": "Dm A"})).contains("Dm: comes home"));
+    assert!(a.ok("compose", json!({"song": song, "want": "for_melody", "pattern": "Verse", "instrument": "Lead"})).contains("Dm"));
+    a.ok("pattern_write", json!({"song": song, "pattern": "Chords", "parts": [{"instrument": "Bass", "chords": "Dm Bb F C", "style": "broken"}, {"instrument": "Lead", "melody": "D5:4 F#5:4 A5:4 G5:4"}]}));
+    assert!(a.ok("compose", json!({"song": song, "want": "look_over", "pattern": "Chords"})).contains("F#5 is outside D minor") || a.ok("compose", json!({"song": song, "want": "look_over", "pattern": "Chords"})).contains("Gb5 is outside D minor"));
+    // --- a sound on its own, turned into an instrument
+    assert!(a.no("record", json!({"song": song, "action": "stop"})).contains("Nothing"));
+    a.ok("record", json!({"song": song, "action": "start"}));
+    assert!(a.no("record", json!({"song": song, "action": "start"})).contains("already"));
+    std::thread::sleep(std::time::Duration::from_millis(900));
+    let t = a.ok("record", json!({"song": song, "action": "stop"}));
+    let file = t.split(" to ").nth(1).unwrap().to_owned();
+    assert!(file.ends_with("take 1.wav") && !t.contains("clip"), "{t}");
+    let t = a.ok("instrument_add", json!({"song": song, "name": "Hum", "kind": "sampler", "path": file}));
+    assert!(t.contains("Sounds like A4"), "{t}");
+    // --- together with the song, from beat 4
+    a.ok("record", json!({"song": song, "action": "start", "from": 4}));
+    assert!(a.no("playback", json!({"song": song, "action": "stop"})).contains("recording"));
+    std::thread::sleep(std::time::Duration::from_millis(1200));
+    let t = a.ok("record", json!({"song": song, "action": "stop"}));
+    assert!(t.contains("placed as clip"), "{t}");
+    let p = studio.song(song as u32).unwrap().project();
+    let c = p.clips.iter().find(|c| matches!(c.content, kanade_core::Content::Audio { .. })).unwrap();
+    // It begins with the song or a moment later, and is about as long as was waited.
+    assert!((4.0..4.3).contains(&c.start) && (1.4..3.2).contains(&c.length), "{} for {}", c.start, c.length);
+    assert_eq!(p.track(c.track).unwrap().name, "Recording");
+    // --- the rest a person can do
+    a.ok("playback", json!({"song": song, "action": "play", "pattern": "Verse"}));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(studio.live(song as u32).unwrap().status().alone.is_some());
+    a.ok("playback", json!({"song": song, "action": "stop"}));
+    a.ok("show", json!({"song": song, "panel": "piano_roll", "pattern": "Verse"}));
+    assert!(a.ok("settings", json!({"theme": "night sea", "block": 512})).contains("theme: Night sea"));
+    assert!(a.no("settings", json!({"output": "Nowhere"})).contains("There are"));
+    // The song goes on with the new block size.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    a.ok("playback", json!({"song": song, "action": "play"}));
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    assert!(a.ok("playback", json!({"song": song, "action": "status"})).contains("Playing"));
+    let _ = std::fs::remove_dir_all(&dir);
 }

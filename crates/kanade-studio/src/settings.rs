@@ -1,0 +1,71 @@
+//! What the user has chosen for the program as a whole. The window and the agents share it.
+
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+
+use serde::{Deserialize, Serialize};
+
+use crate::lock;
+
+pub const THEMES: [&str; 3] = ["Dark studio", "Night sea", "Plum blossom"];
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Settings {
+    pub theme: usize,
+    /// Folders with sounds.
+    pub folders: Vec<PathBuf>,
+    /// Further places to look for plugins.
+    pub plugin_folders: Vec<PathBuf>,
+    pub follow: bool,
+    pub recent: Vec<PathBuf>,
+    /// Sound devices by name; the system's choice when `None`.
+    pub output: Option<String>,
+    pub input: Option<String>,
+    /// Samples per block of sound.
+    pub block: Option<u32>,
+    /// How the parts of the window are arranged.
+    pub layout: Option<serde_json::Value>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { theme: 0, folders: vec![], plugin_folders: vec![], follow: true, recent: vec![], output: None, input: None, block: None, layout: None }
+    }
+}
+
+/// The settings and the file they live in.
+pub struct Shelf {
+    now: Mutex<Settings>,
+    changes: AtomicU64,
+    file: PathBuf,
+}
+
+impl Shelf {
+    pub(crate) fn open(file: PathBuf) -> Self {
+        let now = std::fs::read(&file).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
+        Self { now: Mutex::new(now), changes: AtomicU64::new(1), file }
+    }
+    pub fn get(&self) -> Settings {
+        lock(&self.now).clone()
+    }
+    /// Grows with every change.
+    pub fn changes(&self) -> u64 {
+        self.changes.load(Relaxed)
+    }
+    pub fn change(&self, f: impl FnOnce(&mut Settings)) {
+        let mut now = lock(&self.now);
+        let old = now.clone();
+        f(&mut now);
+        if *now != old {
+            if let Some(d) = self.file.parent() { let _ = std::fs::create_dir_all(d); }
+            let _ = std::fs::write(&self.file, serde_json::to_vec_pretty(&*now).unwrap_or_default());
+            self.changes.fetch_add(1, Relaxed);
+        }
+    }
+    pub(crate) fn sound(&self) -> kanade_engine::Wanted {
+        let s = lock(&self.now);
+        kanade_engine::Wanted { output: s.output.clone(), block: s.block }
+    }
+}

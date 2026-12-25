@@ -16,6 +16,8 @@ pub struct Shared {
     /// Samples from the start of the song.
     pub position: AtomicI64,
     pub playing: AtomicBool,
+    /// When the start of the song was heard, had it played without a jump. On the clock of `devices::now`.
+    pub origin: AtomicI64,
     /// Share of the available time spent making sound, in thousandths.
     pub load: AtomicU32,
     peaks: Vec<AtomicU32>,
@@ -29,7 +31,7 @@ pub struct Shared {
 impl Default for Shared {
     fn default() -> Self {
         let zeros = |n| (0..n).map(|_| AtomicU32::new(0)).collect();
-        Self { position: AtomicI64::new(0), playing: AtomicBool::new(false), load: AtomicU32::new(0), peaks: zeros(SLOTS * 2), reduction: zeros(SLOTS), scope: zeros(SCOPE * 2), scope_at: AtomicUsize::new(0), watch: AtomicUsize::new(usize::MAX) }
+        Self { position: AtomicI64::new(0), playing: AtomicBool::new(false), origin: AtomicI64::new(0), load: AtomicU32::new(0), peaks: zeros(SLOTS * 2), reduction: zeros(SLOTS), scope: zeros(SCOPE * 2), scope_at: AtomicUsize::new(0), watch: AtomicUsize::new(usize::MAX) }
     }
 }
 

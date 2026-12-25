@@ -20,7 +20,8 @@ use serde_json::{Map, Value};
 
 use crate::text::{self, num};
 use crate::mapping::font_sounds;
-use crate::{Studio, mapping};
+use crate::settings::THEMES;
+use crate::{Studio, View, mapping};
 
 const GUIDE: &str = "Kanade is a music studio. Several songs can be open at once, and several agents can work at the same time: every tool takes `song`, the number that song_create, song_open or songs_list gives. Work only on your own song unless asked otherwise.
 
@@ -29,6 +30,7 @@ Instruments hold sounds and play into mixer tracks. Patterns hold notes for any 
 
 NOTES
 Melody text: `D5:1.5 E5:.5 | F5 r:2 A5@110 [D4 F4 A4]:4`. A note, `:` length in beats (kept until changed), `@` strength 1-127 for that note, `r` a rest, [ ] a chord, `|` only for reading. C4 is middle C (60).
+Chord rows: `chords`, such as Am F C G, with a `style`; `compose` suggests some by mood, finds chords for a melody, and looks notes over.
 Drum text: `X..x o...`, one character per step: X accent, x normal, o soft, `.` nothing.
 
 GOOD HABITS
@@ -104,12 +106,16 @@ fn merge<T: serde::Serialize + serde::de::DeserializeOwned>(now: &T, changes: Ma
     serde_json::from_value(v).map_err(|e| Error(format!("These settings do not fit {what}: {e}")))
 }
 
+fn chord_row(text: &str) -> Result<Vec<theory::Chord>> {
+    text.split(|c: char| c.is_whitespace() || c == '|' || c == ',').filter(|w| !w.is_empty()).map(theory::Chord::parse).collect()
+}
+
 fn finite(values: &[Option<f64>]) -> Result<()> {
     if values.iter().flatten().all(|v| v.is_finite()) { Ok(()) } else { fail("Numbers must be finite") }
 }
 
-fn plugin_named(name: &str) -> Result<PluginRef> {
-    let list = kanade_plugins::installed();
+fn plugin_named(s: &Studio, name: &str) -> Result<PluginRef> {
+    let list: Vec<(String, PathBuf)> = kanade_plugins::library(&s.settings.get().plugin_folders).into_iter().map(|x| (x.name, x.path)).collect();
     let path = Path::new(name);
     let hit = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("vst3")) && path.exists() {
         Some((path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), path.to_owned()))
@@ -219,7 +225,7 @@ pub struct InstrumentAdd {
     pub kind: Kind,
     /// Synth: wave and second_wave (sine, triangle, saw, square), blend 0-1, second_pitch, voices 1-8, detune (cents), noise 0-1, cutoff_hz, resonance 0-1, filter_octaves, filter and amp {attack, decay, sustain, release} in seconds, glide. Sampler: attack, decay, sustain, release.
     pub settings: Option<Map<String, Value>>,
-    /// Folder or SoundFont file.
+    /// Folder, SoundFont file, or a single sound for the sampler to play over the whole keyboard; its note is recognized.
     pub path: Option<PathBuf>,
     /// Single recordings as a drum kit: the first is played by C2 (36), the next by C#2 and so on, each to its end.
     pub files: Option<Vec<PathBuf>>,
@@ -242,6 +248,8 @@ pub struct InstrumentChange {
     pub pan: Option<f32>,
     pub mute: Option<bool>,
     pub solo: Option<bool>,
+    /// Red, green, blue from 0 to 255.
+    pub color: Option<[u8; 3]>,
     /// Mixer track to play into.
     pub output: Option<Which>,
     /// Same names as in instrument_add; only those given change.
@@ -261,6 +269,14 @@ pub struct Part {
     pub melody: Option<String>,
     /// Drum text: one string per sound, such as {"C2": "X...x...", "D2": "..x."}.
     pub drums: Option<Map<String, Value>>,
+    /// A row of chords such as "Am F C G/B", played with a natural hand movement. `compose` suggests rows.
+    pub chords: Option<String>,
+    /// Beats per chord. One bar unless given.
+    pub chord_beats: Option<f64>,
+    /// How to play them: held, pulse, broken, strum, bass. held unless given.
+    pub style: Option<String>,
+    /// Key the hand stays near, 60 unless given.
+    pub middle: Option<u8>,
     /// Beats per drum step. 0.25 unless given.
     pub step: Option<f64>,
     /// Beat within the pattern where it begins.
@@ -376,9 +392,14 @@ pub struct ClipsChange {
     pub length: Option<f64>,
     pub offset: Option<f64>,
     pub mute: Option<bool>,
+    /// Show another pattern, for example a changed copy.
+    pub pattern: Option<Which>,
+    /// The rest is for recordings.
     pub gain_db: Option<f32>,
     pub fade_in: Option<f64>,
     pub fade_out: Option<f64>,
+    pub semitones: Option<f32>,
+    pub output: Option<Which>,
     /// Change copies instead, for example with move_by to repeat a section.
     #[serde(default)]
     pub copy: bool,
@@ -393,6 +414,8 @@ pub struct TrackChange {
     pub rename: Option<String>,
     pub mute: Option<bool>,
     pub solo: Option<bool>,
+    /// Red, green, blue from 0 to 255.
+    pub color: Option<[u8; 3]>,
     /// Place in the list, from 0.
     pub position: Option<usize>,
     /// Remove it with its clips.
@@ -488,8 +511,10 @@ pub struct Automate {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct Search {
-    /// Only names that contain this.
+    /// Only names or kinds that contain this.
     pub search: Option<String>,
+    /// true: only instruments. false: only effects.
+    pub instruments: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -523,6 +548,9 @@ pub struct PluginWindow {
     pub song: SongId,
     pub of: Id,
     pub open: bool,
+    /// Start a plugin again that has stopped working.
+    #[serde(default)]
+    pub restart: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -554,6 +582,97 @@ pub struct Playback {
     pub action: Action,
     /// Start here.
     pub beat: Option<f64>,
+    /// Repeat only this pattern.
+    pub pattern: Option<Which>,
+    /// Instead of the song, sound these notes for a second, such as ["C4", "E4"], on `instrument`.
+    pub notes: Option<Vec<String>>,
+    pub instrument: Option<Which>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RecordAction {
+    Start,
+    Stop,
+    Status,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct Record {
+    pub song: SongId,
+    pub action: RecordAction,
+    /// Start: the song plays from this beat, and the recording is placed there in time. Leave out to record a sound on its own.
+    pub from: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Idea {
+    /// Chord rows that work in this key, by mood.
+    Rows,
+    /// Chords that could follow `chords`.
+    Next,
+    /// Chords that suit the notes of `pattern`.
+    ForMelody,
+    /// Notes outside the key, clashes, and melodies that are too dense, flat or restless.
+    LookOver,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct Compose {
+    pub song: SongId,
+    pub want: Idea,
+    /// Such as "D minor". The song's key, or a guess, unless given.
+    pub key: Option<String>,
+    /// Happy, Hopeful, Longing, Calm, Sad, Heroic, Dark, Battle or Mystery.
+    pub mood: Option<String>,
+    /// The chords so far.
+    pub chords: Option<String>,
+    /// The whole song unless given.
+    pub pattern: Option<Which>,
+    /// Only this instrument's notes.
+    pub instrument: Option<Which>,
+    /// Beats per chord. One bar unless given.
+    pub grid: Option<f64>,
+}
+
+#[derive(Debug, Default, Deserialize, JsonSchema)]
+pub struct Preferences {
+    /// Sound output by name, or "system" for the one Windows uses.
+    pub output: Option<String>,
+    /// Sound input for recording, or "system".
+    pub input: Option<String>,
+    /// Samples per block of sound: fewer react faster, more never stutter. 0 leaves it to the system.
+    pub block: Option<u32>,
+    /// Folders with sounds to show in the browser.
+    pub add_sound_folder: Option<PathBuf>,
+    pub remove_sound_folder: Option<PathBuf>,
+    /// Further folders with VST3 plugins.
+    pub add_plugin_folder: Option<PathBuf>,
+    pub remove_plugin_folder: Option<PathBuf>,
+    pub theme: Option<String>,
+    /// Scroll along while playing.
+    pub follow: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Panel {
+    PianoRoll,
+    Mixer,
+    Sound,
+    Helper,
+    Playlist,
+    Browser,
+}
+
+#[derive(Debug, Clone, Deserialize, JsonSchema)]
+pub struct Show {
+    pub song: SongId,
+    pub panel: Option<Panel>,
+    pub instrument: Option<Which>,
+    pub pattern: Option<Which>,
+    pub mixer_track: Option<Which>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -888,6 +1007,12 @@ impl Server {
                 Kind::Sampler => {
                     let zones = match &a.files {
                         Some(f) => mapping::drums(f, 36),
+                        None if path()?.is_file() => {
+                            let (mut z, sure) = mapping::from_sound(&path()?)?;
+                            z.root += a.octaves.unwrap_or(0) as f32 * 12.0;
+                            let _ = write!(about, "{}", if sure { format!("Sounds like {} (key {:.2}). ", theory::note_name(z.root.round() as u8, false), z.root) } else { "No clear note was heard, so it plays unchanged on C4. ".into() });
+                            vec![z]
+                        }
                         None => mapping::from_folder(&path()?, a.octaves.unwrap_or(0))?,
                     };
                     let Some(first) = zones.first() else { return fail("No recordings were given") };
@@ -898,7 +1023,7 @@ impl Server {
                         }
                     }
                     Sample::read(&first.path)?;
-                    about = if a.files.is_some() {
+                    about += &if a.files.is_some() {
                         zones.iter().map(|z| format!("{} {}", theory::note_name(z.low_key, false), z.path.file_stem().unwrap_or_default().to_string_lossy())).collect::<Vec<_>>().join(", ")
                     } else {
                         let mut r: Vec<u8> = zones.iter().map(|z| z.root as u8).collect();
@@ -912,7 +1037,7 @@ impl Server {
                     about = check_font(&path, bank, program)?;
                     Instrument::SoundFont { path, bank, program }
                 }
-                Kind::Plugin => Instrument::Plugin(plugin_named(a.plugin.as_deref().ok_or_else(|| Error("Give `plugin`".into()))?)?),
+                Kind::Plugin => Instrument::Plugin(plugin_named(s, a.plugin.as_deref().ok_or_else(|| Error("Give `plugin`".into()))?)?),
             };
             let is_plugin = matches!(sound, Instrument::Plugin(_));
             let (id, out) = s.edit(a.song, by, &format!("Add {}", a.name), |p| {
@@ -943,6 +1068,7 @@ impl Server {
                 if let Some(x) = a.pan { c.pan = x.clamp(-1.0, 1.0) }
                 if let Some(x) = a.mute { c.mute = x }
                 if let Some(x) = a.solo { c.solo = x }
+                if let Some([r, g, b]) = a.color { c.color = kanade_core::Color(r, g, b) }
                 if let Some(x) = output { c.output = x }
                 if a.settings.is_some() || a.program.is_some() || a.bank.is_some() {
                     match Arc::make_mut(&mut c.instrument) {
@@ -999,6 +1125,14 @@ impl Server {
                                 break;
                             }
                         }
+                    }
+                    if let Some(row) = &part.chords {
+                        let row = chord_row(row)?;
+                        let beats = part.chord_beats.unwrap_or(p.beats_per_bar as f64);
+                        let mut n = compose::play_chords(&row, c, part.style.as_deref().unwrap_or("held"), beats, part.middle.unwrap_or(60).clamp(24, 108), v)?;
+                        n.iter_mut().for_each(|n| n.start += part.start);
+                        fresh.extend(n);
+                        lasts = lasts.max(beats * row.len() as f64);
                     }
                     for (pitch, line) in part.drums.iter().flatten() {
                         let Some(line) = line.as_str() else { return fail("Each drum line must be text") };
@@ -1202,6 +1336,8 @@ impl Server {
                     return Ok(vec![]);
                 }
                 let place = a.track.map(|t| track(p, &t)).transpose()?;
+                let shows = a.pattern.map(|q| pattern(p, &q)).transpose()?;
+                let goes = a.output.map(|o| mixer(p, &o)).transpose()?;
                 let mut ids = a.clips.clone();
                 if a.copy {
                     for i in &mut ids {
@@ -1221,7 +1357,10 @@ impl Server {
                     if c.start < 0.0 || c.length <= 0.0 || c.offset < 0.0 {
                         return fail("That would put a clip before the start, or leave it empty");
                     }
-                    if let Content::Audio { gain_db, fade_in, fade_out, .. } = &mut c.content {
+                    if let (Content::Pattern { pattern }, Some(x)) = (&mut c.content, shows) { *pattern = x }
+                    if let Content::Audio { gain_db, fade_in, fade_out, semitones, output, .. } = &mut c.content {
+                        if let Some(x) = a.semitones { *semitones = x.clamp(-48.0, 48.0) }
+                        if let Some(x) = goes { *output = x }
                         if let Some(x) = a.gain_db { *gain_db = x }
                         if let Some(x) = a.fade_in { *fade_in = x.max(0.0) }
                         if let Some(x) = a.fade_out { *fade_out = x.max(0.0) }
@@ -1246,6 +1385,7 @@ impl Server {
                 if let Some(x) = a.rename { t.name = x }
                 if let Some(x) = a.mute { t.mute = x }
                 if let Some(x) = a.solo { t.solo = x }
+                if let Some([r, g, b]) = a.color { t.color = kanade_core::Color(r, g, b) }
                 if let (Some(to), Some(at)) = (a.position, p.tracks.iter().position(|t| t.id == id)) {
                     let t = p.tracks.remove(at);
                     p.tracks.insert(to.min(p.tracks.len()), t);
@@ -1304,7 +1444,7 @@ impl Server {
         self.run(call, move |s, by| {
             let kind = match EffectKind::preset(&a.effect) {
                 Some(k) => merge(&k, a.settings.unwrap_or_default(), &a.effect)?,
-                None => EffectKind::Plugin(plugin_named(&a.effect)?),
+                None => EffectKind::Plugin(plugin_named(s, &a.effect)?),
             };
             let is_plugin = matches!(kind, EffectKind::Plugin(_));
             let about = text::effect(&kind);
@@ -1398,12 +1538,18 @@ impl Server {
         .await
     }
 
-    #[tool(description = "Installed VST3 plugins, instruments and effects alike", annotations(read_only_hint = true))]
+    #[tool(description = "Installed VST3 plugins by kind", annotations(read_only_hint = true))]
     async fn plugins_list(&self, Parameters(a): Parameters<Search>, call: Call) -> Out {
-        self.run(call, move |_, _| {
+        self.run(call, move |s, _| {
             let find = a.search.unwrap_or_default().to_lowercase();
-            let names: Vec<String> = kanade_plugins::installed().into_iter().map(|p| p.0).filter(|n| n.to_lowercase().contains(&find)).collect();
-            Ok(format!("{} plugins: {}", names.len(), names.join(", ")).into())
+            let mut groups: Vec<(&str, Vec<String>)> = vec![];
+            let mut count = 0;
+            for x in kanade_plugins::library(&s.settings.get().plugin_folders) {
+                if a.instruments.is_some_and(|i| x.instrument.is_some_and(|y| y != i)) || !format!("{} {}", x.name, x.group).to_lowercase().contains(&find) { continue }
+                count += 1;
+                match groups.iter_mut().find(|g| g.0 == x.group) { Some(g) => g.1.push(x.name), None => groups.push((x.group, vec![x.name])) }
+            }
+            Ok(format!("{count} plugins\n{}", groups.iter().map(|(g, n)| format!("{g}: {}", n.join(", "))).collect::<Vec<_>>().join("\n")).into())
         })
         .await
     }
@@ -1443,6 +1589,7 @@ impl Server {
     #[tool(description = "Open or close a plugin's own window on the user's screen, for example so the user can choose a sound. Only when the user expects it")]
     async fn plugin_window(&self, Parameters(a): Parameters<PluginWindow>, call: Call) -> Out {
         self.run(call, move |s, _| {
+            if a.restart { s.live(a.song)?.reopen(a.of) }
             let r = remote(s, a.song, a.of)?;
             if a.open { r.show(&r.info.name)? } else { r.hide()? }
             Ok(if a.open { "The window is open" } else { "The window is closed" }.into())
@@ -1507,6 +1654,25 @@ impl Server {
     async fn playback(&self, Parameters(a): Parameters<Playback>, call: Call) -> Out {
         self.run(call, move |s, _| {
             let l = s.live(a.song)?;
+            if l.status().recording.is_some() && !matches!(a.action, Action::Status) {
+                return fail("A recording is running. End it with `record` first");
+            }
+            if let Some(notes) = &a.notes {
+                let p = s.song(a.song)?.project();
+                let c = instrument(&p, a.instrument.as_ref().ok_or_else(|| Error("Give `instrument`".into()))?)?;
+                let keys = notes.iter().map(|n| theory::parse_note(n)).collect::<Result<Vec<_>>>()?;
+                l.ready();
+                keys.iter().for_each(|k| l.key(c, *k, Some(0.75)));
+                std::thread::sleep(std::time::Duration::from_millis(1000));
+                keys.iter().for_each(|k| l.key(c, *k, None));
+                return Ok("Played".into());
+            }
+            if let (Action::Play, Some(q)) = (&a.action, &a.pattern) {
+                let q = pattern(&*s.song(a.song)?.project(), q)?;
+                l.ready();
+                l.play_pattern(q, a.beat.unwrap_or(0.0).max(0.0));
+                return Ok("Repeating the pattern until it is stopped".into());
+            }
             match a.action {
                 Action::Play => {
                     l.ready();
@@ -1527,6 +1693,121 @@ impl Server {
                 let _ = write!(t, "\nPROBLEMS: {}", st.problems.join("; "));
             }
             Ok(t.into())
+        })
+        .await
+    }
+
+    #[tool(description = "Record from the user's microphone or other sound input (chosen with `settings`). This listens to the user's room: start it only when the user has asked for it, and stop it when done")]
+    async fn record(&self, Parameters(a): Parameters<Record>, call: Call) -> Out {
+        self.run(call, move |s, by| {
+            finite(&[a.from])?;
+            Ok(match a.action {
+                RecordAction::Start => format!("Recording from {}", s.record(a.song, a.from.map(|b| b.max(0.0)))?),
+                RecordAction::Stop => {
+                    let r = s.record_end(a.song, by)?;
+                    let level = if r.peak < 0.003 { ". It is SILENT: check the input with `settings`" } else if r.peak > 0.99 { ". It was too loud and distorts" } else { "" };
+                    format!("Recorded {} s to {}{}{level}", num(r.seconds), r.path.display(), match (r.clip, r.start) { (Some(c), Some(b)) => format!(", placed as clip [{c}] at beat {}", num(b)), _ => String::new() })
+                }
+                RecordAction::Status => s.live(a.song)?.status().recording.map_or("Not recording".into(), |r| format!("Recording from {} for {} s, level {:.0} dB", r.device, num(r.seconds), 20.0 * r.level.max(1e-5).log10())),
+            }.into())
+        })
+        .await
+    }
+
+    #[tool(description = "Ideas and checks while composing: chord rows by mood, what could come next, chords for a melody, or a look over the notes. Write chords with pattern_write `chords`", annotations(read_only_hint = true))]
+    async fn compose(&self, Parameters(a): Parameters<Compose>, call: Call) -> Out {
+        self.run(call, move |s, _| {
+            finite(&[a.grid])?;
+            let p = s.song(a.song)?.project();
+            let bar = p.beats_per_bar as f64;
+            let (mut notes, length) = match &a.pattern {
+                Some(w) => { let q = p.pattern(pattern(&p, w)?)?; (q.notes.clone(), q.length) }
+                None => (midi::song_notes(&p), p.end()),
+            };
+            if let Some(i) = &a.instrument { let i = instrument(&p, i)?; notes.retain(|n| n.channel == i) }
+            let guess = || theory::guess_keys(&notes).first().map(|k| k.0);
+            let key = match &a.key { Some(k) => Some(theory::Key::parse(k)?), None => p.key.or_else(guess) };
+            let need = || key.ok_or_else(|| Error("Give `key`: the song has none and no notes to guess it from".into()));
+            let names = |c: &[theory::Chord]| c.iter().map(|c| c.name(key.is_some_and(|k| k.flats()))).collect::<Vec<_>>().join(" ");
+            let grid = a.grid.unwrap_or(bar);
+            if grid < 0.25 { return fail("`grid` must be at least 0.25") }
+            let t = match a.want {
+                Idea::Rows => {
+                    let k = need()?;
+                    let rows = compose::rows(k, a.mood.as_deref());
+                    if rows.is_empty() { return fail(format!("There is no such mood. There are: {}", compose::moods().join(", "))) }
+                    format!("In {}\n{}", k.name(), rows.iter().map(|r| format!("{} - {}: {}", r.mood, r.name, names(&r.chords))).collect::<Vec<_>>().join("\n"))
+                }
+                Idea::Next => {
+                    let k = need()?;
+                    let before = chord_row(a.chords.as_deref().unwrap_or_default())?;
+                    format!("In {}, after {}:\n{}", k.name(), if before.is_empty() { "nothing".into() } else { names(&before) }, compose::next(k, &before).iter().map(|(c, t)| format!("{}: {t}", names(&[*c]))).collect::<Vec<_>>().join("\n"))
+                }
+                Idea::ForMelody => {
+                    if notes.is_empty() { return fail("There are no notes there") }
+                    let k = need()?;
+                    format!("In {}, one chord every {} beats: {}", k.name(), num(grid), names(&compose::harmonize(&notes, k, length, grid)))
+                }
+                Idea::LookOver => {
+                    if notes.is_empty() { return fail("There are no notes there") }
+                    let list = compose::look_over(&notes, key, length, bar, p.bpm());
+                    if list.is_empty() { "Nothing stands out".into() } else { list.iter().take(40).map(|x| format!("{}beat {}: {}", if x.taste { "(taste) " } else { "" }, num(x.beat), x.text)).collect::<Vec<_>>().join("\n") }
+                }
+            };
+            Ok(t.into())
+        })
+        .await
+    }
+
+    #[tool(description = "Read or change Kanade's settings: sound output and input, folders, looks. Without changes it lists them and the devices there are. They are the user's; change them only when asked")]
+    async fn settings(&self, Parameters(a): Parameters<Preferences>, call: Call) -> Out {
+        self.run(call, move |s, _| {
+            let (outs, ins) = (kanade_engine::devices::outputs(), kanade_engine::devices::inputs());
+            let pick = |x: &Option<String>, list: &[String]| -> Result<Option<Option<String>>> {
+                Ok(match x.as_deref() {
+                    None => None,
+                    Some("system") => Some(None),
+                    Some(n) if list.iter().any(|l| l == n) => Some(Some(n.to_owned())),
+                    Some(n) => return fail(format!("There is no \"{n}\". There are: system, {}", list.join(", "))),
+                })
+            };
+            let (output, input) = (pick(&a.output, &outs)?, pick(&a.input, &ins)?);
+            let theme = a.theme.as_deref().map(|t| THEMES.iter().position(|x| x.eq_ignore_ascii_case(t)).ok_or_else(|| Error(format!("Themes: {}", THEMES.join(", "))))).transpose()?;
+            for f in [&a.add_sound_folder, &a.add_plugin_folder].into_iter().flatten() {
+                if !f.is_dir() { return fail(format!("{} is not a folder", f.display())) }
+            }
+            s.settings.change(|x| {
+                if let Some(o) = output { x.output = o }
+                if let Some(i) = input { x.input = i }
+                if let Some(b) = a.block { x.block = (b > 0).then_some(b.clamp(32, 8192)) }
+                if let Some(t) = theme { x.theme = t }
+                if let Some(f) = a.follow { x.follow = f }
+                for (list, add, take) in [(&mut x.folders, a.add_sound_folder, a.remove_sound_folder), (&mut x.plugin_folders, a.add_plugin_folder, a.remove_plugin_folder)] {
+                    if let Some(f) = add && !list.contains(&f) { list.push(f) }
+                    if let Some(f) = take { list.retain(|x| *x != f) }
+                }
+            });
+            let x = s.settings.get();
+            let all = |f: &[PathBuf]| if f.is_empty() { "none".into() } else { f.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join("; ") };
+            Ok(format!("output: {} (there are: {})\ninput: {} (there are: {})\nblock: {}\nsound folders: {}\nplugin folders besides the usual: {}\ntheme: {} (there are: {})\nfollow: {}\nrecent songs: {}\nrecordings are kept in {}",
+                x.output.as_deref().unwrap_or("system"), outs.join(", "), x.input.as_deref().unwrap_or("system"), ins.join(", "), x.block.map_or("system".into(), |b| b.to_string()), all(&x.folders), all(&x.plugin_folders), THEMES[x.theme.min(THEMES.len() - 1)], THEMES.join(", "), x.follow, all(&x.recent), s.recordings.display()).into())
+        })
+        .await
+    }
+
+    #[tool(description = "Bring something into view in Kanade's window, to show the user what you mean")]
+    async fn show(&self, Parameters(a): Parameters<Show>, call: Call) -> Out {
+        self.run(call, move |s, _| {
+            let p = s.song(a.song)?.project();
+            let v = View {
+                song: a.song,
+                panel: a.panel,
+                instrument: a.instrument.map(|x| instrument(&p, &x)).transpose()?,
+                pattern: a.pattern.map(|x| pattern(&p, &x)).transpose()?,
+                mixer: a.mixer_track.map(|x| mixer(&p, &x)).transpose()?,
+            };
+            *crate::lock(&s.view) = Some(v);
+            Ok("Shown, if the window is open".into())
         })
         .await
     }

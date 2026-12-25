@@ -4,10 +4,11 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use kanade_core::{Author, Content, Id, Project, Song, TempoPoint, file};
-use kanade_engine::{Player, Shared};
+use kanade_core::{Author, Content, Error, Id, Project, Result, Song, TempoPoint, fail, file};
+use kanade_engine::{Player, Recorder, Sample, Shared};
 use kanade_plugins::Plugins;
 
+use crate::settings::Shelf;
 use crate::lock;
 
 #[derive(Debug, Clone, Default)]
@@ -17,6 +18,7 @@ pub struct Status {
     pub beat: f64,
     /// The pattern that is played alone, and the place in it.
     pub alone: Option<(Id, f64)>,
+    pub recording: Option<Recording>,
     /// Name of the sound output, or why there is none.
     pub device: String,
     /// Samples per second.
@@ -30,7 +32,27 @@ pub struct Status {
     pub units: Vec<(Id, usize)>,
 }
 
+#[derive(Debug, Clone)]
+pub struct Recording {
+    pub device: String,
+    pub seconds: f64,
+    /// Loudest moment lately, 0 to 1.
+    pub level: f32,
+    pub with_song: bool,
+}
+
+/// A finished recording. With a song: the beat it was asked to start at, and the second of the song at which the sound really begins.
+type Taken = (Sample, Option<(f64, f64)>);
+
+struct Take {
+    recorder: Recorder,
+    from: Option<f64>,
+    first: Option<f64>,
+}
+
 enum Message {
+    Record(Option<String>, Option<f64>, mpsc::Sender<Result<String>>),
+    RecordEnd(mpsc::Sender<Result<Taken>>),
     Play(Option<f64>),
     /// Repeats one pattern alone.
     Pattern(Id, f64),
@@ -50,11 +72,11 @@ pub struct Live {
 }
 
 impl Live {
-    pub(crate) fn start(song: Arc<Song>) -> Arc<Self> {
+    pub(crate) fn start(song: Arc<Song>, shelf: Arc<Shelf>) -> Arc<Self> {
         let (send, inbox) = mpsc::channel();
         let live = Arc::new(Self { send: Mutex::new(send), plugins: Plugins::default(), status: Arc::default(), shared: Arc::default() });
         let (plugins, status, shared) = (live.plugins.clone(), live.status.clone(), live.shared.clone());
-        std::thread::spawn(move || run(&song, &inbox, &plugins, &status, &shared));
+        std::thread::spawn(move || run(&song, &inbox, &plugins, &status, &shared, &shelf));
         live
     }
 
@@ -88,6 +110,16 @@ impl Live {
         let (send, answer) = mpsc::channel();
         self.tell(Message::Ready(send));
         answer.recv_timeout(Duration::from_secs(120)).unwrap_or_else(|_| vec!["The song is still loading".into()])
+    }
+    pub(crate) fn record(&self, input: Option<String>, from: Option<f64>) -> Result<String> {
+        let (send, answer) = mpsc::channel();
+        self.tell(Message::Record(input, from, send));
+        answer.recv_timeout(Duration::from_secs(30)).map_err(|_| Error("The recording could not be started: there is no sound output".into()))?
+    }
+    pub(crate) fn record_end(&self) -> Result<Taken> {
+        let (send, answer) = mpsc::channel();
+        self.tell(Message::RecordEnd(send));
+        answer.recv_timeout(Duration::from_secs(30)).map_err(|_| Error("The recording could not be ended".into()))?
     }
     pub fn status(&self) -> Status {
         lock(&self.status).clone()
@@ -127,23 +159,45 @@ fn alone(p: &Project, pattern: Id) -> Option<Project> {
     Some(p)
 }
 
-fn run(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status: &Mutex<Status>, shared: &Mutex<Option<Arc<Shared>>>) {
-    let mut player = match Player::open(Box::new(plugins.clone())) {
-        Ok(p) => p,
-        Err(e) => {
-            // Without a sound output the song can still be edited and exported.
-            lock(status).device = e.0.clone();
-            for m in inbox {
-                if let Message::Ready(answer) = m {
-                    let _ = answer.send(vec![e.0.clone()]);
+fn run(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status: &Mutex<Status>, shared: &Mutex<Option<Arc<Shared>>>, shelf: &Shelf) {
+    let mut beat = 0.0;
+    loop {
+        let wanted = shelf.sound();
+        match Player::open(Box::new(plugins.clone()), &wanted) {
+            Ok(player) => {
+                *lock(shared) = Some(player.shared.clone());
+                {
+                    let mut s = lock(status);
+                    (s.device, s.rate) = (player.device.clone(), player.rate);
+                }
+                // Ends when another sound output is chosen, or for good.
+                match play(song, inbox, plugins, status, player, beat, || shelf.sound() != wanted) {
+                    Some(b) => beat = b,
+                    None => break,
+                }
+                collect(song, plugins, &Author::User);
+                plugins.clear();
+            }
+            Err(e) => {
+                // Without a sound output the song can still be edited and exported.
+                lock(status).device = e.0.clone();
+                while shelf.sound() == wanted {
+                    match inbox.recv_timeout(Duration::from_millis(200)) {
+                        Ok(Message::Ready(answer)) => drop(answer.send(vec![e.0.clone()])),
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                        _ => {}
+                    }
                 }
             }
-            return;
         }
-    };
-    *lock(shared) = Some(player.shared.clone());
-    lock(status).device = player.device.clone();
-    lock(status).rate = player.rate;
+    }
+    plugins.clear();
+}
+
+/// Follows the song until it is closed, or until `leave`. Then returns the place it stands at.
+fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status: &Mutex<Status>, mut player: Player, beat: f64, leave: impl Fn() -> bool) -> Option<f64> {
+    player.seek(song.lock().project(), beat);
+    let mut take: Option<Take> = None;
     let (mut seen, mut waiting, mut looked) = (0, vec![], Instant::now());
     let mut again = false;
     // The pattern played alone, and where the song stood before.
@@ -152,13 +206,16 @@ fn run(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status: 
         let first = match inbox.recv_timeout(Duration::from_millis(20)) {
             Ok(m) => Some(m),
             Err(mpsc::RecvTimeoutError::Timeout) => None,
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return None,
         };
         let messages: Vec<Message> = first.into_iter().chain(inbox.try_iter()).collect();
         let (revision, project) = {
             let s = song.lock();
             (s.revision(), s.project().clone())
         };
+        if take.is_none() && messages.is_empty() && leave() {
+            return Some(only.map_or_else(|| player.beat(&project), |o| o.1));
+        }
         let mut messages = messages.into_iter();
         // Everything asked for before a switch happens before it.
         loop {
@@ -168,16 +225,22 @@ fn run(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status: 
             again = true;
         }
         let was = only;
+        // Only a song that runs straight on can be recorded to.
+        let straight = take.as_ref().is_some_and(|t| t.from.is_some());
         match &next {
             Some(Message::Pattern(id, _)) if project.pattern(*id).is_ok() => only = Some((*id, only.map_or_else(|| player.beat(&project), |o| o.1))),
-            Some(Message::Stop | Message::Play(_) | Message::Seek(_)) => only = None,
+            Some(Message::Stop | Message::Play(_) | Message::Seek(_) | Message::Record(_, Some(_), _)) => only = None,
             _ if only.is_some_and(|o| project.pattern(o.0).is_err()) => only = None,
             _ => {}
         }
         if was.is_some() && only.is_none() {
             player.stop();
         }
-        let heard = only.and_then(|o| alone(&project, o.0)).map(Arc::new).unwrap_or(project.clone());
+        let mut heard = only.and_then(|o| alone(&project, o.0)).map(Arc::new).unwrap_or(project.clone());
+        if (straight || matches!(&next, Some(Message::Record(_, Some(_), _)))) && heard.loop_range.is_some() {
+            Arc::make_mut(&mut heard).loop_range = None;
+            again |= !straight;
+        }
         if revision != seen || again || was.map(|w| w.0) != only.map(|o| o.0) {
             player.update(&heard);
             if let (Some((_, back)), None) = (was, only) {
@@ -208,10 +271,50 @@ fn run(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status: 
             Some(Message::Key(channel, pitch, velocity)) => player.key(channel, pitch, velocity),
             Some(Message::Ready(answer)) => waiting.push(answer),
             Some(Message::Reopen(_)) => {}
+            Some(Message::Record(input, from, answer)) => {
+                let _ = answer.send(if take.is_some() { fail("A recording is running already") } else {
+                    Recorder::start(input.as_deref()).map(|recorder| {
+                        if let Some(b) = from {
+                            player.seek(&project, b);
+                            player.play();
+                        }
+                        let device = recorder.device.clone();
+                        take = Some(Take { recorder, from, first: None });
+                        device
+                    })
+                });
+            }
+            Some(Message::RecordEnd(answer)) => {
+                let _ = answer.send(match take.take() {
+                    None => fail("Nothing is being recorded"),
+                    Some(t) => {
+                        if t.from.is_some() {
+                            player.stop();
+                            // The loop comes back.
+                            again = true;
+                        }
+                        let first = t.first;
+                        let from = t.from;
+                        t.recorder.finish().and_then(|s| match (from, first) {
+                            (Some(b), Some(f)) => Ok((s, Some((b, f)))),
+                            (Some(_), None) => fail("The recording was too short to be placed"),
+                            _ => Ok((s, None)),
+                        })
+                    }
+                });
+            }
         }
         }
         {
             let mut s = lock(status);
+            if let Some(t) = &mut take {
+                // Known once the song has really begun to sound.
+                if let (Some(b), None, Some(began), true) = (t.from, t.first, t.recorder.began(), player.is_playing())
+                    && player.beat(&project) > b {
+                        t.first = Some(player.second_at(began));
+                    }
+            }
+            s.recording = take.as_ref().map(|t| Recording { device: t.recorder.device.clone(), seconds: t.recorder.seconds(), level: s.recording.as_ref().map_or(0.0, |r| r.level * 0.85).max(t.recorder.level()), with_song: t.from.is_some() });
             s.playing = player.is_playing();
             match only.and_then(|o| Some((o, alone(&project, o.0)?))) {
                 Some(((id, back), p)) => (s.beat, s.alone) = (back, Some((id, player.beat(&p)))),
@@ -236,6 +339,4 @@ fn run(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status: 
             }
         }
     }
-    drop(player);
-    plugins.clear();
 }

@@ -1,5 +1,6 @@
 //! Turns a Kanade song into sound. Playing live and writing a file use the same path, so they match.
 
+pub mod devices;
 pub mod dsp;
 pub mod effects;
 pub mod instruments;
@@ -10,6 +11,7 @@ pub mod render;
 pub mod sample;
 pub mod unit;
 
+pub use devices::{Recorder, Wanted};
 pub use mixer::{Mixer, Shared};
 pub use plan::{Builder, Host, NoPlugins};
 pub use player::Player;

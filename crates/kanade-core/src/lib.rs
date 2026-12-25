@@ -1,5 +1,6 @@
 //! What a Kanade song is, how it changes, and how it is stored. No sound, no windows.
 
+pub mod compose;
 pub mod file;
 pub mod midi;
 pub mod model;

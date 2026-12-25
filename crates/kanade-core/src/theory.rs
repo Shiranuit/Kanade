@@ -259,6 +259,10 @@ impl Chord {
         let quality = QUALITIES.iter().position(|q| q.0 == word).ok_or_else(bad)? as u8;
         Ok(Self { root, quality, bass })
     }
+    /// The same chord `by` semitones higher.
+    pub fn moved(self, by: u8) -> Self {
+        Self { root: (self.root + by) % 12, bass: self.bass.map(|b| (b + by) % 12), ..self }
+    }
     /// Pitch classes, root first.
     pub fn classes(self) -> Vec<u8> {
         QUALITIES[self.quality as usize].1.iter().map(|s| (self.root + s) % 12).collect()

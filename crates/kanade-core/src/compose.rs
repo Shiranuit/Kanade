@@ -1,0 +1,321 @@
+//! Help with writing music: chords that could come next, chords for a melody, and things worth a second look.
+
+use crate::theory::{self, Chord, Key, Scale, note_name};
+use crate::{Id, Note, Result, fail};
+
+/// Chord rows that are known to work: mood, name, whether for minor keys, and the row in C or C minor.
+const ROWS: [(&str, &str, bool, &str); 28] = [
+    ("Happy", "The pop song", false, "C G Am F"),
+    ("Happy", "Three-chord dance", false, "C F G F"),
+    ("Happy", "Village morning", false, "C Am F G"),
+    ("Hopeful", "Lifting off", false, "F G Am C"),
+    ("Hopeful", "After the rain", false, "Am F C G"),
+    ("Hopeful", "Light at the end", true, "Ab Bb Cm Eb"),
+    ("Longing", "The royal road of Japanese songs", false, "Fmaj7 G7 Em7 Am7"),
+    ("Longing", "Just the two", false, "Fmaj7 E7 Am7 C7"),
+    ("Longing", "Falling leaves", true, "Cm Bb Ab Gm"),
+    ("Calm", "Floating", false, "Cmaj7 Fmaj7"),
+    ("Calm", "Slow river", false, "C Em F C"),
+    ("Calm", "Open field", true, "Cm7 Fm7 Bbsus4 Ebmaj7"),
+    ("Sad", "Farewell", true, "Cm Fm Ab G"),
+    ("Sad", "Alone", true, "Cm Eb Bb Fm"),
+    ("Sad", "Old photograph", false, "C G/B Am Fm"),
+    ("Heroic", "Rise", true, "Cm Ab Eb Bb"),
+    ("Heroic", "Victory", false, "Ab Bb C C"),
+    ("Heroic", "The march", true, "Cm Bb Ab Bb"),
+    ("Dark", "Something is wrong", true, "Cm Db Cm Bbm"),
+    ("Dark", "Deep cave", true, "Cm Ab Fm Cm"),
+    ("Dark", "The curse", true, "Cm F#dim Fm G"),
+    ("Battle", "Charge", true, "Cm Cm Ab Bb"),
+    ("Battle", "Down the stairs", true, "Cm Bb Ab G"),
+    ("Battle", "Boss with two faces", true, "Cm Ebm Ab G"),
+    ("Mystery", "Between worlds", true, "Cm F Cm F"),
+    ("Mystery", "The door opens", false, "C D C D"),
+    ("Mystery", "Moonlit shrine", true, "Csus2 Absus2 Fm7 Gm7"),
+    ("Mystery", "Dream", false, "C Ab Fmaj7 Bb"),
+];
+
+pub fn moods() -> Vec<&'static str> {
+    let mut out: Vec<&str> = vec![];
+    ROWS.iter().for_each(|r| if !out.contains(&r.0) { out.push(r.0) });
+    out
+}
+
+pub fn is_minor(key: Key) -> bool {
+    key.scale.steps().contains(&3) && !key.scale.steps().contains(&4)
+}
+
+/// A scale with seven notes, which chords can be built from.
+fn full(key: Key) -> Key {
+    if key.scale.steps().len() == 7 { key } else { Key { root: key.root, scale: if key.scale.steps().contains(&4) { Scale::Major } else { Scale::Minor } } }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Row {
+    pub mood: &'static str,
+    pub name: &'static str,
+    pub chords: Vec<Chord>,
+}
+
+/// Chord rows in this key. Those of the other kind, major or minor, are moved to the related key, which has the same notes.
+pub fn rows(key: Key, mood: Option<&str>) -> Vec<Row> {
+    let minor = is_minor(key);
+    let wanted = |m: &str| mood.is_none_or(|w| w.eq_ignore_ascii_case(m));
+    let mut out: Vec<(bool, Row)> = ROWS.iter().filter(|r| wanted(r.0)).filter_map(|&(mood, name, low, text)| {
+        let by = key.root + match (low, minor) { (true, false) => 9, (false, true) => 3, _ => 0 };
+        let chords = text.split(' ').map(|c| Chord::parse(c).map(|c| c.moved(by))).collect::<Result<Vec<_>>>().ok()?;
+        Some((low != minor, Row { mood, name, chords }))
+    }).collect();
+    out.sort_by_key(|x| x.0);
+    out.into_iter().map(|x| x.1).collect()
+}
+
+/// The chord on each of the seven steps of the key.
+pub fn own_chords(key: Key) -> Vec<Chord> {
+    let steps = full(key).scale.steps();
+    (0..steps.len()).filter_map(|i| {
+        let at = |k: usize| steps[(i + k) % 7] + if i + k >= 7 { 12 } else { 0 } - steps[i];
+        let kind = match (at(2), at(4)) { (4, 7) => "", (3, 7) => "m", (3, 6) => "dim", (4, 8) => "aug", _ => return None };
+        Chord::parse(&format!("C{kind}")).ok().map(|c| c.moved(key.root + steps[i]))
+    }).collect()
+}
+
+/// Which steps tend to follow which, best first, and what the move feels like.
+const MOVES: [&[(usize, &str)]; 7] = [
+    &[(3, "opens up"), (5, "turns inward"), (4, "asks a question"), (1, "sets out gently")],
+    &[(4, "builds tension"), (6, "leans forward"), (3, "stays soft")],
+    &[(5, "sinks softly"), (3, "lifts")],
+    &[(4, "builds tension"), (0, "comes home gently"), (1, "wanders on"), (5, "darkens")],
+    &[(0, "comes home"), (5, "surprises instead of coming home"), (3, "steps back")],
+    &[(3, "opens up"), (1, "wanders on"), (4, "builds tension"), (2, "floats")],
+    &[(0, "comes home"), (2, "moves on"), (5, "steps down")],
+];
+
+/// Chords that could follow, best first, each with what the step feels like.
+pub fn next(key: Key, before: &[Chord]) -> Vec<(Chord, String)> {
+    let own = own_chords(key);
+    let Some(last) = before.last() else { return own.first().map(|c| (*c, "where most songs begin".to_owned())).into_iter().chain([3, 5].iter().filter_map(|i| Some((*own.get(*i)?, "begins away from home".to_owned())))).collect() };
+    let Some(i) = own.iter().position(|c| c.root == last.root) else {
+        // A borrowed chord wants to go back into the key.
+        return [(0, "comes home"), (4, "builds tension"), (3, "opens up")].iter().filter_map(|(i, t)| Some((*own.get(*i)?, (*t).to_owned()))).collect();
+    };
+    let mut out: Vec<(Chord, String)> = MOVES[i].iter().filter_map(|(k, t)| Some((*own.get(*k)?, (*t).to_owned()))).collect();
+    if is_minor(key) {
+        // The major chord on the fifth step pulls home much more strongly in minor.
+        if i != 4 && let Ok(c) = Chord::parse("C") { out.insert(1.min(out.len()), (c.moved(key.root + 7), "pulls strongly towards home".into())) }
+    } else if let Ok(c) = Chord::parse("Cm") {
+        out.push((c.moved(key.root + 5), "a sudden shadow".into()));
+    }
+    // The same pair again and again is the one thing to avoid.
+    if let [.., a, _] = before && let Some(k) = out.iter().position(|o| o.0.root == a.root) && out.len() > 2 {
+        let x = out.remove(k);
+        out.push(x);
+    }
+    out
+}
+
+/// One chord for each stretch of `grid` beats that suits the notes there and moves on naturally.
+pub fn harmonize(notes: &[Note], key: Key, length: f64, grid: f64) -> Vec<Chord> {
+    let own = own_chords(key);
+    let count = (length / grid).ceil().clamp(0.0, 4096.0) as usize;
+    if own.is_empty() || count == 0 { return vec![] }
+    let fit = |c: &Chord, at: usize| -> f64 {
+        let (a, b) = (at as f64 * grid, (at + 1) as f64 * grid);
+        let (mut inside, mut all) = (0.0, 0.0);
+        for n in notes {
+            let time = (n.end().min(b) - n.start.max(a)).max(0.0);
+            // The note that falls on the first beat decides most.
+            let weight = time * if n.start <= a + 0.01 { 2.0 } else { 1.0 };
+            all += weight;
+            if c.classes().contains(&(n.pitch % 12)) { inside += weight }
+        }
+        if all > 0.0 { inside / all * 2.0 } else { 0.0 }
+    };
+    let step = |a: usize, b: usize| if a == b { -0.5 } else { MOVES[a.min(6)].iter().position(|m| m.0 == b).map_or(-0.35, |i| 0.3 - i as f64 * 0.08) };
+    let first = |i: usize| if i == 0 { 0.4 } else { 0.0 };
+    // The best way to reach each chord, bar by bar.
+    let mut score: Vec<f64> = (0..own.len()).map(|i| fit(&own[i], 0) + first(i)).collect();
+    let mut from: Vec<Vec<usize>> = vec![];
+    for at in 1..count {
+        let mut back = vec![];
+        let new = (0..own.len()).map(|i| {
+            let (k, s) = (0..own.len()).map(|k| (k, score[k] + step(k, i))).max_by(|a, b| a.1.total_cmp(&b.1)).unwrap_or((0, 0.0));
+            back.push(k);
+            s + fit(&own[i], at) + if at + 1 == count { first(i) } else { 0.0 }
+        }).collect();
+        score = new;
+        from.push(back);
+    }
+    let mut i = (0..own.len()).max_by(|a, b| score[*a].total_cmp(&score[*b])).unwrap_or(0);
+    let mut out = vec![own[i]];
+    for back in from.iter().rev() {
+        i = back[i];
+        out.push(own[i]);
+    }
+    out.reverse();
+    out
+}
+
+pub const STYLES: [(&str, &str); 5] = [("held", "Long chords"), ("pulse", "Steady pulse"), ("broken", "One note after another"), ("strum", "Strummed"), ("bass", "Only the bass")];
+
+/// Notes that play a row of chords, each `beats` long, moving the hand as little as possible.
+pub fn play_chords(chords: &[Chord], channel: Id, style: &str, beats: f64, middle: u8, velocity: u8) -> Result<Vec<Note>> {
+    if !(0.25..=64.0).contains(&beats) { return fail("A chord lasts between 0.25 and 64 beats") }
+    if !STYLES.iter().any(|s| s.0 == style) { return fail(format!("There is no style \"{style}\". There are: {}", STYLES.map(|s| s.0).join(", "))) }
+    let mut out = vec![];
+    let mut hand: Vec<u8> = vec![];
+    let mut add = |start: f64, length: f64, pitch: u8, velocity: u8| out.push(Note { channel, start, length, pitch: pitch.min(127), velocity });
+    for (i, c) in chords.iter().enumerate() {
+        let at = i as f64 * beats;
+        let low = middle.saturating_sub(12).max(12);
+        let bass = { let b = c.bass.unwrap_or(c.root); low - 12 + (b + 144 - (low - 12)) % 12 };
+        let mut classes = c.classes();
+        classes.truncate(4);
+        // All ways to stack the chord near the middle; the closest to the hand's place wins.
+        let ways = (middle.saturating_sub(9)..middle.saturating_add(4)).filter(|p| classes.contains(&(p % 12))).map(|p| c.voicing(p, classes.len()));
+        let far = |w: &Vec<u8>| if hand.is_empty() { w.iter().map(|p| (*p as i32 - middle as i32).abs()).sum::<i32>() } else { w.iter().map(|p| hand.iter().map(|h| (*h as i32 - *p as i32).abs()).min().unwrap_or(0)).sum::<i32>() * 4 + (w[0] as i32 - middle as i32).abs() / 3 };
+        hand = ways.min_by_key(far).unwrap_or_default();
+        let soft = (velocity as f64 * 0.8) as u8;
+        match style {
+            "bass" => add(at, beats, bass, velocity),
+            "pulse" => {
+                add(at, beats, bass, velocity);
+                for k in 0..beats.floor().max(1.0) as usize { hand.iter().for_each(|p| add(at + k as f64, 0.5, *p, if k == 0 { velocity } else { soft })) }
+            }
+            "broken" => {
+                add(at, beats, bass, velocity);
+                let up: Vec<u8> = hand.iter().copied().chain([hand.first().map_or(60, |p| p.saturating_add(12))]).collect();
+                let order: Vec<u8> = up.iter().copied().chain(up.iter().rev().skip(1).take(up.len().saturating_sub(2)).copied()).collect();
+                for k in 0..(beats * 2.0).floor().max(1.0) as usize { add(at + k as f64 * 0.5, 0.5, order[k % order.len()], if k % 4 == 0 { velocity } else { soft }) }
+            }
+            "strum" => std::iter::once(bass).chain(hand.iter().copied()).enumerate().for_each(|(k, p)| { let late = k as f64 * 0.04; add(at + late, beats - late, p, velocity) }),
+            _ => std::iter::once(bass).chain(hand.iter().copied()).for_each(|p| add(at, beats, p, velocity)),
+        }
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Advice {
+    pub beat: f64,
+    pub text: String,
+    /// Notes it is about.
+    pub notes: Vec<Note>,
+    /// Only a matter of taste, as opposed to something that probably sounds wrong.
+    pub taste: bool,
+}
+
+/// Things a teacher might point out. `length` is that of the passage, `bpm` its tempo.
+pub fn look_over(notes: &[Note], key: Option<Key>, length: f64, bar: f64, bpm: f64) -> Vec<Advice> {
+    let mut out = vec![];
+    let key = key.or_else(|| theory::guess_keys(notes).first().map(|k| k.0));
+    let flats = key.is_some_and(|k| k.flats());
+    let spans = theory::chords(notes, length, bar);
+    if let Some(k) = key {
+        for n in notes.iter().filter(|n| !k.contains(n.pitch)) {
+            // Part of the chord of the moment: borrowed on purpose.
+            let meant = spans.iter().any(|s| s.start <= n.start && n.start < s.end && s.chord.is_some_and(|c| c.classes().contains(&(n.pitch % 12)))) && notes.iter().filter(|m| m.start < n.end() && m.end() > n.start).count() > 2;
+            let near: Vec<String> = [-1i32, 1].iter().filter_map(|d| u8::try_from(n.pitch as i32 + d).ok()).filter(|p| *p < 128 && k.contains(*p)).map(|p| note_name(p, flats)).collect();
+            let text = format!("{} is outside {}", note_name(n.pitch, flats), k.name());
+            out.push(Advice { beat: n.start, text: if meant { format!("{text}, though it fits its chord") } else if near.is_empty() { text } else { format!("{text}. Closest inside: {}", near.join(" or ")) }, notes: vec![*n], taste: meant });
+        }
+    }
+    for (beat, text) in theory::clashes(notes, &spans, flats) {
+        let there = notes.iter().filter(|n| n.start <= beat + 0.01 && n.end() > beat + 0.01).copied().collect();
+        out.push(Advice { beat, text: format!("Clash: {text}"), notes: there, taste: false });
+    }
+    // Melodies, one instrument at a time.
+    let mut channels: Vec<Id> = notes.iter().map(|n| n.channel).collect();
+    channels.sort();
+    channels.dedup();
+    for c in channels {
+        let mut line: Vec<Note> = notes.iter().filter(|n| n.channel == c).copied().collect();
+        line.sort_by(|a, b| a.start.total_cmp(&b.start));
+        let alone = line.windows(2).filter(|w| w[1].start - w[0].start > 0.02).count() * 10 >= line.len().saturating_sub(1) * 9;
+        if !alone || line.len() < 8 { continue }
+        let leaps: Vec<&[Note]> = line.windows(2).filter(|w| (w[1].pitch as i32 - w[0].pitch as i32).abs() > 12).collect();
+        if let Some(w) = leaps.first() {
+            out.push(Advice { beat: w[1].start, text: format!("{} jump of more than an octave; hard to sing along", if leaps.len() == 1 { "A".into() } else { format!("{} times a", leaps.len()) }), notes: w.to_vec(), taste: true });
+        }
+        let seconds = 60.0 / bpm.max(1.0);
+        let short = line.iter().filter(|n| n.length * seconds < 0.2).count();
+        if short * 2 > line.len() {
+            out.push(Advice { beat: 0.0, text: "Most notes are very short. Let some of them last, so the melody can be followed".into(), notes: vec![], taste: true });
+        }
+        let mut quiet = 0f64;
+        let mut until = line[0].end();
+        for n in &line[1..] { quiet = quiet.max(n.start - until); until = until.max(n.end()) }
+        if quiet < 0.45 && length >= bar * 4.0 && line.len() as f64 > length / 2.0 {
+            out.push(Advice { beat: 0.0, text: "The melody never breathes. A short rest every few bars gives it shape".into(), notes: vec![], taste: true });
+        }
+        let (lo, hi) = line.iter().fold((127, 0), |m, n| (n.pitch.min(m.0), n.pitch.max(m.1)));
+        if hi - lo < 5 { out.push(Advice { beat: 0.0, text: format!("All notes lie between {} and {}. A higher point somewhere would give it a goal", note_name(lo, flats), note_name(hi, flats)), notes: vec![], taste: true }) }
+        if line.iter().all(|n| n.velocity == line[0].velocity) { out.push(Advice { beat: 0.0, text: "Every note is equally strong. Small differences sound more alive".into(), notes: vec![], taste: true }) }
+    }
+    out.sort_by(|a, b| (a.taste, a.beat).partial_cmp(&(b.taste, b.beat)).unwrap_or(std::cmp::Ordering::Equal));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(t: &str) -> Key {
+        Key::parse(t).unwrap()
+    }
+    fn names(c: &[Chord]) -> String {
+        c.iter().map(|c| c.name(true)).collect::<Vec<_>>().join(" ")
+    }
+    fn tune(p: &[u8]) -> Vec<Note> {
+        p.iter().enumerate().map(|(i, p)| Note { channel: 1, start: i as f64, length: 1.0, pitch: *p, velocity: 90 }).collect()
+    }
+
+    #[test]
+    fn chords_belong_to_their_key() {
+        assert_eq!(names(&own_chords(key("C major"))), "C Dm Em F G Am Bdim");
+        assert_eq!(names(&own_chords(key("D minor"))), "Dm Edim F Gm Am Bb C");
+        for k in ["C major", "D minor", "F# minor", "Eb major"].map(key) {
+            for r in rows(k, None) {
+                let odd = r.chords.iter().filter(|c| !k.contains(c.root)).count();
+                assert!(odd <= 2, "{} in {}: {}", r.name, k.name(), names(&r.chords));
+            }
+        }
+        assert_eq!(names(&rows(key("D minor"), Some("heroic"))[0].chords), "Dm Bb F C");
+    }
+
+    #[test]
+    fn something_sensible_follows() {
+        let c = |t| Chord::parse(t).unwrap();
+        assert_eq!(next(key("C major"), &[c("G")])[0].0, c("C"));
+        assert!(next(key("A minor"), &[c("Am")]).iter().any(|x| x.0 == c("E")));
+        assert!(!next(key("C major"), &[c("Db")]).is_empty() && !next(key("C major"), &[]).is_empty());
+    }
+
+    #[test]
+    fn a_melody_finds_its_chords() {
+        let m = tune(&[60, 64, 67, 64, 65, 69, 72, 69, 67, 71, 74, 71, 72, 67, 64, 60]);
+        assert_eq!(names(&harmonize(&m, key("C major"), 16.0, 4.0)), "C F G C");
+        assert!(harmonize(&[], key("C major"), 0.0, 4.0).is_empty());
+    }
+
+    #[test]
+    fn played_chords_hold_their_notes_and_stay_close() {
+        let row: Vec<Chord> = ["Am", "F", "C", "G7"].map(|c| Chord::parse(c).unwrap()).to_vec();
+        for (s, _) in STYLES {
+            let n = play_chords(&row, 5, s, 4.0, 62, 90).unwrap();
+            assert!(n.iter().all(|n| n.channel == 5 && n.end() <= 16.001 && row[(n.start / 4.0) as usize].classes().contains(&(n.pitch % 12))), "{s}");
+        }
+        let held = play_chords(&row, 5, "held", 4.0, 62, 90).unwrap();
+        assert!(held.iter().filter(|n| n.pitch > 50).all(|n| (50..=78).contains(&n.pitch)), "{held:?}");
+        assert!(play_chords(&row, 5, "loud", 4.0, 62, 90).is_err());
+    }
+
+    #[test]
+    fn a_wrong_note_is_found() {
+        let mut m = tune(&[62, 65, 69, 67, 65, 64, 62, 60, 62, 65, 69, 70, 69, 67, 65, 62]);
+        assert!(look_over(&m, Some(key("D minor")), 16.0, 4.0, 90.0).iter().all(|a| a.taste));
+        m[4].pitch = 66;
+        let a = look_over(&m, Some(key("D minor")), 16.0, 4.0, 90.0);
+        assert!(!a[0].taste && a[0].text.contains("outside") && a[0].text.contains("F4 or G4"), "{a:?}");
+    }
+}
