@@ -1,0 +1,33 @@
+//! What a Kanade song is, how it changes, and how it is stored. No sound, no windows.
+
+pub mod file;
+pub mod midi;
+pub mod model;
+pub mod notation;
+pub mod session;
+pub mod theory;
+
+pub use model::*;
+pub use session::{Author, Session};
+
+/// A failure in plain words, ready to show to a person.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Error(pub String);
+
+impl std::fmt::Display for Error {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for Error {}
+impl From<std::io::Error> for Error {
+    fn from(e: std::io::Error) -> Self {
+        Error(e.to_string())
+    }
+}
+
+pub type Result<T> = std::result::Result<T, Error>;
+
+pub fn fail<T>(text: impl Into<String>) -> Result<T> {
+    Err(Error(text.into()))
+}

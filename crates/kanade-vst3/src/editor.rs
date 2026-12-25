@@ -1,0 +1,194 @@
+//! A window that holds a plugin's own interface (Windows).
+
+use std::cell::Cell;
+use std::ffi::c_void;
+use std::rc::Rc;
+use std::sync::Once;
+
+use vst3::Steinberg::*;
+use vst3::{Class, ComPtr, ComWrapper};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+
+use crate::{Plugin, Result, fail};
+
+struct Frame {
+    window: Cell<HWND>,
+}
+
+impl Class for Frame {
+    type Interfaces = (IPlugFrame,);
+}
+
+impl IPlugFrameTrait for Frame {
+    unsafe fn resizeView(&self, view: *mut IPlugView, size: *mut ViewRect) -> tresult {
+        let Some(view) = (unsafe { vst3::ComRef::from_raw(view) }) else { return kInvalidArgument };
+        if size.is_null() {
+            return kInvalidArgument;
+        }
+        unsafe {
+            let r = *size;
+            fit(self.window.get(), r.right - r.left, r.bottom - r.top);
+            view.onSize(size)
+        }
+    }
+}
+
+struct Shared {
+    view: ComPtr<IPlugView>,
+    closed: Cell<bool>,
+}
+
+/// An open plugin window. Closing it (by the user or by dropping this) detaches the plugin.
+pub struct Editor {
+    window: HWND,
+    shared: Rc<Shared>,
+    _frame: ComWrapper<Frame>,
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
+}
+
+unsafe fn fit(window: HWND, width: i32, height: i32) {
+    unsafe {
+        let mut r = RECT { left: 0, top: 0, right: width, bottom: height };
+        AdjustWindowRectEx(&mut r, GetWindowLongW(window, GWL_STYLE) as u32, 0, GetWindowLongW(window, GWL_EXSTYLE) as u32);
+        SetWindowPos(window, std::ptr::null_mut(), 0, 0, r.right - r.left, r.bottom - r.top, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+}
+
+unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+    unsafe {
+        let shared = GetWindowLongPtrW(window, GWLP_USERDATA) as *const Shared;
+        match message {
+            WM_CLOSE if !shared.is_null() => {
+                (*shared).closed.set(true);
+                ShowWindow(window, SW_HIDE);
+                0
+            }
+            WM_SIZE if !shared.is_null() && w != SIZE_MINIMIZED as usize => {
+                let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+                GetClientRect(window, &mut r);
+                if (*shared).view.canResize() == kResultOk {
+                    let mut size = ViewRect { left: 0, top: 0, right: r.right, bottom: r.bottom };
+                    (*shared).view.onSize(&mut size);
+                }
+                0
+            }
+            _ => DefWindowProcW(window, message, w, l),
+        }
+    }
+}
+
+impl Editor {
+    pub fn open(plugin: &Plugin, title: &str) -> Result<Self> {
+        static REGISTER: Once = Once::new();
+        let class = wide("KanadePluginWindow");
+        unsafe {
+            let instance = GetModuleHandleW(std::ptr::null());
+            REGISTER.call_once(|| {
+                let c = WNDCLASSW {
+                    style: CS_DBLCLKS,
+                    lpfnWndProc: Some(window_proc),
+                    cbClsExtra: 0,
+                    cbWndExtra: 0,
+                    hInstance: instance,
+                    hIcon: std::ptr::null_mut(),
+                    hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
+                    hbrBackground: std::ptr::null_mut(),
+                    lpszMenuName: std::ptr::null(),
+                    lpszClassName: class.as_ptr(),
+                };
+                RegisterClassW(&c);
+            });
+            let Some(view) = plugin.create_view() else { return fail(format!("{} has no window", plugin.info.name)) };
+            let kind = c"HWND".as_ptr();
+            if view.isPlatformTypeSupported(kind) != kResultOk {
+                return fail(format!("{} has no Windows interface", plugin.info.name));
+            }
+            let resizable = view.canResize() == kResultOk;
+            let style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN | if resizable { WS_THICKFRAME | WS_MAXIMIZEBOX } else { 0 };
+            let name = wide(title);
+            let window = CreateWindowExW(0, class.as_ptr(), name.as_ptr(), style, CW_USEDEFAULT, CW_USEDEFAULT, 800, 600, std::ptr::null_mut(), std::ptr::null_mut(), instance, std::ptr::null());
+            if window.is_null() {
+                return fail("Windows could not create the plugin's window");
+            }
+            let frame = ComWrapper::new(Frame { window: Cell::new(window) });
+            if let Some(f) = frame.to_com_ptr::<IPlugFrame>() {
+                view.setFrame(f.as_ptr());
+            }
+            let mut size: ViewRect = std::mem::zeroed();
+            if view.getSize(&mut size) == kResultOk && size.right > size.left {
+                fit(window, size.right - size.left, size.bottom - size.top);
+            }
+            if view.attached(window as *mut c_void, kind) != kResultOk {
+                view.setFrame(std::ptr::null_mut());
+                DestroyWindow(window);
+                return fail(format!("{} could not open its window", plugin.info.name));
+            }
+            if view.getSize(&mut size) == kResultOk && size.right > size.left {
+                fit(window, size.right - size.left, size.bottom - size.top);
+            }
+            let shared = Rc::new(Shared { view, closed: Cell::new(false) });
+            SetWindowLongPtrW(window, GWLP_USERDATA, Rc::as_ptr(&shared) as isize);
+            ShowWindow(window, SW_SHOWNORMAL);
+            Ok(Self { window, shared, _frame: frame })
+        }
+    }
+
+    pub fn is_closed(&self) -> bool {
+        self.shared.closed.get()
+    }
+
+    pub fn focus(&self) {
+        unsafe { SetForegroundWindow(self.window) };
+    }
+
+    pub fn window(&self) -> isize {
+        self.window as isize
+    }
+
+    pub fn size(&self) -> (i32, i32) {
+        let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
+        unsafe { GetClientRect(self.window, &mut r) };
+        (r.right, r.bottom)
+    }
+}
+
+impl Drop for Editor {
+    fn drop(&mut self) {
+        unsafe {
+            SetWindowLongPtrW(self.window, GWLP_USERDATA, 0);
+            self.shared.view.setFrame(std::ptr::null_mut());
+            self.shared.view.removed();
+            DestroyWindow(self.window);
+        }
+    }
+}
+
+/// Prepares this thread for plugin windows. Call once at start.
+pub fn prepare_thread() {
+    use windows_sys::Win32::System::Ole::OleInitialize;
+    use windows_sys::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
+    unsafe {
+        SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+        OleInitialize(std::ptr::null());
+    }
+}
+
+/// Handles waiting window messages. Returns false when the program was asked to quit.
+pub fn pump() -> bool {
+    unsafe {
+        let mut m: MSG = std::mem::zeroed();
+        while PeekMessageW(&mut m, std::ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
+            if m.message == WM_QUIT {
+                return false;
+            }
+            TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+    }
+    true
+}
