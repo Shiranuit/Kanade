@@ -49,14 +49,14 @@ fn main() -> Result<()> {
         let p = song(&a[2], -100.0);
         let mut q = Player::open(Box::new(NoPlugins), &Default::default())?;
         println!("player {i}: {} at {} Hz", q.device, q.rate);
-        q.update(&p);
+        q.update(&p, None);
         q.seek(&p, i as f64 * 8.0);
         q.play();
         players.push((p, q));
     }
     for _ in 0..3 {
         std::thread::sleep(Duration::from_millis(700));
-        for (p, q) in &mut players { q.update(p); }
+        for (p, q) in &mut players { q.update(p, None); }
         println!("beats {:?}, load {:?} %", players.iter().map(|(p, q)| (q.beat(p) * 100.0).round() / 100.0).collect::<Vec<_>>(), players.iter().map(|(_, q)| q.shared.load.load(std::sync::atomic::Ordering::Relaxed) as f32 / 10.0).collect::<Vec<_>>());
     }
     Ok(())
