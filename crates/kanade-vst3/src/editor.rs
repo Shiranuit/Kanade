@@ -42,6 +42,9 @@ struct Shared {
 /// An open plugin window. Closing it (by the user or by dropping this) detaches the plugin.
 pub struct Editor {
     window: HWND,
+    /// Shows part of `window` inside another program's window. Null when it stands on its own.
+    holder: HWND,
+    parent: HWND,
     shared: Rc<Shared>,
     _frame: ComWrapper<Frame>,
 }
@@ -62,6 +65,11 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: 
     unsafe {
         let shared = GetWindowLongPtrW(window, GWLP_USERDATA) as *const Shared;
         match message {
+            // The window around it went away.
+            WM_DESTROY if !shared.is_null() => {
+                (*shared).closed.set(true);
+                0
+            }
             WM_CLOSE if !shared.is_null() => {
                 (*shared).closed.set(true);
                 ShowWindow(window, SW_HIDE);
@@ -82,7 +90,9 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: 
 }
 
 impl Editor {
-    pub fn open(plugin: &Plugin, title: &str) -> Result<Self> {
+    /// In a window of its own, or inside `parent` when that is not 0. Then it stays hidden until `place`.
+    pub fn open(plugin: &Plugin, title: &str, parent: isize) -> Result<Self> {
+        let parent = parent as HWND;
         static REGISTER: Once = Once::new();
         let class = wide("KanadePluginWindow");
         unsafe {
@@ -108,10 +118,18 @@ impl Editor {
                 return fail(format!("{} has no Windows interface", plugin.info.name));
             }
             let resizable = view.canResize() == kResultOk;
-            let style = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN | if resizable { WS_THICKFRAME | WS_MAXIMIZEBOX } else { 0 };
+            let holder = if parent.is_null() { std::ptr::null_mut() } else {
+                CreateWindowExW(0, class.as_ptr(), std::ptr::null(), WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 10, 10, parent, std::ptr::null_mut(), instance, std::ptr::null())
+            };
+            if !parent.is_null() && holder.is_null() {
+                return fail("Windows could not put the plugin's interface into Kanade");
+            }
+            let style = if !holder.is_null() { WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN } else { WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN | if resizable { WS_THICKFRAME | WS_MAXIMIZEBOX } else { 0 } };
+            let at = if holder.is_null() { CW_USEDEFAULT } else { 0 };
             let name = wide(title);
-            let window = CreateWindowExW(0, class.as_ptr(), name.as_ptr(), style, CW_USEDEFAULT, CW_USEDEFAULT, 800, 600, std::ptr::null_mut(), std::ptr::null_mut(), instance, std::ptr::null());
+            let window = CreateWindowExW(0, class.as_ptr(), name.as_ptr(), style, at, at, 800, 600, holder, std::ptr::null_mut(), instance, std::ptr::null());
             if window.is_null() {
+                DestroyWindow(holder);
                 return fail("Windows could not create the plugin's window");
             }
             let frame = ComWrapper::new(Frame { window: Cell::new(window) });
@@ -125,6 +143,7 @@ impl Editor {
             if view.attached(window, kind) != kResultOk {
                 view.setFrame(std::ptr::null_mut());
                 DestroyWindow(window);
+                DestroyWindow(holder);
                 return fail(format!("{} could not open its window", plugin.info.name));
             }
             if view.getSize(&mut size) == kResultOk && size.right > size.left {
@@ -132,13 +151,30 @@ impl Editor {
             }
             let shared = Rc::new(Shared { view, closed: Cell::new(false) });
             SetWindowLongPtrW(window, GWLP_USERDATA, Rc::as_ptr(&shared) as isize);
-            ShowWindow(window, SW_SHOWNORMAL);
-            Ok(Self { window, shared, _frame: frame })
+            if holder.is_null() { ShowWindow(window, SW_SHOWNORMAL); }
+            Ok(Self { window, holder, parent, shared, _frame: frame })
         }
     }
 
     pub fn is_closed(&self) -> bool {
         self.shared.closed.get()
+    }
+
+    /// The window it was put into, or 0.
+    pub fn parent(&self) -> isize {
+        self.parent as isize
+    }
+
+    /// Shows the part of it that starts at `scroll` in an area of the window around it.
+    pub fn place(&self, [x, y, w, h]: [i32; 4], scroll: [i32; 2]) {
+        unsafe {
+            SetWindowPos(self.window, std::ptr::null_mut(), -scroll[0], -scroll[1], 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            SetWindowPos(self.holder, HWND_TOP, x, y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        }
+    }
+    /// Hides it, ready to come back at once.
+    pub fn park(&self) {
+        unsafe { ShowWindow(self.holder, SW_HIDE) };
     }
 
     pub fn focus(&self) {
@@ -163,6 +199,7 @@ impl Drop for Editor {
             self.shared.view.setFrame(std::ptr::null_mut());
             self.shared.view.removed();
             DestroyWindow(self.window);
+            if !self.holder.is_null() { DestroyWindow(self.holder); }
         }
     }
 }

@@ -572,7 +572,7 @@ pub fn open_clip(app: &mut App, s: &Shown, id: Id) {
         let v = app.view(s);
         v.pattern = Some(pattern);
         v.channel = channel.or(v.channel);
-        v.tab = Tab::Roll;
+        v.tab = Some(Tab::Roll);
         v.roll.fitted = false;
     }
 }
@@ -592,7 +592,7 @@ pub fn new_pattern(app: &mut App, s: &Shown, track: Id, start: f64) {
         v.channel = channel.or(v.channel);
         v.pattern = Some(pattern);
         v.clips = [clip].into();
-        v.tab = Tab::Roll;
+        v.tab = Some(Tab::Roll);
         v.roll.fitted = false;
     }
 }

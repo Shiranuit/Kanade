@@ -34,6 +34,8 @@ pub enum Ask {
     Set { id: u32, value: f64 },
     Show { title: String },
     Hide,
+    /// Inside a window of Kanade: its handle (0 hides it), left, top, width and height there, and how far it is scrolled. Pixels.
+    Place { parent: i64, area: [i32; 4], scroll: [i32; 2] },
     Quit,
 }
 
@@ -75,6 +77,8 @@ pub enum Say {
     /// The user moved this knob in the plugin's window.
     Moved { id: u32, value: f64 },
     WindowClosed,
+    /// Of the interface inside Kanade's window.
+    Size { width: i32, height: i32 },
     Latency { samples: u32 },
 }
 

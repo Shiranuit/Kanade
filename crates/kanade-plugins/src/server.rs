@@ -28,6 +28,7 @@ fn end() -> ! {
 
 struct Running {
     editor: Option<editor::Editor>,
+    size: (i32, i32),
     plugin: Plugin,
     sound: Arc<Mutex<Option<Processor>>>,
     /// Blocks of sound made so far.
@@ -103,6 +104,10 @@ pub fn run(name: &str) -> ! {
                 r.editor = None;
                 say(Say::WindowClosed);
             }
+            if let Some(size) = r.editor.as_ref().filter(|e| e.parent() != 0).map(|e| e.size()).filter(|s| *s != r.size) {
+                r.size = size;
+                say(Say::Size { width: size.0, height: size.1 });
+            }
             let feedback = std::mem::take(&mut *r.plugin.handler.feedback.lock().unwrap_or_else(|e| e.into_inner()));
             if !feedback.edits.is_empty() {
                 r.touched = true;
@@ -158,7 +163,7 @@ fn answer(running: &mut Option<Running>, ask: Ask, link: &Arc<Link>) -> Result<V
             make_sound(&link, &shared, &count)
         });
         plugin.handler.feedback.lock().map(|mut f| *f = Default::default()).ok();
-        *running = Some(Running { editor: None, plugin, sound, blocks, touched: false, rate, offline });
+        *running = Some(Running { editor: None, size: (0, 0), plugin, sound, blocks, touched: false, rate, offline });
         return Ok(json!(opened));
     }
     let r = running.as_mut().ok_or("No plugin is open")?;
@@ -209,10 +214,32 @@ fn answer(running: &mut Option<Running>, ask: Ask, link: &Arc<Link>) -> Result<V
         }
         Ask::Show { title } => {
             match &r.editor {
-                Some(e) => e.focus(),
-                None => r.editor = Some(editor::Editor::open(&r.plugin, &title).map_err(|e| e.0)?),
+                Some(e) if e.parent() == 0 => e.focus(),
+                _ => {
+                    // The old one must be gone first: a plugin has only one interface.
+                    r.editor = None;
+                    r.editor = Some(editor::Editor::open(&r.plugin, &title, 0).map_err(|e| e.0)?);
+                }
             }
             Ok(json!(r.editor.as_ref().map(|e| e.window())))
+        }
+        Ask::Place { parent, area, scroll } => {
+            let parent = parent as isize;
+            match &r.editor {
+                // It has a window of its own just now.
+                Some(e) if e.parent() == 0 => {}
+                Some(e) if parent == 0 => e.park(),
+                None if parent == 0 => {}
+                e => {
+                    if e.as_ref().is_none_or(|e| e.parent() != parent) {
+                        r.editor = None;
+                        r.size = (0, 0);
+                        r.editor = Some(editor::Editor::open(&r.plugin, "", parent).map_err(|e| e.0)?);
+                    }
+                    if let Some(e) = &r.editor { e.place(area, scroll) }
+                }
+            }
+            Ok(Value::Null)
         }
         Ask::Hide => {
             r.editor = None;

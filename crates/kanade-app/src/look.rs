@@ -347,6 +347,8 @@ fn steer(ui: &Ui, r: &mut Response, value: &mut f32, range: &Range, points: f32)
 
 pub fn knob(ui: &Ui, id: impl AsIdSalt, centre: Pos2, radius: f32, value: &mut f32, range: &Range, color: Color32) -> Response {
     let mut r = ui.interact(Rect::from_center_size(centre, Vec2::splat(radius * 2.0 + 4.0)), ui.scope_id().with(id), Sense::click_and_drag()).on_hover_and_drag_cursor(CursorIcon::ResizeVertical);
+    let open = |r: &Response| Popup::is_id_open(ui.ctx(), Popup::default_response_id(r));
+    let was_open = open(&r);
     steer(ui, &mut r, value, range, 160.0);
     let (t, p) = (th(), ui.painter());
     let at = |x: f32| (-135.0 + 270.0 * x).to_radians();
@@ -368,8 +370,8 @@ pub fn knob(ui: &Ui, id: impl AsIdSalt, centre: Pos2, radius: f32, value: &mut f
     let a = at(x);
     let d = vec2(a.sin(), -a.cos()) * radius;
     p.line_segment([centre + d * 0.28, centre + d * 0.64], Stroke::new(2.0, t.text));
-    // The box for typing a value may be open in the same place.
-    if (r.hovered() || r.dragged()) && !Popup::is_id_open(ui.ctx(), Popup::default_response_id(&r)) {
+    // The box for typing a value may be open in the same place, or may just have closed.
+    if (r.hovered() || r.dragged()) && !was_open && !open(&r) {
         r.show_tooltip_text((range.write)(*value));
     }
     r

@@ -10,7 +10,10 @@ A music studio that people and AI assistants can use together. *Kanade* (奏で)
 
 - **Several songs at once.** Each has its own tab, sound and history. Different agents can work on different songs, or on the same one as you.
 - **Patterns and a playlist.** Write notes in the piano roll, place patterns and recordings on tracks, mute, solo and rearrange.
-- **Sounds.** A built-in synth, SoundFonts, folders of recordings, drum kits and VST3 plugins. Each plugin runs in a process of its own, so a crash never takes your song with it.
+- **Sounds.** A built-in synth, SoundFonts, folders of recordings, drum kits and VST3 plugins. Plugins are sorted by kind and show their interface inside Kanade. Each runs in a process of its own, so a crash does not take your song with it. Any single sound can become an instrument: its note is recognized.
+- **Recording.** From a microphone or from what the computer plays, alone or in time with the song.
+- **Help with composing.** Chord rows by mood, what could come next, chords for a melody, and a look over your notes.
+- **Your arrangement.** Drag the parts of the window where you like, or give them windows of their own.
 - **Harmony.** Chord names above the notes, scale shading, key guessing, clash checks. Japanese scales are included.
 - **Mixing and mastering.** EQ, compressor, limiter, reverb, delay, saturator, chorus, stereo width, sends, automation, loudness targets.
 - **Export.** WAV, FLAC, OGG, MP3 and M4A, seamless loops for games, one file per mixer track, MIDI.
@@ -34,7 +37,7 @@ Kanade speaks MCP. For Claude Code:
 claude mcp add --scope user kanade -- "C:/path/to/kanade.exe" mcp
 ```
 
-`kanade mcp` joins the assistant to the running Kanade. When none is running, the first tool the assistant uses opens it; starting or resuming a session does not. With `kanade mcp --no-window` it starts without a window. Agents connect through a private channel on your computer, never over the network. Every tool names the song it is for, and every change can be undone.
+`kanade mcp` joins the assistant to the running Kanade. When none is running, the first tool the assistant uses opens it; starting or resuming a session does not. With `kanade mcp --no-window` it starts without a window. Agents connect through a private channel on your computer, never over the network. Every tool that works on a song names it, and every change to a song can be undone. What you can do in the window, an assistant can do too; while anything is being recorded, the window shows it.
 
 ## Parts
 

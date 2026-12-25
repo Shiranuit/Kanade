@@ -28,6 +28,9 @@ struct Status {
     window: AtomicBool,
     dead: AtomicBool,
     latency: AtomicU32,
+    size: Mutex<Option<(i32, i32)>>,
+    /// Why the interface could not be shown inside Kanade.
+    trouble: Mutex<Option<String>>,
     /// Knobs moved in the plugin's window since the last look.
     moved: Mutex<Vec<(u32, f64)>>,
 }
@@ -87,6 +90,19 @@ impl Remote {
         self.request(Ask::Show { title: title.into() }, Duration::from_secs(30))?;
         self.status.window.store(true, Relaxed);
         Ok(())
+    }
+    /// Shows the interface inside one of Kanade's windows. Does not wait for it.
+    pub fn place(&self, parent: isize, area: [i32; 4], scroll: [i32; 2]) {
+        let Ok(mut line) = serde_json::to_string(&Request { n: 0, ask: Ask::Place { parent: parent as i64, area, scroll } }) else { return };
+        line.push('\n');
+        if let Some(i) = lock(&self.input).as_mut() { let _ = i.write_all(line.as_bytes()).and_then(|_| i.flush()); }
+    }
+    /// How large the interface inside Kanade is, once it is there.
+    pub fn size(&self) -> Option<(i32, i32)> {
+        *lock(&self.status.size)
+    }
+    pub fn trouble(&self) -> Option<String> {
+        lock(&self.status.trouble).clone()
     }
     pub fn hide(&self) -> Result<()> {
         self.request(Ask::Hide, Duration::from_secs(10))?;
@@ -201,7 +217,9 @@ impl Host for Plugins {
                 let Ok(line) = line else { break };
                 match serde_json::from_str(&line) {
                     Ok(Say::Reply { n, value }) => drop(lock(&seen.waiting).remove(&n).map(|w| w.send(Ok(value)))),
+                    Ok(Say::Failed { n: 0, error }) => *lock(&seen.trouble) = Some(error),
                     Ok(Say::Failed { n, error }) => drop(lock(&seen.waiting).remove(&n).map(|w| w.send(Err(error)))),
+                    Ok(Say::Size { width, height }) => *lock(&seen.size) = Some((width, height)),
                     Ok(Say::Changed) => seen.changed.store(true, Relaxed),
                     Ok(Say::Moved { id, value }) => {
                         let mut moved = lock(&seen.moved);

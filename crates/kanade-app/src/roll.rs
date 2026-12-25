@@ -8,7 +8,7 @@ use crate::app::{App, Focus, Shown};
 use crate::dialogs::Rename;
 use crate::look::*;
 use crate::timeline::{grid, lines, playhead, snap, travel};
-use crate::{mixer, sound};
+use crate::sound;
 
 const KEYS: f32 = 54.0;
 const RULER: f32 = 38.0;
@@ -128,11 +128,10 @@ fn black(pitch: u8) -> bool {
 pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
     let t = th();
     ui.painter().rect_filled(rect, 0.0, t.panel);
-    mixer::tabs(app, ui, rect, s);
     let body = Rect::from_min_max(rect.min + vec2(0.0, 42.0), rect.max);
     let (list, body) = body.split_left_right_at_x(body.left() + sound::LIST);
     sound::list(app, ui, list, s);
-    tools(app, ui, Rect::from_min_max(pos2(rect.left() + 270.0, rect.top() + 7.0), pos2(rect.right() - 14.0, rect.top() + 35.0)), s);
+    tools(app, ui, Rect::from_min_max(pos2(rect.left() + 12.0, rect.top() + 7.0), pos2(rect.right() - 14.0, rect.top() + 35.0)), s);
 
     let v = app.view(s);
     let channel = v.channel.filter(|c| s.p.channel(*c).is_ok());

@@ -44,10 +44,10 @@ pub fn list(app: &mut App, ui: &mut Ui, r: Rect, s: &Shown) {
         if switch(&ui, Rect::from_min_size(at, vec2(21.0, 17.0)), ("m", c.id), "M", c.mute, t.accent).clicked() { app.edit(s, "Mute an instrument", |p| { let x = p.channel_mut(c.id)?; x.mute = !x.mute; Ok(()) }); }
         if switch(&ui, Rect::from_min_size(at + vec2(24.0, 0.0), vec2(21.0, 17.0)), ("s", c.id), "S", c.solo, WARM).clicked() { app.edit(s, "Solo an instrument", |p| { let x = p.channel_mut(c.id)?; x.solo = !x.solo; Ok(()) }); }
         if x.clicked() { choose(app, s, c.id) }
-        if x.double_clicked() { app.view(s).tab = Tab::Sound }
+        if x.double_clicked() { app.view(s).tab = Some(Tab::Sound) }
         x.context_menu(|ui| {
             if ui.button("Rename...").clicked() { app.dialogs.rename = Some(Rename::Channel(c.id, c.name.clone())); ui.close(); }
-            if ui.button("Show in the mixer").clicked() { let v = app.view(s); (v.strip, v.tab) = (c.output, Tab::Mixer); ui.close(); }
+            if ui.button("Show in the mixer").clicked() { let v = app.view(s); (v.strip, v.tab) = (c.output, Some(Tab::Mixer)); ui.close(); }
             if ui.button("Remove with its notes").clicked() { app.edit(s, "Remove an instrument", |p| p.remove_channel(c.id)); ui.close(); }
         });
     }
@@ -83,7 +83,7 @@ fn put(p: &mut Project, id: Id, row: Option<usize>, start: f64) -> Result<(Id, I
 
 fn begin(app: &mut App, s: &Shown, id: Id, (pattern, clip): (Id, Id), tab: Tab) {
     let v = app.view(s);
-    (v.channel, v.pattern, v.clips, v.tab, v.roll.fitted) = (Some(id), Some(pattern), [clip].into(), tab, false);
+    (v.channel, v.pattern, v.clips, v.tab, v.roll.fitted) = (Some(id), Some(pattern), [clip].into(), Some(tab), false);
 }
 
 /// Adds an instrument, ready to be written for.
@@ -185,7 +185,6 @@ pub fn add_folder(app: &mut App, s: &Shown, folder: PathBuf) {
 pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
     let t = th();
     ui.painter().rect_filled(rect, 0.0, t.panel);
-    mixer::tabs(app, ui, rect, s);
     let body = Rect::from_min_max(rect.min + vec2(0.0, 42.0), rect.max);
     let (side, body) = body.split_left_right_at_x(body.left() + LIST);
     list(app, ui, side, s);
@@ -194,6 +193,8 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
         return;
     };
     if button(ui, Rect::from_min_size(rect.right_top() + vec2(-142.0, 8.0), vec2(130.0, 26.0)), "write", "Write notes", Kind::Accent, 12.5).on_hover_text("Open the piano roll for this instrument").clicked() { write_notes(app, s, &c) }
+    label(ui.painter(), &c.name, pos2(body.left() + 12.0, rect.top() + 21.0), Align2::LEFT_CENTER, 15.0, true, t.text, 220.0);
+    label(ui.painter(), "Choose how it sounds here. To hear it, press the piano keys in the piano roll", pos2(body.left() + 240.0, rect.top() + 21.0), Align2::LEFT_CENTER, 12.0, false, t.faint, (body.width() - 400.0).max(1.0));
     let body = Rect::from_min_max(body.min + vec2(12.0, 0.0), body.max - vec2(12.0, 10.0));
     let head = Rect::from_min_size(body.min, vec2(96.0, body.height()));
     let main = Rect::from_min_max(pos2(head.right() + 10.0, body.top()), body.max);
@@ -219,7 +220,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
         Instrument::SoundFont { path, bank, program } => font(app, ui, main, &c, (path, *bank, *program), s),
         Instrument::Plugin(x) => {
             plate(&p, main, 9.0, t.raised, lift(t.raised, -5), Some(lift(t.line, -4)));
-            mixer::plugin_panel(app, ui, main, c.id, &x.name, s);
+            mixer::plugin_panel(app, ui, main, c.id, &x.name, true, s);
         }
     }
 }

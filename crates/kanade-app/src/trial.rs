@@ -62,6 +62,10 @@ impl Hand {
     fn song(&mut self) -> Arc<Project> {
         self.shown().p
     }
+    /// A point inside a part of the window, from its corner.
+    fn on(&self, t: Page, x: f32, y: f32) -> Pos2 {
+        self.app.places[&t].min + vec2(x, y)
+    }
     /// Lets work in the background end.
     fn wait(&mut self) {
         for _ in 0..400 {
@@ -124,15 +128,17 @@ fn a_person_can_make_a_song_and_a_random_one_breaks_nothing() {
     h.rest();
 
     // A new pattern by double-clicking an empty place, then notes in the piano roll.
-    h.click(pos2(500.0, 170.0));
-    h.click(pos2(500.0, 170.0));
+    let empty = h.on(Page::Playlist, 276.0, 88.0);
+    h.click(empty);
+    h.click(empty);
     h.rest();
     let p = h.song();
     assert_eq!((p.patterns.len(), p.clips.len()), (1, 1), "double-click makes a pattern and places it");
     let s = h.shown();
-    assert!(h.app.view(&s).tab == Page::Roll, "and opens it");
+    assert!(h.app.view(&s).pattern == Some(p.patterns[0].id) && h.app.places.contains_key(&Page::Roll), "and opens it");
+    let note = |h: &Hand, i: usize| h.on(Page::Roll, 330.0 + 120.0 * i as f32, 170.0);
     for i in 0..3 {
-        h.click(pos2(330.0 + 120.0 * i as f32, 740.0));
+        h.click(note(&h, i));
         h.rest();
     }
     let p = h.song();
@@ -146,7 +152,7 @@ fn a_person_can_make_a_song_and_a_random_one_breaks_nothing() {
     h.key(egui::Key::Z, Modifiers::COMMAND);
     assert_eq!(h.song().patterns, p.patterns, "Ctrl+Z takes it back");
     // A right click removes a note.
-    h.go(pos2(332.0, 740.0));
+    h.go(note(&h, 0) + vec2(2.0, 0.0));
     h.press(PointerButton::Secondary, true);
     h.press(PointerButton::Secondary, false);
     assert_eq!(h.song().patterns[0].notes.len(), 2, "a right click removes a note");
@@ -155,9 +161,10 @@ fn a_person_can_make_a_song_and_a_random_one_breaks_nothing() {
     let clip = h.song().clips[0].clone();
     let s = h.shown();
     let (left, scale) = { let v = h.app.view(&s); (v.left as f32, v.scale) };
-    let x = 392.0 + (clip.start as f32 - left) * scale + 20.0;
+    let x = h.app.places[&Page::Playlist].left() + 168.0 + (clip.start as f32 - left) * scale + 20.0;
     h.rest();
-    h.drag(pos2(x, 170.0), pos2(x + 8.0 * scale, 240.0));
+    let y = empty.y;
+    h.drag(pos2(x, y), pos2(x + 8.0 * scale, y + 70.0));
     h.rest();
     let p = h.song();
     assert_eq!(p.clip(clip.id).unwrap().track, p.tracks[1].id, "the clip went to the next track");
@@ -165,7 +172,53 @@ fn a_person_can_make_a_song_and_a_random_one_breaks_nothing() {
     h.key(egui::Key::Z, Modifiers::COMMAND);
     assert_eq!(clip_start(&h.song(), clip.id), clip.start, "one Ctrl+Z puts it back");
 
-    // Space plays and stops.
+    // An instrument dragged from its list onto a track gets a part there.
+    h.rest();
+    let (from, to) = (h.on(Page::Roll, 60.0, 58.0), h.on(Page::Playlist, 400.0, 160.0));
+    h.drag(from, to);
+    h.rest();
+    let p = h.song();
+    let new = p.clips.iter().find(|c| c.id != clip.id).expect("dropping an instrument makes a part");
+    assert_eq!((p.clips.len(), new.track), (2, p.tracks[1].id));
+    assert_eq!(p.tracks[1].name, "Synth", "the track takes the name of its instrument");
+    // From the browser: a new one on a new track below all others, and an effect onto the first track.
+    let synth = h.on(Page::Browser, 60.0, 89.0);
+    let below = h.on(Page::Playlist, 400.0, 0.0);
+    h.drag(synth, pos2(below.x, h.app.places[&Page::Playlist].bottom() - 6.0));
+    h.rest();
+    assert_eq!(h.song().channels.len(), 2, "the browser's synth is added");
+
+    // Space repeats the pattern while one works in the piano roll...
+    let s = h.shown();
+    s.live.ready();
+    let place = h.on(Page::Roll, 400.0, 170.0);
+    h.click(place);
+    h.key(egui::Key::Space, Modifiers::NONE);
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    if !s.live.status().device.is_empty() {
+        assert!(s.live.status().alone.is_some(), "the pattern plays alone");
+        h.key(egui::Key::Space, Modifiers::NONE);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+    }
+    h.key(egui::Key::Z, Modifiers::COMMAND);
+    // Parts of the window go to windows of their own and come back.
+    for t in crate::dock::ALL {
+        h.app.layout.take_out(t);
+        h.rest();
+        h.app.layout.hide(t);
+        h.rest();
+        assert!(!h.app.places.contains_key(&t));
+        h.app.layout.reveal(&h.ctx.clone(), t);
+        h.rest();
+        assert!(h.app.places.contains_key(&t), "{t:?} comes back");
+    }
+    h.app.layout = Default::default();
+    h.rest();
+    // The random part should reach the settings too, but not real folders.
+    let empty = h.on(Page::Playlist, 700.0, 88.0);
+    h.click(empty);
+
+    // ...and the song otherwise.
     let s = h.shown();
     assert_eq!(s.live.ready(), Vec::<String>::new());
     h.key(egui::Key::Space, Modifiers::NONE);
@@ -222,8 +275,8 @@ fn a_person_can_make_a_song_and_a_random_one_breaks_nothing() {
         h.keys = Modifiers::NONE;
         if next(4) == 0 { h.rest() }
         if next(40) == 0 {
-            let tab = [Page::Roll, Page::Mixer, Page::Sound][next(3) as usize];
-            if let Some(s) = h.app.shown() { h.app.view(&s).tab = tab }
+            let tab = crate::dock::ALL[next(6) as usize];
+            if let Some(s) = h.app.shown() { h.app.view(&s).tab = Some(tab) }
         }
         if h.app.shown().is_none() { h.app.create() }
         if step % 50 == 0 {

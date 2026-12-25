@@ -29,24 +29,11 @@ fn hz_at(x: f32) -> f32 {
     LOW * (HIGH / LOW).powf(x)
 }
 
-pub fn tabs(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
-    let t = th();
-    for (i, (name, tab, tip)) in [("Piano roll", Tab::Roll, "F5"), ("Mixer", Tab::Mixer, "F6"), ("Sound", Tab::Sound, "F7")].into_iter().enumerate() {
-        let r = Rect::from_min_size(rect.min + vec2(12.0 + i as f32 * 84.0, 8.0), vec2(80.0, 26.0));
-        let on = app.view(s).tab == tab;
-        if on { plate(ui.painter(), r, 7.0, lift(t.raised, 14), lift(t.raised, 6), Some(lift(t.line, 6))) }
-        let x = ui.interact(r, ui.scope_id().with(("tab", i)), Sense::click()).on_hover_text(tip);
-        label(ui.painter(), name, r.center(), Align2::CENTER_CENTER, 12.5, on, if on || x.hovered() { t.text } else { t.dim }, 80.0);
-        if x.clicked() { app.view(s).tab = tab }
-    }
-}
-
 pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
     let t = th();
     ui.painter().rect_filled(rect, 0.0, t.panel);
-    tabs(app, ui, rect, s);
     if s.p.mixer_track(app.view(s).strip).is_err() { app.view(s).strip = MASTER }
-    let body = Rect::from_min_max(rect.min + vec2(12.0, 42.0), rect.max - vec2(12.0, 10.0));
+    let body = Rect::from_min_max(rect.min + vec2(12.0, 10.0), rect.max - vec2(12.0, 10.0));
     let wide = (rect.width() * 0.36).clamp(400.0, 560.0);
     let strips = Rect::from_min_max(body.min, pos2(body.right() - wide - 10.0, body.bottom()));
     let panel = Rect::from_min_max(pos2(strips.right() + 10.0, body.top()), body.max);
@@ -128,7 +115,7 @@ fn strip(app: &mut App, ui: &mut Ui, r: Rect, m: &MixerTrack, s: &Shown) {
 pub fn add_effect(app: &mut App, s: &Shown, strip: Id, name: &str, kind: EffectKind) {
     if let Some(id) = app.edit(s, &format!("Add {name}"), |p| p.add_effect(strip, kind, None)) {
         let v = app.view(s);
-        (v.strip, v.effect, v.tab) = (strip, Some(id), Tab::Mixer);
+        (v.strip, v.effect, v.tab) = (strip, Some(id), Some(Tab::Mixer));
     }
 }
 
@@ -284,7 +271,7 @@ fn effect(app: &mut App, ui: &mut Ui, r: Rect, e: &Effect, m: &MixerTrack, c: Co
     let body = Rect::from_min_max(r.min, pos2(r.right(), foot.top() - 8.0));
     match &*e.kind {
         EffectKind::Eq { bands } => return equalizer(app, ui, body, e.id, bands, m, c, s),
-        EffectKind::Plugin(x) => return plugin_panel(app, ui, body, e.id, &x.name, s),
+        EffectKind::Plugin(x) => return plugin_panel(app, ui, body, e.id, &x.name, false, s),
         _ => {}
     }
     let mut kind = (*e.kind).clone();
@@ -312,12 +299,52 @@ fn effect(app: &mut App, ui: &mut Ui, r: Rect, e: &Effect, m: &MixerTrack, c: Co
     }
 }
 
-pub fn plugin_panel(app: &mut App, ui: &mut Ui, r: Rect, owner: Id, name: &str, s: &Shown) {
+/// The plugin's own interface as a part of Kanade's window.
+fn embed(app: &mut App, ui: &mut Ui, r: Rect, owner: Id, name: &str, x: &std::sync::Arc<kanade_plugins::Remote>, s: &Shown) {
+    let t = th();
+    let p = ui.painter().clone();
+    let y = r.top() + 11.0;
+    let hint = if name.contains("Omnisphere") { "If you see a large picture, click it to go on" } else { "Turn its knobs here; the song remembers them" };
+    label(&p, hint, pos2(r.left() + 2.0, y), Align2::LEFT_CENTER, 11.5, false, t.dim, (r.width() - 130.0).max(1.0));
+    if button(ui, Rect::from_min_size(pos2(r.right() - 116.0, r.top()), vec2(116.0, 22.0)), ("own", owner), "Own window", Kind::Plain, 11.5).clicked() {
+        let (title, x) = (format!("{name} - {}", s.p.name), x.clone());
+        app.work("Opening the window", move || x.show(&title), |_, _| ());
+        return;
+    }
+    let body = Rect::from_min_max(pos2(r.left(), r.top() + 28.0), r.max);
+    p.rect_filled(body, 4.0, t.well);
+    if let Some(e) = x.trouble() {
+        label(&p, format!("{e}. Try \"Own window\""), body.center(), Align2::CENTER_CENTER, 12.5, false, WARM, body.width());
+        return;
+    }
+    let dots = ui.ctx().pixels_per_point();
+    let size = x.size().unwrap_or((0, 0));
+    if size.0 == 0 { label(&p, "Loading its interface...", body.center(), Align2::CENTER_CENTER, 12.5, false, t.dim, body.width()); }
+    let whole = vec2(size.0 as f32, size.1 as f32) / dots;
+    let mut inner = ui.new_child(UiBuilder::new().max_rect(body).id_salt(("embed", owner)));
+    inner.spacing_mut().scroll = style::ScrollStyle::solid();
+    let out = ScrollArea::both().auto_shrink(false).id_salt("plugin").show(&mut inner, |ui| { ui.allocate_space(whole); });
+    let seen = out.inner_rect;
+    // Only as large as the interface, in the middle of the room there is.
+    let shown = Rect::from_center_size(seen.center(), if size.0 == 0 { seen.size() } else { whole.min(seen.size()) });
+    let px = |v: f32| (v * dots).round() as i32;
+    app.embedded = Some(crate::embed::Target {
+        remote: x.clone(),
+        window: ui.ctx().viewport_id(),
+        area: [px(shown.left()), px(shown.top()), px(shown.width()), px(shown.height())],
+        scroll: [px(out.state.clamped_offset().x), px(out.state.clamped_offset().y)],
+    });
+    if size.0 == 0 { ui.ctx().request_repaint_after(std::time::Duration::from_millis(80)) }
+}
+
+/// `inside`: shows the interface here rather than only a button for its window.
+pub fn plugin_panel(app: &mut App, ui: &mut Ui, r: Rect, owner: Id, name: &str, inside: bool, s: &Shown) {
     let t = th();
     let c = r.center();
     let remote = s.live.plugins.get(owner);
     let alive = remote.as_ref().is_some_and(|x| x.is_alive());
     let p = ui.painter().clone();
+    if let Some(x) = remote.as_ref().filter(|x| inside && alive && !x.window_open() && r.height() > 120.0) { return embed(app, ui, r, owner, name, x, s) }
     label(&p, name, c - vec2(0.0, 34.0), Align2::CENTER_CENTER, 17.0, true, t.text, r.width());
     let about = match &remote {
         Some(x) if alive => format!("{} {}", x.info.vendor, x.info.version),
@@ -334,8 +361,8 @@ pub fn plugin_panel(app: &mut App, ui: &mut Ui, r: Rect, owner: Id, name: &str, 
                 let title = format!("{name} - {}", s.p.name);
                 app.work("Opening the window", move || if open { x.hide() } else { x.show(&title) }, |_, _| ());
             }
-            if open && name.contains("Omnisphere") {
-                label(&p, "It begins with its title page: click the large picture there to go on", c + vec2(0.0, 52.0), Align2::CENTER_CENTER, 12.0, false, t.dim, r.width());
+            if inside && open {
+                label(&p, "Close its window to see it here", c + vec2(0.0, 52.0), Align2::CENTER_CENTER, 12.0, false, t.dim, r.width());
             }
         }
         _ => {

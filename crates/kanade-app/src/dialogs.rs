@@ -22,6 +22,8 @@ pub enum Rename {
 
 #[derive(Default)]
 pub struct Dialogs {
+    pub settings: bool,
+    devices: Option<(Vec<String>, Vec<String>)>,
     pub rename: Option<Rename>,
     pub closing: Option<SongId>,
     pub recover: Vec<PathBuf>,
@@ -51,7 +53,7 @@ struct Exporting {
 
 impl Dialogs {
     pub fn open(&self) -> bool {
-        self.rename.is_some() || self.closing.is_some() || !self.recover.is_empty() || self.export.is_some() || self.details.is_some() || self.leaving
+        self.settings || self.rename.is_some() || self.closing.is_some() || !self.recover.is_empty() || self.export.is_some() || self.details.is_some() || self.leaving
     }
     pub fn start_export(&mut self, s: &Shown) {
         if self.export.is_none() {
@@ -93,10 +95,75 @@ pub fn show(app: &mut App, ui: &mut Ui, s: Option<&Shown>) {
     leaving(app, ui);
     closing(app, ui);
     recover(app, ui);
+    settings(app, ui);
     let Some(s) = s else { return };
     rename(app, ui, s);
     details(app, ui, s);
     export(app, ui, s);
+}
+
+fn settings(app: &mut App, ui: &Ui) {
+    if !app.dialogs.settings { return }
+    // Asking for the devices takes a moment, so it is done once.
+    let (outs, ins) = app.dialogs.devices.get_or_insert_with(|| (kanade_engine::devices::outputs(), kanade_engine::devices::inputs())).clone();
+    let mut x = app.settings.clone();
+    let mut done = false;
+    let theme = x.theme;
+    done |= modal(ui, "settings", 560.0, |ui| {
+        ui.heading("Settings");
+        ui.add_space(8.0);
+        let device = |ui: &mut Ui, id: &str, now: &mut Option<String>, list: &[String]| {
+            ComboBox::from_id_salt(id).width(360.0).truncate().selected_text(now.as_deref().unwrap_or("The one Windows uses")).show_ui(ui, |ui| {
+                ui.selectable_value(now, None, "The one Windows uses");
+                for d in list { ui.selectable_value(now, Some(d.clone()), d); }
+            });
+        };
+        Grid::new("settings").num_columns(2).spacing(vec2(16.0, 12.0)).show(ui, |ui| {
+            ui.label("Play sound on"); device(ui, "output", &mut x.output, &outs); ui.end_row();
+            ui.label("Record from"); device(ui, "input", &mut x.input, &ins); ui.end_row();
+            ui.label("Response").on_hover_text("How soon a key sounds after it is pressed");
+            const SPEEDS: [(Option<u32>, &str); 4] = [(None, "Chosen by Windows"), (Some(256), "Quick (needs a fast computer)"), (Some(1024), "Balanced"), (Some(4096), "Safe (if the sound crackles)")];
+            let now = SPEEDS.iter().find(|b| b.0 == x.block).map_or_else(|| format!("{} samples", x.block.unwrap_or(0)), |b| b.1.into());
+            ComboBox::from_id_salt("block").width(360.0).selected_text(now).show_ui(ui, |ui| for (n, name) in SPEEDS { ui.selectable_value(&mut x.block, n, name); });
+            ui.end_row();
+            ui.label("Look");
+            ui.horizontal(|ui| for (i, t) in THEMES.iter().enumerate() { ui.radio_value(&mut x.theme, i, t.name); });
+            ui.end_row();
+            ui.label("While playing"); ui.checkbox(&mut x.follow, "Scroll along with the song"); ui.end_row();
+        });
+        for (title, tip, plugins) in [("Folders with sounds", "Shown in the browser", false), ("More folders with plugins", "Besides the usual one, where installers put them", true)] {
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(title).family(bold()));
+                ui.label(RichText::new(tip).color(th().faint).size(12.0));
+            });
+            let list = if plugins { &mut x.plugin_folders } else { &mut x.folders };
+            let mut out = None;
+            for (i, f) in list.iter().enumerate() {
+                ui.horizontal(|ui| {
+                    if ui.small_button("Remove").on_hover_text("Only from this list. The files stay").clicked() { out = Some(i) }
+                    ui.add(Label::new(f.display().to_string()).truncate());
+                });
+            }
+            if let Some(i) = out { list.remove(i); }
+            if ui.button("Add a folder...").clicked() {
+                app.work("Choosing", || crate::files::FileDialog::new().pick_folder().ok_or(kanade_core::Error(String::new())), move |app, f| {
+                    let list = if plugins { &mut app.settings.plugin_folders } else { &mut app.settings.folders };
+                    if !list.contains(&f) { list.push(f) }
+                    if plugins { app.browser.look_again() }
+                    app.save_settings();
+                });
+            }
+        }
+        row(ui, |ui| done |= accent(ui, "Done"));
+    });
+    if x != app.settings {
+        if x.theme != theme { apply(ui.ctx(), THEMES[x.theme]) }
+        if x.plugin_folders != app.settings.plugin_folders { app.browser.look_again() }
+        app.settings = x;
+        app.save_settings();
+    }
+    if done { (app.dialogs.settings, app.dialogs.devices) = (false, None) }
 }
 
 fn rename(app: &mut App, ui: &Ui, s: &Shown) {

@@ -42,12 +42,14 @@ pub fn moods() -> Vec<&'static str> {
 }
 
 pub fn is_minor(key: Key) -> bool {
-    key.scale.steps().contains(&3) && !key.scale.steps().contains(&4)
+    // Some Japanese scales have neither third; a low sixth or second makes them dark.
+    let s = key.scale.steps();
+    !s.contains(&4) && (s.contains(&3) || s.contains(&8) || s.contains(&1))
 }
 
 /// A scale with seven notes, which chords can be built from.
 fn full(key: Key) -> Key {
-    if key.scale.steps().len() == 7 { key } else { Key { root: key.root, scale: if key.scale.steps().contains(&4) { Scale::Major } else { Scale::Minor } } }
+    if key.scale.steps().len() == 7 { key } else { Key { root: key.root, scale: if is_minor(key) { Scale::Minor } else { Scale::Major } } }
 }
 
 #[derive(Debug, Clone, PartialEq)]

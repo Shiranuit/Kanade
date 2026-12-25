@@ -31,6 +31,13 @@ pub struct Browser {
 }
 
 impl Browser {
+    pub fn look_again(&mut self) {
+        self.library = None;
+    }
+    pub fn show_recordings(&mut self, f: &Path) {
+        self.lists.remove(f);
+        self.open.insert(f.to_owned());
+    }
     pub fn plugins(&self) -> Arc<Vec<Found>> {
         self.library.clone().unwrap_or_default()
     }
@@ -137,9 +144,12 @@ pub fn show(app: &mut App, ui: &mut Ui, r: Rect, s: Option<&Shown>) {
         if let (false, Some((_, list))) = (words.is_empty(), app.browser.found.clone()) {
             for f in list { file(app, ui, &f, 0, s) }
         } else {
+            let kept = app.studio.recordings.clone();
+            if kept.is_dir() { folder(app, ui, &kept, 0, s, false) }
             for f in app.settings.folders.clone() { folder(app, ui, &f, 0, s, true) }
         }
         ui.add_space(6.0);
+        if line(ui, 0, if s.status.recording.is_some() { "Stop recording" } else { "Record a sound" }, Some(BAD), None, false).on_hover_text("Records from the microphone, without the song. The sound can then become an instrument").clicked() { app.record(s, None) }
         if line(ui, 0, "+ Add a folder...", None, None, false).clicked() {
             app.work("Choosing", || FileDialog::new().pick_folder().ok_or(kanade_core::Error(String::new())), |app, f| {
                 if !app.settings.folders.contains(&f) { app.settings.folders.push(f.clone()) }

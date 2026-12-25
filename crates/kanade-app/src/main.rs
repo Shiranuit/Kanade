@@ -9,7 +9,10 @@
 mod app;
 mod browser;
 mod dialogs;
+mod dock;
 mod files;
+mod embed;
+mod helper;
 mod look;
 mod mixer;
 mod roll;
