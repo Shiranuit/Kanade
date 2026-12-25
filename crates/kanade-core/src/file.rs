@@ -7,15 +7,20 @@ use std::sync::Arc;
 
 use zip::write::SimpleFileOptions;
 
-use crate::{Content, EffectKind, Error, FORMAT, Id, Instrument, PluginBlob, PluginRef, Project, Result, Source, fail, old};
+use crate::{Content, EffectKind, Error, FORMAT, Id, Instrument, PluginBlob, PluginRef, Project, Result, Source, fail, folder, old};
 
 fn problem(e: impl std::fmt::Display) -> Error {
     Error(format!("The song file could not be handled: {e}"))
 }
 
+/// The file that makes a folder a song.
+pub fn folder_song() -> &'static str {
+    folder::SONG
+}
+
 /// Could this file hold a song?
 pub fn is_song(path: &Path) -> bool {
-    path.extension().is_some_and(|e| e == "kanade") && path.is_file()
+    path.extension().is_some_and(|e| e == "kanade") && (path.is_file() || path.join(folder::SONG).is_file())
 }
 
 /// Every plugin in the song with the id of the track or effect that owns it.
@@ -95,8 +100,15 @@ struct Kept {
     at: u64,
 }
 
-/// Saves the song. With `collect`, its samples travel inside the file.
+/// Saves the song. With `collect`, its samples travel inside the file. A song that is a folder of text stays one.
 pub fn save(project: &Project, path: &Path, collect: bool) -> Result<()> {
+    save_as(project, path, collect, path.is_dir())
+}
+
+/// Saves the song into a single file, or as a folder of readable text.
+pub fn save_as(project: &Project, path: &Path, collect: bool, text: bool) -> Result<()> {
+    if text && path.is_file() { return fail(format!("{} is a file already. Choose another name for the folder", path.display())) }
+    if text && path.is_dir() && !path.join(folder::SONG).is_file() && std::fs::read_dir(path)?.next().is_some() { return fail(format!("{} holds other things. Choose a new folder", path.display())) }
     // The song first, then its versions, each in a folder of its own.
     let mut all: Vec<(String, Project)> = std::iter::once((String::new(), project.clone())).chain(project.versions.iter().map(|v| (format!("versions/{}/", v.id), (*v.song).clone()))).collect();
     let base = path.parent().map(Path::to_owned).unwrap_or_default();
@@ -105,7 +117,12 @@ pub fn save(project: &Project, path: &Path, collect: bool) -> Result<()> {
         let mut missing = vec![];
         for (_, p) in &mut all { each_path(p, |f| {
             let n = samples.len();
-            let name = samples.entry(f.clone()).or_insert_with(|| format!("samples/{n:04}-{}", f.file_name().unwrap_or_default().to_string_lossy())).clone();
+            let name = match samples.get(f) {
+                Some(name) => name.clone(),
+                None if text => own_name(path, f, &samples),
+                None => format!("samples/{n:04}-{}", f.file_name().unwrap_or_default().to_string_lossy()),
+            };
+            samples.insert(f.clone(), name.clone());
             if !f.is_file() {
                 missing.push(f.display().to_string());
             }
@@ -119,17 +136,38 @@ pub fn save(project: &Project, path: &Path, collect: bool) -> Result<()> {
     } else {
         // Files beside the song are stored relative to it, so the folder can move.
         for (_, p) in &mut all { each_path(p, |f| {
-            if let Ok(r) = f.strip_prefix(&base)
+            // What lies inside a folder of text moves with it, whatever that is called later.
+            if text && let Ok(r) = f.strip_prefix(path) { *f = r.to_owned() }
+            else if let Ok(r) = f.strip_prefix(&base)
                 && !base.as_os_str().is_empty() {
                     *f = r.to_owned();
                 }
         }) }
     }
+    let list: Vec<Kept> = project.versions.iter().map(|v| Kept { id: v.id, name: v.name.clone(), at: v.at }).collect();
+    if text {
+        std::fs::create_dir_all(path)?;
+        for (file, name) in &samples {
+            let to = path.join(name);
+            // A file that is there already is the same one: nothing is ever written over, since an open song may be using it.
+            if to.exists() { continue }
+            if let Some(d) = to.parent() { std::fs::create_dir_all(d)? }
+            std::fs::copy(file, &to)?;
+        }
+        for (inside, p) in &all { folder::write(&path.join(inside), p)? }
+        let known = path.join("versions.json");
+        if !list.is_empty() { std::fs::write(known, serde_json::to_vec_pretty(&list).map_err(problem)?)? } else if known.is_file() { std::fs::remove_file(known)? }
+        // Versions that were removed. Only folders with a song in them that have a number for a name.
+        for e in std::fs::read_dir(path.join("versions")).into_iter().flatten().flatten() {
+            let id = e.file_name().to_string_lossy().parse::<Id>().ok();
+            if id.is_some_and(|i| !list.iter().any(|v| v.id == i)) && e.path().join(folder::SONG).is_file() { std::fs::remove_dir_all(e.path())? }
+        }
+        return Ok(());
+    }
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let packed = SimpleFileOptions::default().large_file(true);
     let plain = packed.compression_method(zip::CompressionMethod::Stored);
     if !project.versions.is_empty() {
-        let list: Vec<Kept> = project.versions.iter().map(|v| Kept { id: v.id, name: v.name.clone(), at: v.at }).collect();
         zip.start_file("versions.json", packed).map_err(problem)?;
         zip.write_all(&serde_json::to_vec_pretty(&list).map_err(problem)?)?;
     }
@@ -157,8 +195,42 @@ pub fn save(project: &Project, path: &Path, collect: bool) -> Result<()> {
     Ok(())
 }
 
+/// Where a recording lies inside a folder of text: where it is, or under a name that nothing else has.
+fn own_name(root: &Path, file: &Path, taken: &BTreeMap<PathBuf, String>) -> String {
+    if let Ok(r) = file.strip_prefix(root) { return r.to_string_lossy().replace('\\', "/") }
+    let (stem, ending) = (file.file_stem().unwrap_or_default().to_string_lossy(), file.extension().map_or(String::new(), |e| format!(".{}", e.to_string_lossy())));
+    let data = std::fs::read(file).ok();
+    (1..).map(|n| if n == 1 { format!("samples/{stem}{ending}") } else { format!("samples/{stem} {n}{ending}") }).find(|name| {
+        let there = root.join(name);
+        !taken.values().any(|t| t.eq_ignore_ascii_case(name)) && (!there.exists() || data.is_some() && std::fs::read(&there).ok() == data)
+    }).unwrap_or_default()
+}
+
+/// Notes that have not changed since a version was kept are held only once.
+fn join(mut p: Project, versions: Vec<(Project, Kept)>) -> Project {
+    p.versions = versions.into_iter().map(|(mut q, v)| {
+        for x in &mut q.patterns { if let Some(same) = p.patterns.iter().find(|y| y == &&*x) { *x = same.clone() } }
+        Arc::new(crate::Version { id: v.id, name: v.name, at: v.at, song: Arc::new(q) })
+    }).collect();
+    p
+}
+
+fn load_folder(path: &Path) -> Result<Project> {
+    let base = path.parent().map(Path::to_owned).unwrap_or_default();
+    let one = |folder: &Path| -> Result<Project> {
+        let mut p = folder::read(folder)?;
+        each_path(&mut p, |f| if f.is_relative() { *f = if path.join(&*f).is_file() { path.join(&*f) } else { base.join(&*f) } });
+        Ok(p)
+    };
+    let list: Vec<Kept> = match std::fs::read(path.join("versions.json")) { Ok(d) => serde_json::from_slice(&d).map_err(problem)?, Err(_) => vec![] };
+    let p = one(path)?;
+    let versions = list.into_iter().map(|v| Ok((one(&path.join(format!("versions/{}", v.id)))?, v))).collect::<Result<Vec<_>>>()?;
+    Ok(join(p, versions))
+}
+
 /// Opens a song. Packed samples are unpacked into `cache`.
 pub fn load(path: &Path, cache: &Path) -> Result<Project> {
+    if path.is_dir() { return load_folder(path) }
     let mut zip = zip::ZipArchive::new(std::fs::File::open(path).map_err(|e| Error(format!("Could not open {}: {e}", path.display())))?).map_err(problem)?;
     let read = |zip: &mut Archive, name: &str| -> Result<Vec<u8>> {
         let mut data = vec![];
@@ -209,12 +281,7 @@ pub fn load(path: &Path, cache: &Path) -> Result<Project> {
     });
     home(&mut p);
     versions.iter_mut().for_each(|v| home(&mut v.0));
-    // Notes that have not changed since are kept once.
-    for (q, _) in &mut versions {
-        for x in &mut q.patterns { if let Some(same) = p.patterns.iter().find(|y| y == &&*x) { *x = same.clone() } }
-    }
-    p.versions = versions.into_iter().map(|(song, v)| Arc::new(crate::Version { id: v.id, name: v.name, at: v.at, song: Arc::new(song) })).collect();
-    Ok(p)
+    Ok(join(p, versions))
 }
 
 type Archive = zip::ZipArchive<std::fs::File>;

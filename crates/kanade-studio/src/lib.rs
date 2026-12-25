@@ -9,6 +9,7 @@ pub mod jobs;
 pub mod kept;
 pub mod live;
 pub mod mapping;
+pub mod origins;
 pub mod script;
 pub mod serve;
 pub mod settings;
@@ -42,6 +43,8 @@ pub struct Studio {
     pub cores: cores::Cores,
     pub jobs: jobs::Jobs,
     pub kept: Arc<kept::Kept>,
+    /// What was said about sounds for all songs.
+    origins: PathBuf,
     /// Where the user's scripts are.
     pub scripts: PathBuf,
     recovery: PathBuf,
@@ -86,7 +89,7 @@ pub fn home() -> PathBuf {
 impl Studio {
     pub fn new(home: &Path) -> Arc<Self> {
         let settings = Arc::new(Shelf::open(home.join("settings.json")));
-        let studio = Arc::new(Self { workspace: Workspace::new(home.join("samples")), cores: cores::Cores::new(settings.clone()), jobs: Default::default(), kept: Arc::new(kept::Kept::new(home.join("kept"), settings.clone())), settings, view: Mutex::default(), recordings: home.join("recordings"), live: Mutex::default(), scripts: home.join("scripts"), recovery: home.join("recovery"), copied: Mutex::default(), facts: Mutex::default(), drafts: Mutex::default(), measured: Mutex::default() });
+        let studio = Arc::new(Self { workspace: Workspace::new(home.join("samples")), cores: cores::Cores::new(settings.clone()), jobs: Default::default(), kept: Arc::new(kept::Kept::new(home.join("kept"), settings.clone())), settings, view: Mutex::default(), recordings: home.join("recordings"), live: Mutex::default(), origins: home.join("origins.json"), scripts: home.join("scripts"), recovery: home.join("recovery"), copied: Mutex::default(), facts: Mutex::default(), drafts: Mutex::default(), measured: Mutex::default() });
         let weak = Arc::downgrade(&studio);
         std::thread::spawn(move || {
             let (mut seen, mut failed) = Default::default();
@@ -158,8 +161,17 @@ impl Studio {
     }
 
     pub fn save(&self, id: SongId, path: Option<&Path>, pack: bool) -> Result<PathBuf> {
-        self.current(id)?;
-        let path = self.workspace.save(id, path, pack)?;
+        self.save_as(id, path, pack, None)
+    }
+    /// The same, as a folder of readable text or as a single file. `None` leaves it as it is.
+    pub fn save_as(&self, id: SongId, path: Option<&Path>, pack: bool, text: Option<bool>) -> Result<PathBuf> {
+        let p = self.current(id)?;
+        if pack {
+            let mut q = (*p).clone();
+            self.take_along(&mut q);
+            if q.origins != p.origins { self.edit(id, &Author::User, "Note where the sounds come from", |p| { p.origins = q.origins; Ok(()) })? }
+        }
+        let path = self.workspace.save_as(id, path, pack, text)?;
         self.drop_copy(id);
         Ok(path)
     }

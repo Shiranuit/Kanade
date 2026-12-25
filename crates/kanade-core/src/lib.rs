@@ -2,9 +2,11 @@
 
 pub mod compose;
 pub mod file;
+pub mod folder;
 pub mod midi;
 pub mod model;
 pub mod notation;
+pub mod origin;
 pub mod patch;
 mod old;
 pub mod arrange;
@@ -19,6 +21,7 @@ pub use model::*;
 pub use arrange::{Order, Passage, Role, Run, Scene, SceneLevel, Section};
 pub use change::{Change, Part, differences};
 pub use choice::{Alternative, Choice, Dice, vary};
+pub use origin::{Origin, Terms};
 pub use patch::{Formula, Knob, Patch};
 pub use recipe::{Echo, Recipe, Stretch};
 pub use session::{Author, Session};

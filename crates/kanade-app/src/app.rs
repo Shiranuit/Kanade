@@ -167,6 +167,7 @@ pub struct App {
     pub shelf: crate::collection::Shelf,
     pub versions: crate::versions::Versions,
     pub scripts: crate::scripts::Scripts,
+    pub origins: crate::origins::Origins,
     jobs: u64,
     toasts: Vec<(String, bool, Instant)>,
     title: String,
@@ -283,6 +284,7 @@ impl App {
             shelf: Default::default(),
             versions: Default::default(),
             scripts: Default::default(),
+            origins: Default::default(),
             jobs: 0,
             toasts: vec![],
             title: String::new(),
@@ -504,6 +506,21 @@ impl App {
         }, |app, list| list.into_iter().for_each(|x| app.open(x.1)));
     }
 
+    /// Saves a song so that programs like git can read it, and goes on working there.
+    fn save_text(&mut self, id: SongId, name: String) {
+        let studio = self.studio.clone();
+        self.work("Saving", move || {
+            let safe: String = name.chars().filter(|c| !"\\/:*?\"<>|".contains(*c)).collect();
+            let Some(f) = FileDialog::new().add_filter("Folder of text", &["kanade"]).set_file_name(format!("{safe} text.kanade")).save_file() else { return kanade_core::fail("") };
+            studio.save_as(id, Some(&f.with_extension("kanade")), false, Some(true))
+        }, |app, path| {
+            app.toast(format!("Saved as the folder {}", path.file_name().unwrap_or_default().to_string_lossy()), false);
+            app.settings.recent.retain(|r| *r != path);
+            app.settings.recent.insert(0, path);
+            app.save_settings();
+        });
+    }
+
     /// Saves a song, asking where when that is not known yet. `then` runs after it worked.
     pub fn save(&mut self, id: SongId, elsewhere: bool, pack: bool, then: impl FnOnce(&mut App) + Send + 'static) {
         let Ok(song) = self.studio.song(id) else { return };
@@ -723,6 +740,7 @@ impl App {
             let item = |ui: &mut Ui, text: &str, key: &str| ui.add(Button::new(text).shortcut_text(key).min_size(vec2(200.0, 24.0))).clicked();
             if item(ui, "New song", "Ctrl+N") { self.create() }
             if item(ui, "Open...", "Ctrl+O") { self.ask_open() }
+            if item(ui, "Open a folder of text...", "") { self.work("Choosing", || FileDialog::new().pick_folder().ok_or(kanade_core::Error(String::new())), |app, f| if kanade_core::file::is_song(&f) { app.open(f) } else { app.toast("This folder holds no song. Such a folder ends in .kanade", true) }) }
             if !self.settings.recent.is_empty() {
                 let mut chosen = None;
                 ui.menu_button("Open recent", |ui| {
@@ -739,9 +757,11 @@ impl App {
             if item(ui, "Save", "Ctrl+S") { self.save(s.id, false, false, |_| ()) }
             if item(ui, "Save as...", "Ctrl+Shift+S") { self.save(s.id, true, false, |_| ()) }
             if item(ui, "Save with all recordings inside...", "") { self.save(s.id, true, true, |_| ()) }
+            if item(ui, "Save as a folder of text...", "") { self.save_text(s.id, s.p.name.clone()) }
             ui.separator();
             if item(ui, "Import MIDI...", "") { self.import_midi(s) }
             if item(ui, "Check the song", "F9") { crate::helper::check(self, s) }
+            if item(ui, "Where the sounds come from...", "") { self.origins.open = true }
             if item(ui, "Export sound...", "Ctrl+E") { self.dialogs.start_export(s) }
             if item(ui, "Export MIDI...", "") {
                 let p = s.p.clone();
@@ -1070,6 +1090,7 @@ impl App {
                         for x in s.p.rows().filter_map(|c| s.live.plugins.get(c.id)) { if let Err(e) = x.show("Plugin") { eprintln!("{e}") } }
                     }
                     "export" => self.dialogs.start_export(&s),
+                    "origins" => self.origins.open = true,
                     "check" => crate::helper::check(self, &s),
                     _ => {
                         if let Some(n) = word.strip_prefix("track").and_then(|n| n.parse::<usize>().ok()).and_then(|n| s.p.tracks.get(n)) { self.choose(&s, n.id) }

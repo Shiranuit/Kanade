@@ -144,7 +144,7 @@ fn export_all(s: &Studio, p: &Project, r: &Recipe, path: &Path, overwrite: bool,
         let _ = writeln!(t, "{}: {words}", x.name);
     }
     if r.describe {
-        let d = serde_json::json!({ "format": 1, "made_with": MADE_WITH, "name": p.name, "author": p.author, "orders": orders(p), "parts": parts, "tags": r.tags });
+        let d = serde_json::json!({ "format": 1, "made_with": MADE_WITH, "name": p.name, "author": p.author, "origins": crate::origins::listed(s, &p), "orders": orders(p), "parts": parts, "tags": r.tags });
         std::fs::write(&about, words(s, r, &d)?)?;
         let _ = writeln!(t, "Description: {}", about.display());
     }
@@ -336,6 +336,7 @@ fn write_part(s: &Studio, p: &Project, r: &Recipe, path: &Path, overwrite: bool,
             "made_with": MADE_WITH,
             "name": p.name,
             "author": p.author,
+            "origins": crate::origins::listed(s, &p),
             "recipe": r.name,
             "scene": r.scene,
             "run": r.run,

@@ -329,6 +329,14 @@ pub fn follows(a: &Facts, b: &Facts) -> (f64, String) {
     (far + step.abs() * 14.0 + if double != 0.0 { 1.0 } else { 0.0 }, format!("{key}, {tempo}"))
 }
 
+/// When a song was changed and its size. For a folder of text, the newest and all of its files.
+fn age(path: &Path) -> Option<(std::time::SystemTime, u64)> {
+    let m = std::fs::metadata(path).ok()?;
+    if m.is_file() { return Some((m.modified().ok()?, m.len())) }
+    let inside = [path.to_owned(), path.join("tracks"), path.join("patterns")].into_iter().flat_map(|d| std::fs::read_dir(d).into_iter().flatten().flatten()).filter_map(|e| e.metadata().ok()).filter(|m| m.is_file());
+    inside.filter_map(|m| Some((m.modified().ok()?, m.len()))).fold(None, |a: Option<(std::time::SystemTime, u64)>, b| Some(a.map_or(b, |a| (a.0.max(b.0), a.1 + b.1))))
+}
+
 impl Studio {
     /// The song in a file, as it is on screen if it is open.
     pub fn look(&self, path: &Path) -> Result<Arc<Project>> {
@@ -337,7 +345,7 @@ impl Studio {
 
     pub fn facts(&self, c: &Collection) -> Vec<Facts> {
         c.songs().into_iter().filter_map(|path| {
-            let m = std::fs::metadata(&path).and_then(|m| Ok((m.modified()?, m.len()))).ok()?;
+            let m = age(&path)?;
             let open = self.workspace.at(&path);
             if open.is_none() && let Some(x) = lock(&self.facts).get(&path).filter(|x| (x.0, x.1) == m) { return Some(x.2.clone()) }
             let p = match &open { Some(s) => s.project(), None => Arc::new(self.workspace.read(&path).ok()?) };

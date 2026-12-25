@@ -245,6 +245,19 @@ pub fn check(s: &Studio, song: SongId, w: &Wish, progress: impl FnMut(f32) -> bo
         for n in o.sections.iter().filter(|n| p.section(n).is_err()) { say(true, format!("The order {} names the section {n}, which is gone", o.name), vec![], from, to) }
     }
 
+    // --- where the sounds come from
+    let all = s.origins(&p);
+    let lost: Vec<&crate::origins::Sourced> = all.iter().filter(|x| x.origin.is_none() && x.what != crate::origins::What::Plugin).collect();
+    if !lost.is_empty() {
+        let names: Vec<String> = lost.iter().flat_map(|x| x.names.clone()).collect();
+        say(false, format!("Nobody noted where these sounds come from, and what may be done with them: {}", crate::origins::names(&names, 5)), lost.iter().flat_map(|x| x.tracks.clone()).collect(), from, to);
+    }
+    for x in &all {
+        let Some(o) = &x.origin else { continue };
+        let t = o.terms();
+        if t.no_sale || t.no_changes || t.alike { say(false, format!("{} is under {}: {}", crate::origins::title(x, o), o.licence, t.words()), x.tracks.clone(), from, to) }
+    }
+
     // --- the seam of a loop
     let looped = w.looped.unwrap_or(p.loop_range.is_some() || p.recipes.iter().any(|r| r.echo != Echo::Keep));
     if looped {

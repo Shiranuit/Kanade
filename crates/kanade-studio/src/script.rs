@@ -368,7 +368,8 @@ impl Work {
             let itself = ITSELF.contains(&tool);
             if itself { self.finish()? }
             let on = if !itself { *copy } else if drafts::ITSELF.contains(&tool) { self.studio.main_of(*song) } else { *song };
-            args.insert("song".into(), on.into());
+            // Tools that know no song, such as `settings`, are not told of one.
+            if Server::takes_song(tool) { args.insert("song".into(), on.into()); }
             let r = self.server.direct(tool, args, &self.by)?;
             if itself && self.studio.song(*song).is_ok() { self.renew()? }
             return Ok(r);
@@ -383,7 +384,7 @@ impl Work {
 
 /// Does any argument name a file or folder?
 fn names_files(args: &Map<String, Value>) -> bool {
-    args.iter().any(|(k, v)| (matches!(k.as_str(), "path" | "files" | "folder") && !v.is_null()) || match v {
+    args.iter().any(|(k, v)| (matches!(k.as_str(), "path" | "files" | "folder" | "everywhere") && !v.is_null()) || match v {
         Value::Object(o) => names_files(o),
         Value::Array(l) => l.iter().any(|x| x.as_object().is_some_and(names_files)),
         _ => false,

@@ -62,6 +62,9 @@ fn an_agent_gets_through_a_whole_song() {
     println!("{} tools, {} characters", list.len(), tools["result"].to_string().len());
 
     let song = compose(&mut a, "Umi", &dir);
+    // A slip in the name of an argument is told, also deep inside.
+    assert!(a.no("track_change", json!({"song": song, "track": "Lead", "volume": -3})).contains("no \"volume\" here. There are: "));
+    assert!(a.no("clips_place", json!({"song": song, "clips": [{"track": "Lead", "pattern": "Verse", "begin": 0}]})).contains("no \"begin\""));
     let read = a.ok("pattern_read", json!({"song": song, "pattern": "Verse"}));
     assert!(read.contains("\nD5:1.5@90 E5:0.5@90 F5:2@90 | A5@110"), "{read}");
     // What is read can be written back unchanged.

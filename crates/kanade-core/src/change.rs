@@ -88,8 +88,8 @@ pub fn differences(old: &Project, new: &Project) -> Vec<Change> {
     let mut out = vec![];
     let mut say = |part, text: String, track, beats| out.push(Change { part, text, track, beats });
     let any = |id: Id| new.track(id).or(old.track(id)).map_or("?".into(), |t| t.name.clone());
-    if (&old.name, &old.author, &old.notes, &old.style) != (&new.name, &new.author, &new.notes, &new.style) {
-        say(Part::Details, if old.name != new.name { format!("The song is called {}", new.name) } else if old.style != new.style { format!("Style sheet: {}", new.style.as_deref().unwrap_or("none")) } else { "Author or notes".into() }, None, None);
+    if (&old.name, &old.author, &old.notes, &old.style, &old.origins) != (&new.name, &new.author, &new.notes, &new.style, &new.origins) {
+        say(Part::Details, if old.name != new.name { format!("The song is called {}", new.name) } else if old.style != new.style { format!("Style sheet: {}", new.style.as_deref().unwrap_or("none")) } else if old.origins != new.origins { "Where sounds come from".into() } else { "Author or notes".into() }, None, None);
     }
     if (&old.tempo, old.beats_per_bar) != (&new.tempo, new.beats_per_bar) {
         let of = |p: &Project| if p.tempo.len() == 1 { format!("{:.0} bpm", p.bpm()) } else { format!("{} tempos from {:.0} bpm", p.tempo.len(), p.bpm()) } + &(if old.beats_per_bar != new.beats_per_bar { format!(", {} beats per bar", p.beats_per_bar) } else { String::new() });
@@ -196,7 +196,7 @@ impl Project {
         self.next_id = self.next_id.max(new.next_id);
         macro_rules! fields { ($a:expr, $b:expr, $c:expr; $($f:ident)*) => {{ $(if $b.$f != $c.$f { $a.$f = $c.$f.clone() })* }} }
         match part {
-            Part::Details => fields!(self, old, new; name author notes style),
+            Part::Details => fields!(self, old, new; name author notes style origins),
             Part::Tempo => fields!(self, old, new; tempo beats_per_bar),
             Part::Key => fields!(self, old, new; key),
             Part::Sections => fields!(self, old, new; markers exits orders),

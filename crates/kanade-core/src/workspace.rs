@@ -66,6 +66,8 @@ impl Workspace {
 
     /// Opens a file. A song that is already open is shared rather than opened twice.
     pub fn open(&self, path: &Path) -> Result<Arc<Song>> {
+        // The text inside such a folder stands for the folder.
+        let path = if path.file_name().is_some_and(|n| n == file::folder_song()) { path.parent().unwrap_or(path) } else { path };
         if let Some(s) = self.at(path) { return Ok(s) }
         Ok(self.add(self.read(path)?, Some(path.to_owned()), None))
     }
@@ -96,6 +98,10 @@ impl Workspace {
 
     /// Saves where it was saved before, or to `path`.
     pub fn save(&self, id: SongId, path: Option<&Path>, collect: bool) -> Result<PathBuf> {
+        self.save_as(id, path, collect, None)
+    }
+    /// The same, as a folder of text or as a file. `None` leaves it as it is.
+    pub fn save_as(&self, id: SongId, path: Option<&Path>, collect: bool, text: Option<bool>) -> Result<PathBuf> {
         let song = self.song(id)?;
         // Looked up before locking this song, so that two saves can never wait for each other.
         let others: Vec<(SongId, PathBuf)> = self.songs().iter().filter(|s| s.id != id).filter_map(|s| Some((s.id, s.lock().path.clone()?))).collect();
@@ -104,7 +110,7 @@ impl Workspace {
         if let Some((other, _)) = others.iter().find(|(_, q)| same_file(&path, q)) {
             return fail(format!("{} is open as song {other}. Choose another file name", path.display()));
         }
-        file::save(session.project(), &path, collect)?;
+        file::save_as(session.project(), &path, collect, text.unwrap_or(path.is_dir()))?;
         session.path = Some(path.clone());
         session.mark_saved();
         Ok(path)

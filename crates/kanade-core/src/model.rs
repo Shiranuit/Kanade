@@ -536,6 +536,9 @@ pub struct Project {
     /// Ways to export this song.
     #[serde(default)]
     pub recipes: Vec<Recipe>,
+    /// Who made the sounds in it, as far as someone wrote it down.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub origins: Vec<crate::Origin>,
     /// The style sheet of its collection that it follows.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub style: Option<String>,
@@ -582,7 +585,8 @@ impl Default for Project {
             key: None,
             tracks: vec![master],
             layers: vec![],
-            recipes: vec![], style: None, scenes: vec![], runs: vec![],
+            recipes: vec![],
+            origins: vec![], style: None, scenes: vec![], runs: vec![],
             patterns: vec![],
             clips: vec![],
             comments: vec![],

@@ -205,6 +205,8 @@ pub struct Save {
     /// Put the recordings into the file, so it works on other computers.
     #[serde(default)]
     pub pack: bool,
+    /// true: as a folder of readable text (also named .kanade), with a file for each track and pattern, for git. false: as a single file again. As before without it.
+    pub as_text: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -342,6 +344,39 @@ pub struct Alternatives {
     /// Decide for the one that is heard; the others go.
     #[serde(default)]
     pub keep: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OriginDo {
+    #[default]
+    List,
+    /// Note what is known about the sounds in `of`, or in `everywhere`. Without title, maker, licence, link and note it is taken back.
+    Set,
+    /// A list of all makers and licences, to go with the music. Written to `path` if given.
+    Credits,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct OriginArgs {
+    pub song: SongId,
+    #[serde(default)]
+    pub action: OriginDo,
+    /// Names of files or plugins as `list` gives them, or of tracks for all sounds on them.
+    #[serde(default)]
+    pub of: Vec<String>,
+    /// A file or folder instead: noted for all songs that use what is in it.
+    pub everywhere: Option<PathBuf>,
+    pub title: Option<String>,
+    pub maker: Option<String>,
+    /// Such as "CC0", "CC BY 4.0" or "Bought, own terms".
+    pub licence: Option<String>,
+    pub link: Option<String>,
+    pub note: Option<String>,
+    /// Text file for the credits.
+    pub path: Option<PathBuf>,
+    #[serde(default)]
+    pub overwrite: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Deserialize, JsonSchema)]
@@ -1328,15 +1363,47 @@ macro_rules! tools {
         }
     };
 }
-tools!(songs_list song_create song_open song_save song_close song_read song_change track_add track_change pattern_write pattern_read pattern_shape clips_place clips_change effect_add effect_change layer_change collection collection_change collection_place collection_export version alternatives proposal scene_change scene_run section_order automation_set plugins_list plugin_params plugin_set plugin_window harmony playback record compose settings show comments_read comment_write listen check jobs export history midi_import midi_export sounds_find script);
+tools!(songs_list song_create song_open song_save song_close song_read song_change track_add track_change pattern_write pattern_read pattern_shape clips_place clips_change effect_add effect_change layer_change collection collection_change collection_place collection_export version alternatives proposal origins scene_change scene_run section_order automation_set plugins_list plugin_params plugin_set plugin_window harmony playback record compose settings show comments_read comment_write listen check jobs export history midi_import midi_export sounds_find script);
 
 impl Server {
     /// Does the tool only look?
     pub fn looks(tool: &str) -> bool {
         Self::tool_router().get(tool).and_then(|t| t.annotations.as_ref()?.read_only_hint) == Some(true)
     }
+    /// Is the tool about a song?
+    pub(crate) fn takes_song(tool: &str) -> bool {
+        Self::tool_router().get(tool).is_none_or(|t| t.input_schema.get("properties").is_some_and(|p| p.get("song").is_some()))
+    }
+    /// Refuses arguments that a tool does not have, so that a slip is noticed and not passed over.
+    fn no_strangers(tool: &str, args: &Map<String, Value>) -> Result<()> {
+        fn look(all: &Map<String, Value>, schema: &Value, x: &Value) -> Result<()> {
+            if let Some(name) = schema["$ref"].as_str() { return all.get("$defs").and_then(|d| d.get(name.rsplit('/').next()?)).map_or(Ok(()), |s| look(all, s, x)) }
+            // Something that may be left out: what it is otherwise.
+            if let Some(l) = schema["anyOf"].as_array() {
+                let mut real = l.iter().filter(|s| s["type"] != "null");
+                return match (real.next(), real.next()) { (Some(s), None) => look(all, s, x), _ => Ok(()) };
+            }
+            match x {
+                Value::Array(l) => l.iter().try_for_each(|x| look(all, &schema["items"], x)),
+                Value::Object(m) => {
+                    let Some(known) = schema["properties"].as_object() else { return Ok(()) };
+                    m.iter().try_for_each(|(k, v)| match known.get(k) {
+                        Some(s) => look(all, s, v),
+                        // The older name of `tracks` when exporting.
+                        None if k == "stems" => Ok(()),
+                        None => fail(format!("There is no \"{k}\" here. There are: {}", known.keys().cloned().collect::<Vec<_>>().join(", "))),
+                    })
+                }
+                _ => Ok(()),
+            }
+        }
+        let router = Self::tool_router();
+        let Some(t) = router.get(tool) else { return Ok(()) };
+        look(&t.input_schema, &Value::Object((*t.input_schema).clone()), &Value::Object(args.clone())).map_err(|e| Error(format!("{tool}: {}", e.0)))
+    }
     /// Uses a tool on this thread, as part of what is going on here.
     pub(crate) fn direct(&self, tool: &str, args: Map<String, Value>, by: &Author) -> Result<Reply> {
+        Self::no_strangers(tool, &args)?;
         let call = Call { by: by.clone(), what: tool.into(), song: None, background: false, direct: true };
         let work = std::pin::pin!(self.by_name(tool, Value::Object(args), call));
         // Direct work never waits, so it is done at the first look.
@@ -1606,7 +1673,7 @@ impl Server {
         .await
     }
 
-    #[tool(description = "Open a .kanade file. A file that is already open is shared, not opened twice")]
+    #[tool(description = "Open a .kanade file, or a folder of text with that ending. A file that is already open is shared, not opened twice")]
     async fn song_open(&self, Parameters(a): Parameters<Open>, call: Call) -> Out {
         self.run(call, move |s, _| {
             let song = s.workspace.open(&a.path)?;
@@ -1630,7 +1697,7 @@ impl Server {
                     std::fs::create_dir_all(d)?;
                 }
             }
-            Ok(format!("Saved as {}", s.save(a.song, a.path.as_deref(), a.pack)?.display()).into())
+            Ok(format!("Saved as {}", s.save_as(a.song, a.path.as_deref(), a.pack, a.as_text)?.display()).into())
         })
         .await
     }
@@ -2383,6 +2450,42 @@ impl Server {
         .await
     }
 
+    #[tool(description = "Where the sounds of a song come from: who made them and under which licence, read from what lies beside the files or noted by you. Note only what you know for certain. Writes a list of credits")]
+    async fn origins(&self, Parameters(a): Parameters<OriginArgs>, call: Call) -> Out {
+        self.run(call, move |s, by| {
+            use crate::origins::{describe, note};
+            let p = s.song(a.song)?.project();
+            Ok(match a.action {
+                OriginDo::List => describe(&p, &s.origins(&p)).into(),
+                OriginDo::Credits => {
+                    let t = s.credits(&p);
+                    let Some(f) = &a.path else { return Ok(t.into()) };
+                    if f.exists() && !a.overwrite { return fail(format!("{} exists already. Choose another name, or set `overwrite`", f.display())) }
+                    std::fs::write(f, &t)?;
+                    format!("Wrote {}\n{t}", f.display()).into()
+                }
+                OriginDo::Set => {
+                    let text = |x: &Option<String>| x.as_deref().unwrap_or("").trim().to_owned();
+                    let o = kanade_core::Origin { of: vec![], title: text(&a.title), maker: text(&a.maker), licence: text(&a.licence), link: text(&a.link), note: text(&a.note) };
+                    if let Some(f) = &a.everywhere { s.everywhere_from(f, o)?; return Ok("Noted for all songs".into()) }
+                    let all = s.origins(&p);
+                    let mut of = vec![];
+                    for n in &a.of {
+                        let t = p.tracks.iter().find(|t| t.name.eq_ignore_ascii_case(n)).map(|t| t.id);
+                        let here: Vec<String> = all.iter().flat_map(|x| x.names.iter().filter(|m| m.eq_ignore_ascii_case(n) || t.is_some_and(|t| x.tracks.contains(&t))).cloned().collect::<Vec<_>>()).collect();
+                        if here.is_empty() { return fail(format!("The song uses no sound \"{n}\"")) }
+                        of.extend(here);
+                    }
+                    if of.is_empty() { return fail("Give `of` or `everywhere`") }
+                    s.edit(a.song, by, "Note where sounds come from", |p| { note(p, &of, o); Ok(()) })?;
+                    let p = s.song(a.song)?.project();
+                    describe(&p, &s.origins(&p)).into()
+                }
+            })
+        })
+        .await
+    }
+
     #[tool(description = "Run a small program (Luau) on a song with all of these tools, in one undoable step: for many similar changes, calculated notes and curves, or sounds of your own. If it fails, the song stays as it was. Scripts can be kept by name; several come with Kanade")]
     async fn script(&self, Parameters(a): Parameters<ScriptArgs>, call: Call) -> Out {
         self.run(call, move |s, by| {
@@ -3116,6 +3219,7 @@ mod handler {
     impl ServerHandler for Server {
         async fn call_tool(&self, mut request: CallToolRequestParams, mut context: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
             self.prepare(&mut request, &mut context);
+            if let Err(e) = Self::no_strangers(&request.name, request.arguments.as_ref().unwrap_or(&Default::default())) { return Ok(super::answer(Err(e)).into()) }
             Self::tool_router().call(ToolCallContext::new(self, request, context)).await
         }
         fn get_info(&self) -> ServerConfig {

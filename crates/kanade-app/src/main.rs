@@ -18,6 +18,7 @@ mod helper;
 mod layers;
 mod look;
 mod mixer;
+mod origins;
 mod roll;
 mod scripts;
 mod sections;

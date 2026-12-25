@@ -5,7 +5,7 @@ use std::sync::Arc;
 use eframe::egui::*;
 use kanade_core::{Author, EffectKind, Id, Instrument, Patch};
 use kanade_studio::script::{Given, Script, correct};
-use rfd::FileDialog;
+use crate::files::FileDialog;
 use serde_json::{Map, Value};
 
 use crate::app::{App, Shown};
