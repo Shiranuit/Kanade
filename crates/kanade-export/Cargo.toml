@@ -1,0 +1,18 @@
+[package]
+name = "kanade-export"
+description = "Sound files, loudness and spectrum pictures"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+kanade-core = { path = "../kanade-core" }
+kanade-engine = { path = "../kanade-engine" }
+ebur128 = "0.1"
+flacenc = "0.5"
+png = "0.18"
+rustfft = "6"
+vorbis_rs = "0.5"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Media_MediaFoundation", "Win32_System_Com"] }

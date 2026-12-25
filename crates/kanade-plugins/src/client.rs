@@ -167,6 +167,11 @@ impl Plugins {
     pub fn get(&self, owner: Id) -> Option<Arc<Remote>> {
         lock(&self.list).get(&owner).cloned()
     }
+    /// Lets go of every plugin.
+    pub fn clear(&self) {
+        let old = std::mem::take(&mut *lock(&self.list));
+        drop(old);
+    }
     pub fn all(&self) -> Vec<(Id, Arc<Remote>)> {
         lock(&self.list).iter().map(|(i, r)| (*i, r.clone())).collect()
     }

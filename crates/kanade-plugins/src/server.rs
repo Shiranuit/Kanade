@@ -3,8 +3,9 @@
 use std::fs::File;
 use std::io::{BufRead, Write};
 use std::os::windows::io::FromRawHandle;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use kanade_core::PluginBlob;
 use kanade_engine::{BLOCK, Event};
@@ -29,6 +30,10 @@ struct Running {
     editor: Option<editor::Editor>,
     plugin: Plugin,
     sound: Arc<Mutex<Option<Processor>>>,
+    /// Blocks of sound made so far.
+    blocks: Arc<AtomicU64>,
+    /// A knob was moved from outside since the settings were last read.
+    touched: bool,
     rate: u32,
     offline: bool,
 }
@@ -100,6 +105,7 @@ pub fn run(name: &str) -> ! {
             }
             let feedback = std::mem::take(&mut *r.plugin.handler.feedback.lock().unwrap_or_else(|e| e.into_inner()));
             if !feedback.edits.is_empty() {
+                r.touched = true;
                 if let Ok(mut s) = r.sound.lock() {
                     // The window only moves knobs; the sound follows when told.
                     feedback.edits.iter().for_each(|(id, v)| { if let Some(s) = s.as_mut() { s.set_param(0, *id, *v) } });
@@ -143,20 +149,35 @@ fn answer(running: &mut Option<Running>, ask: Ask, link: &Arc<Link>) -> Result<V
         }
         let opened = Opened { name: info.name.clone(), vendor: info.vendor.clone(), version: info.version.clone(), class: hex(&info.id), instrument: info.instrument, latency: plugin.latency() };
         let sound = Arc::new(Mutex::new(Some(processor)));
-        let (shared, link) = (sound.clone(), link.clone());
+        let blocks = Arc::new(AtomicU64::new(0));
+        let (shared, link, count) = (sound.clone(), link.clone(), blocks.clone());
         std::thread::spawn(move || {
             if !offline {
                 unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
             }
-            make_sound(&link, &shared)
+            make_sound(&link, &shared, &count)
         });
         plugin.handler.feedback.lock().map(|mut f| *f = Default::default()).ok();
-        *running = Some(Running { editor: None, plugin, sound, rate, offline });
+        *running = Some(Running { editor: None, plugin, sound, blocks, touched: false, rate, offline });
         return Ok(json!(opened));
     }
     let r = running.as_mut().ok_or("No plugin is open")?;
     match ask {
         Ask::State => {
+            // The sound side learns about moved knobs with its next block, and only then are they
+            // part of the settings. Without playback nobody asks for a block, so one is made here.
+            if std::mem::take(&mut r.touched) {
+                let (start, end) = (r.blocks.load(Relaxed), Instant::now() + Duration::from_millis(60));
+                while r.blocks.load(Relaxed) < start + 2 && Instant::now() < end {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                if r.blocks.load(Relaxed) < start + 2 {
+                    if let Some(p) = r.sound.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                        p.process(&mut [0.0; BLOCK], &mut [0.0; BLOCK], &Transport { playing: false, tempo: 120.0, beat: 0.0, sample: 0, beats_per_bar: 4 });
+                    }
+                }
+                editor::pump();
+            }
             let s = r.plugin.state();
             Ok(json!(crate::protocol::Blob::from(&PluginBlob { component: s.component, controller: s.controller })))
         }
@@ -180,6 +201,7 @@ fn answer(running: &mut Option<Running>, ask: Ask, link: &Arc<Link>) -> Result<V
             Ok(json!(list))
         }
         Ask::Set { id, value } => {
+            r.touched = true;
             r.plugin.set_param(id, value);
             if let Some(s) = r.sound.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
                 s.set_param(0, id, value);
@@ -201,7 +223,7 @@ fn answer(running: &mut Option<Running>, ask: Ask, link: &Arc<Link>) -> Result<V
     }
 }
 
-fn make_sound(link: &Link, processor: &Mutex<Option<Processor>>) {
+fn make_sound(link: &Link, processor: &Mutex<Option<Processor>>, blocks: &AtomicU64) {
     kanade_engine::fast_floats();
     let mut held: Vec<(u8, u32)> = Vec::with_capacity(256);
     loop {
@@ -231,6 +253,7 @@ fn make_sound(link: &Link, processor: &Mutex<Option<Processor>>) {
             let t = Transport { playing: x.playing != 0, tempo: x.bpm, beat: x.beat, sample: x.sample, beats_per_bar: x.beats_per_bar as i32 };
             let [l, r] = &mut x.sound;
             p.process(&mut l[..frames], &mut r[..frames], &t);
+            blocks.fetch_add(1, Relaxed);
         }
         link.finish(n);
     }

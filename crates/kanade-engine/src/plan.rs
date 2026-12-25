@@ -185,6 +185,17 @@ impl Builder {
         self.meters.get(&track).copied()
     }
 
+    /// Notes a unit's delay. True when it changed, and a new plan should even it out.
+    pub fn set_latency(&mut self, owner: Id, samples: usize) -> bool {
+        match self.known.get_mut(&owner) {
+            Some(k) if k.latency != samples => {
+                k.latency = samples;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Makes the next plan reopen this plugin, for example after it crashed.
     pub fn reopen(&mut self, owner: Id) {
         if let Some(k) = self.known.get_mut(&owner) {

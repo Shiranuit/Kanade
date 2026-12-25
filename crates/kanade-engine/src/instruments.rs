@@ -295,6 +295,11 @@ impl Unit for SamplerUnit {
     }
 }
 
+/// Reads a SoundFont.
+pub fn load_font(file: std::fs::File) -> kanade_core::Result<rustysynth::SoundFont> {
+    rustysynth::SoundFont::new(&mut std::io::BufReader::new(file)).map_err(|e| kanade_core::Error(format!("This is not a usable SoundFont: {e:?}")))
+}
+
 pub struct FontUnit {
     synth: rustysynth::Synthesizer,
     queue: Queue,

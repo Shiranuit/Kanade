@@ -1,0 +1,16 @@
+[package]
+name = "kanade-app"
+description = "The Kanade music studio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "kanade"
+path = "src/main.rs"
+
+[dependencies]
+kanade-core = { path = "../kanade-core" }
+kanade-engine = { path = "../kanade-engine" }
+kanade-plugins = { path = "../kanade-plugins" }
+kanade-studio = { path = "../kanade-studio" }

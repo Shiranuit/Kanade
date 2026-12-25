@@ -22,12 +22,14 @@ pub struct Shared {
     reduction: Vec<AtomicU32>,
     scope: Vec<AtomicU32>,
     scope_at: AtomicUsize,
+    /// Level display whose sound the scope follows; anything unknown means the whole song.
+    pub watch: AtomicUsize,
 }
 
 impl Default for Shared {
     fn default() -> Self {
         let zeros = |n| (0..n).map(|_| AtomicU32::new(0)).collect();
-        Self { position: AtomicI64::new(0), playing: AtomicBool::new(false), load: AtomicU32::new(0), peaks: zeros(SLOTS * 2), reduction: zeros(SLOTS), scope: zeros(SCOPE * 2), scope_at: AtomicUsize::new(0) }
+        Self { position: AtomicI64::new(0), playing: AtomicBool::new(false), load: AtomicU32::new(0), peaks: zeros(SLOTS * 2), reduction: zeros(SLOTS), scope: zeros(SCOPE * 2), scope_at: AtomicUsize::new(0), watch: AtomicUsize::new(usize::MAX) }
     }
 }
 
@@ -202,10 +204,12 @@ impl Mixer {
             let master = self.master();
             left[at..at + n].copy_from_slice(&master[0][..n]);
             right[at..at + n].copy_from_slice(&master[1][..n]);
+            let watch = self.shared.watch.load(Relaxed);
+            let seen = self.plan.as_ref().and_then(|p| p.tracks.iter().position(|t| t.meter == watch)).map_or(self.master(), |i| &self.buffers[i]);
             let mut w = self.shared.scope_at.load(Relaxed);
             for i in 0..n {
-                self.shared.scope[w * 2].store(master[0][i].to_bits(), Relaxed);
-                self.shared.scope[w * 2 + 1].store(master[1][i].to_bits(), Relaxed);
+                self.shared.scope[w * 2].store(seen[0][i].to_bits(), Relaxed);
+                self.shared.scope[w * 2 + 1].store(seen[1][i].to_bits(), Relaxed);
                 w = (w + 1) % SCOPE;
             }
             self.shared.scope_at.store(w, Relaxed);
