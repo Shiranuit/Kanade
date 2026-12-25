@@ -67,3 +67,9 @@ pub fn setup(name: &str) -> (String, PathBuf, std::sync::Arc<Studio>) {
 pub fn song(a: &mut Agent, args: Value) -> u64 {
     a.ok("song_create", args).split_whitespace().nth(1).unwrap().parse().unwrap()
 }
+
+/// What is in a sound file, side after side.
+pub fn read(path: &std::path::Path) -> [Vec<f32>; 2] {
+    let s = kanade_engine::Sample::read(path).unwrap();
+    [s.left.to_vec(), s.right.to_vec()]
+}

@@ -241,6 +241,10 @@ pub fn check(s: &Studio, song: SongId, w: &Wish, progress: impl FnMut(f32) -> bo
         }
     }
 
+    for o in &p.orders {
+        for n in o.sections.iter().filter(|n| p.section(n).is_err()) { say(true, format!("The order {} names the section {n}, which is gone", o.name), vec![], from, to) }
+    }
+
     // --- the seam of a loop
     let looped = w.looped.unwrap_or(p.loop_range.is_some() || p.recipes.iter().any(|r| r.echo != Echo::Keep));
     if looped {

@@ -13,7 +13,7 @@ pub mod theory;
 pub mod workspace;
 
 pub use model::*;
-pub use arrange::{Passage, Run, Scene, SceneLevel};
+pub use arrange::{Order, Passage, Role, Run, Scene, SceneLevel, Section};
 pub use recipe::{Echo, Recipe, Stretch};
 pub use session::{Author, Session};
 pub use workspace::{Song, SongId, Workspace};

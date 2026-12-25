@@ -87,6 +87,9 @@ fn scene(p: &Project, w: &Which) -> Result<Id> {
 fn run_of(p: &Project, w: &Which) -> Result<Id> {
     find(w, p.runs.iter().map(|c| (c.id, c.name.as_str())), "run of scenes")
 }
+fn order_of(p: &Project, w: &Which) -> Result<Id> {
+    find(w, p.orders.iter().map(|c| (c.id, c.name.as_str())), "order of sections")
+}
 /// All notes of the song or of one pattern, with the tracks that play them, and their length.
 fn notes_of(p: &Project, w: &Option<Which>) -> Result<(Vec<(Id, Note)>, f64)> {
     Ok(match w {
@@ -201,6 +204,35 @@ pub struct Tempo {
 pub struct Mark {
     pub beat: f64,
     pub name: String,
+    /// What the section that begins here is for.
+    pub purpose: Option<Purpose>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Purpose {
+    Once,
+    Repeat,
+    Ending,
+    Bridge,
+}
+
+impl From<Purpose> for Role {
+    fn from(p: Purpose) -> Self {
+        match p { Purpose::Once => Self::Once, Purpose::Repeat => Self::Repeat, Purpose::Ending => Self::Ending, Purpose::Bridge => Self::Bridge }
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SectionOrder {
+    pub song: SongId,
+    /// Made when none has this name.
+    pub order: Which,
+    /// Names of sections, such as ["Intro", "A", "A", "B", "Ending"]. Replaces all.
+    pub sections: Option<Vec<String>>,
+    pub rename: Option<String>,
+    #[serde(default)]
+    pub remove: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -216,8 +248,10 @@ pub struct SongChange {
     pub tempo: Option<Vec<Tempo>>,
     pub beats_per_bar: Option<u32>,
     pub key: Option<String>,
-    /// Names for places in the song; replaces all.
+    /// Where sections begin; replaces all. Each lasts until the next.
     pub markers: Option<Vec<Mark>>,
+    /// Beats at which the music may be left for something else, usually ends of phrases; replaces all.
+    pub exits: Option<Vec<f64>>,
     /// Part to repeat while playing, as [from, to] in beats. Empty turns it off.
     pub loop_beats: Option<Vec<f64>>,
     /// Forget an export recipe.
@@ -694,6 +728,8 @@ pub enum SceneWhen {
     NextBar,
     /// The next marker, or where the loop starts again.
     NextSection,
+    /// The next place where the music may be left.
+    NextExit,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -813,6 +849,8 @@ pub struct Playback {
     pub fade: Option<f64>,
     /// Play this run of scenes.
     pub run: Option<Which>,
+    /// Play the sections in this order.
+    pub order: Option<Which>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1011,6 +1049,10 @@ pub struct Export {
     pub scene: Option<String>,
     /// A run of scenes, as one piece, by its name.
     pub run: Option<String>,
+    /// The sections in this order, by its name.
+    pub order: Option<String>,
+    /// Write every section as files of its own, named after `path`.
+    pub sections: Option<bool>,
     /// 48000 unless given.
     pub rate: Option<u32>,
     /// 16, 24 or 32 for WAV, 16 or 24 for FLAC. 24 unless given.
@@ -1216,6 +1258,8 @@ fn recipe(p: &Project, a: &Export, shared: impl FnOnce(&str) -> Option<Recipe>) 
     let name = |n: &String| Some(n.clone()).filter(|n| !n.is_empty());
     if let Some(x) = &a.scene { r.scene = name(x) }
     if let Some(x) = &a.run { r.run = name(x) }
+    if let Some(x) = &a.order { r.order = name(x) }
+    if let Some(x) = a.sections { r.sections = x }
     if let Some(x) = a.rate { r.rate = x }
     if let Some(x) = a.bits { r.bits = x }
     if let Some(x) = a.quality { r.quality = x }
@@ -1412,8 +1456,14 @@ impl Server {
                 if let Some(x) = a.beats_per_bar { p.beats_per_bar = x.clamp(1, 32) }
                 if let Some(k) = a.key { p.key = if k.trim().is_empty() { None } else { Some(Key::parse(&k)?) } }
                 if let Some(m) = a.markers {
-                    p.markers = m.into_iter().map(|m| Marker { beat: m.beat, name: m.name }).collect();
+                    p.markers = m.into_iter().map(|m| Marker { beat: m.beat.max(0.0), name: m.name, role: m.purpose.map(Into::into) }).collect();
                     p.markers.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+                }
+                if let Some(mut l) = a.exits {
+                    if l.iter().any(|x| !(*x >= 0.0 && x.is_finite())) { return fail("`exits` are beats from 0") }
+                    l.sort_by(f64::total_cmp);
+                    l.dedup();
+                    p.exits = l;
                 }
                 if let Some(l) = a.loop_beats {
                     p.loop_range = match l[..] {
@@ -2070,6 +2120,33 @@ impl Server {
         .await
     }
 
+    #[tool(description = "Put the sections of a song (its markers) into another order, such as Intro, A, A, B, Ending, without copying anything. Hear it with `playback`, write it with `export`")]
+    async fn section_order(&self, Parameters(a): Parameters<SectionOrder>, call: Call) -> Out {
+        self.run(call, move |s, by| {
+            let t = s.edit(a.song, by, if a.remove { "Remove an order of sections" } else { "Change an order of sections" }, |p| {
+                let known = order_of(p, &a.order);
+                if a.remove {
+                    let id = known?;
+                    p.orders.retain(|r| r.id != id);
+                    return Ok("Removed".to_owned());
+                }
+                let list = a.sections.as_ref().map(|l| l.iter().map(|n| p.section(n).map(|s| s.name)).collect::<Result<Vec<_>>>()).transpose()?;
+                let id = match (known, &a.order, list) {
+                    (Ok(id), _, None) => id,
+                    (Ok(id), _, Some(l)) => { p.order_mut(id)?.sections = l; id }
+                    (Err(_), Which::Name(n), Some(l)) if !n.trim().is_empty() => p.add_order(n.trim(), l),
+                    (Err(e), ..) => return Err(e),
+                };
+                if let Some(n) = a.rename { p.order_mut(id)?.name = n }
+                let (q, beats) = p.with_order(id)?;
+                let o = p.order(id)?;
+                Ok(format!("Order [{id}] {}: {}. {} bars, about {:.0} s", o.name, o.sections.join(", "), num(beats / p.beats_per_bar as f64), q.clock().seconds(beats)))
+            })?;
+            Ok(t.into())
+        })
+        .await
+    }
+
     #[tool(description = "Let a level, pan, send, effect mix or plugin parameter change over time. Replaces earlier points for the same thing")]
     async fn automation_set(&self, Parameters(a): Parameters<Automate>, call: Call) -> Out {
         self.run(call, move |s, by| {
@@ -2255,9 +2332,16 @@ impl Server {
                 l.run(id);
                 return Ok("Playing the run of scenes".into());
             }
+            if let (Action::Play, Some(r)) = (&a.action, &a.order) {
+                let id = order_of(&p, r)?;
+                p.with_order(id)?;
+                l.ready();
+                l.order(id);
+                return Ok("Playing in that order".into());
+            }
             if let Some(x) = &a.scene {
                 let id = if matches!(x, Which::Name(n) if n.is_empty()) { None } else { Some(scene(&p, x)?) };
-                let when = match a.when { None | Some(SceneWhen::Now) => crate::When::Now, Some(SceneWhen::NextBar) => crate::When::NextBar, Some(SceneWhen::NextSection) => crate::When::NextSection };
+                let when = match a.when { None | Some(SceneWhen::Now) => crate::When::Now, Some(SceneWhen::NextBar) => crate::When::NextBar, Some(SceneWhen::NextSection) => crate::When::NextSection, Some(SceneWhen::NextExit) => crate::When::NextExit };
                 finite(&[a.fade])?;
                 l.scene(id, when, a.fade.unwrap_or(0.0).clamp(0.0, 1000.0));
                 if a.beat.is_none() && l.status().playing { return Ok("The scene changes".into()) }

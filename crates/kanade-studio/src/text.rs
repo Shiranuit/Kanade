@@ -58,7 +58,11 @@ pub fn overview(p: &Project) -> String {
     let _ = writeln!(s, "\"{}\", {} beats per bar, key {}, {} beats = {} bars = {} s", p.name, p.beats_per_bar, p.key.map_or("not set".into(), |k| k.name()), num(end), num(end / bar), num(p.clock().seconds(end)));
     let _ = writeln!(s, "Tempo: {}", p.tempo.iter().map(|t| format!("{} bpm from beat {}", num(t.bpm), num(t.beat))).collect::<Vec<_>>().join(", "));
     if !p.markers.is_empty() {
-        let _ = writeln!(s, "Markers: {}", p.markers.iter().map(|m| format!("{} at beat {}", m.name, num(m.beat))).collect::<Vec<_>>().join(", "));
+        let _ = writeln!(s, "Sections: {}", p.sections().iter().map(|m| format!("{} at beat {} for {} bars{}", m.name, num(m.from), num((m.to - m.from) / bar), m.role.map_or(String::new(), |r| format!(" ({})", r.name())))).collect::<Vec<_>>().join(", "));
+    }
+    for o in &p.orders { let _ = writeln!(s, "Order [{}] {}: {}", o.id, o.name, o.sections.join(", ")); }
+    if !p.exits.is_empty() {
+        let _ = writeln!(s, "May be left at beats {}", p.exits.iter().map(|x| num(*x)).collect::<Vec<_>>().join(", "));
     }
     if let Some((a, b)) = p.loop_range {
         let _ = writeln!(s, "Loop: beats {} to {}", num(a), num(b));

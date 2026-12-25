@@ -31,6 +31,8 @@ fn solo(p: &Project, id: Id) -> Option<Project> {
     p.patterns.retain(|q| p.clips.iter().any(|c| c.pattern() == Some(q.id)));
     (p.name, p.author, p.notes, p.key, p.loop_range) = Default::default();
     (p.markers, p.comments, p.layers, p.recipes) = Default::default();
+    (p.scenes, p.runs, p.orders, p.exits, p.style) = Default::default();
+    p.patterns.iter_mut().filter(|q| q.theme.is_some()).for_each(|q| Arc::make_mut(q).theme = None);
     p.patterns.iter_mut().for_each(|q| Arc::make_mut(q).name.clear());
     for t in &mut p.tracks {
         t.name.clear();

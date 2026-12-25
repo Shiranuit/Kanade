@@ -218,11 +218,6 @@ fn an_agent_cuts_sounds_and_answers_comments() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// What is in a sound file, side after side.
-fn read(path: &std::path::Path) -> [Vec<f32>; 2] {
-    let s = kanade_engine::Sample::read(path).unwrap();
-    [s.left.to_vec(), s.right.to_vec()]
-}
 
 #[test]
 fn layers_add_up_to_the_song_and_loop_exactly() {

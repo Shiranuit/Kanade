@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use eframe::egui::{self, *};
-use kanade_core::{Clip, Color, Content, Id, Marker, Note, PALETTE, Project, Source, Spot, Track, midi};
+use kanade_core::{Clip, Color, Content, Id, Note, PALETTE, Project, Source, Spot, Track, midi};
 use kanade_engine::Sample;
 
 use crate::files::FileDialog;
@@ -253,11 +253,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
             if g.size().x < b - a - 3.0 { rp.galley(pos2(a + 4.0, ruler.top() + 25.0 - g.size().y / 2.0), g, t.text) }
         }
     }
-    for m in &s.p.markers {
-        let x = x_of(m.beat);
-        rp.vline(x, ruler.top() + 2.0..=ruler.bottom(), Stroke::new(1.5, t.accent));
-        label(&rp, &m.name, pos2(x + 6.0, ruler.top() + 10.0), Align2::LEFT_CENTER, 11.0, true, t.accent, 200.0);
-    }
+    crate::sections::marks(&rp, s, ruler, x_of);
     let r = ui.interact(ruler, ui.scope_id().with("ruler"), Sense::click_and_drag());
     if let Some(at) = r.interact_pointer_pos() {
         let beat = snap(ui, beat_at(at.x).max(0.0), scale, bar);
@@ -277,21 +273,11 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
         && let Some(at) = r.interact_pointer_pos() { ui.data_mut(|d| d.insert_temp(spot, beat_at(at.x).max(0.0))); }
     r.context_menu(|ui| {
         let beat = ui.data(|d| d.get_temp::<f64>(spot)).unwrap_or(0.0);
-        let near = s.p.markers.iter().position(|m| ((m.beat - beat) * scale as f64).abs() < 60.0 && beat >= m.beat - 0.1);
-        if ui.button("Add a marker here").clicked() {
-            let at = (beat / bar).round() * bar;
-            app.edit(s, "Add a marker", |p| { p.markers.push(Marker { beat: at, name: "Part".into() }); p.markers.sort_by(|a, b| a.beat.total_cmp(&b.beat)); Ok(()) });
-            app.dialogs.rename = Some(Rename::Marker(at, "Part".into()));
-            ui.close();
-        }
-        if let Some(i) = near {
-            let name = s.p.markers[i].name.clone();
-            if ui.button(format!("Rename \"{name}\"")).clicked() { app.dialogs.rename = Some(Rename::Marker(s.p.markers[i].beat, name.clone())); ui.close(); }
-            if ui.button(format!("Remove \"{name}\"")).clicked() { app.edit(s, "Remove a marker", |p| { p.markers.remove(i); Ok(()) }); ui.close(); }
-        }
+        let near = s.p.markers.iter().rposition(|m| beat >= m.beat - 0.1);
+        crate::sections::menu(app, ui, s, beat, near);
         if s.p.loop_range.is_some() && ui.button("Clear the loop").clicked() { app.edit(s, "Clear the loop", |p| { p.loop_range = None; Ok(()) }); ui.close(); }
     });
-    r.on_hover_text_at_pointer("Click to move the playhead. Shift+drag sets the loop. Right-click for markers");
+    r.on_hover_text_at_pointer("Click to move the playhead. Shift+drag sets the loop. Right-click for sections");
 
     // --- clips
     let chosen = app.view(s).clips.clone();

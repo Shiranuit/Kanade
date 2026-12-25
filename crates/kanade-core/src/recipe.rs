@@ -45,6 +45,10 @@ pub struct Recipe {
     pub scene: Option<String>,
     /// A run of scenes in place of the song, by its name.
     pub run: Option<String>,
+    /// The sections in this order, by its name.
+    pub order: Option<String>,
+    /// Every section on its own, instead of one part.
+    pub sections: bool,
     pub echo: Echo,
     /// The finished song.
     pub mix: bool,
@@ -64,6 +68,6 @@ pub struct Recipe {
 
 impl Default for Recipe {
     fn default() -> Self {
-        Self { name: String::new(), ending: "wav".into(), rate: 48000, bits: 24, quality: 0.7, loudness: None, part: Stretch::Whole, scene: None, run: None, echo: Echo::Keep, mix: true, layers: false, tracks: false, master: false, describe: false, tags: vec![], place: None }
+        Self { name: String::new(), ending: "wav".into(), rate: 48000, bits: 24, quality: 0.7, loudness: None, part: Stretch::Whole, scene: None, run: None, order: None, sections: false, echo: Echo::Keep, mix: true, layers: false, tracks: false, master: false, describe: false, tags: vec![], place: None }
     }
 }

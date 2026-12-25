@@ -6,7 +6,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::theory::Key;
-use crate::{Error, Recipe, Run, Scene, Result, fail};
+use crate::{Error, Order, Recipe, Role, Run, Scene, Result, fail};
 
 pub type Id = u32;
 /// The mixer track everything ends up in.
@@ -41,6 +41,9 @@ pub struct TempoPoint {
 pub struct Marker {
     pub beat: f64,
     pub name: String,
+    /// What the part that begins here is for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<Role>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -516,6 +519,12 @@ pub struct Project {
     pub automation: Vec<Automation>,
     #[serde(default)]
     pub markers: Vec<Marker>,
+    /// Beats at which the music may be left for something else.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exits: Vec<f64>,
+    /// Its sections in other orders.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub orders: Vec<Order>,
     /// Beats.
     pub loop_range: Option<(f64, f64)>,
     /// Ways to export this song.
@@ -553,6 +562,8 @@ impl Default for Project {
             comments: vec![],
             automation: vec![],
             markers: vec![],
+            exits: vec![],
+            orders: vec![],
             loop_range: None,
             next_id: MASTER + 1,
         }

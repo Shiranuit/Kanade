@@ -161,6 +161,7 @@ pub struct App {
     done: mpsc::Receiver<Done>,
     pub busy: Vec<(u64, String)>,
     pub going: crate::layers::Going,
+    pub orders: crate::sections::Orders,
     pub shelf: crate::collection::Shelf,
     jobs: u64,
     toasts: Vec<(String, bool, Instant)>,
@@ -274,6 +275,7 @@ impl App {
             done,
             busy: vec![],
             going: Default::default(),
+            orders: Default::default(),
             shelf: Default::default(),
             jobs: 0,
             toasts: vec![],
@@ -751,6 +753,7 @@ impl App {
                 if ui.button("Undo").clicked() { self.undo(s) }
                 if ui.button("Redo").clicked() { self.redo(s) }
                 if ui.button("Song details...").clicked() { self.dialogs.start_details(s) }
+                if !s.p.markers.is_empty() && ui.button("Orders of the sections...").clicked() { self.orders.open = true }
             });
             ui.separator();
             let (steps, at): (Vec<_>, usize) = { let g = s.song.lock(); let (l, at) = g.history(); (l.iter().map(|x| (x.label.clone(), x.author.clone())).collect(), at) };
@@ -1038,6 +1041,7 @@ impl App {
                 match word {
                     "roll" => v.tab = Some(Tab::Roll),
                     "mixer" => v.tab = Some(Tab::Mixer),
+                    "orders" => self.orders.open = true,
                     "layers" => v.tab = Some(Tab::Layers),
                     "collection" => v.tab = Some(Tab::Collection),
                     "comments" => v.tab = Some(Tab::Comments),

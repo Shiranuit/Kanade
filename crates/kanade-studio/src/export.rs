@@ -11,7 +11,7 @@ use kanade_export::{self as sound, Format};
 use serde::Serialize;
 
 use crate::text::num;
-use crate::{Studio, lock};
+use crate::{Studio, jobs, lock};
 
 /// What a file holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -85,7 +85,57 @@ pub fn export(s: &Studio, song: SongId, r: &Recipe, path: &Path, overwrite: bool
 }
 
 /// The same for a song that need not be open.
-pub fn export_project(s: &Studio, p: &Project, r: &Recipe, path: &Path, overwrite: bool, progress: impl FnMut(f32) -> bool + Send) -> Result<String> {
+pub fn export_project(s: &Studio, p: &Project, r: &Recipe, path: &Path, overwrite: bool, mut progress: impl FnMut(f32) -> bool + Send) -> Result<String> {
+    if !r.sections { return Ok(write_part(s, p, r, path, overwrite, None, progress)?.0) }
+    if r.order.is_some() || r.run.is_some() { return fail("Export either the sections on their own, or an order of them or a run of scenes") }
+    let all = p.sections();
+    if p.markers.is_empty() { return fail("The song has no sections. Set markers where they begin") }
+    if !path.is_absolute() { return fail("Give a full path") }
+    let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let ending = path.extension().unwrap_or_default().to_string_lossy().into_owned();
+    let mut files: Vec<PathBuf> = vec![];
+    for x in &all {
+        let name = (1..).map(|i| path.with_file_name(if i == 1 { format!("{stem} - {}.{ending}", safe(&x.name)) } else { format!("{stem} - {} {i}.{ending}", safe(&x.name)) })).find(|f| !files.contains(f));
+        files.extend(name);
+    }
+    let about = path.with_extension("json");
+    if let Some(f) = files.iter().filter(|_| r.mix).chain(r.describe.then_some(&about)).find(|f| !overwrite && f.exists()) {
+        return fail(format!("{} exists already. Choose another name, or set `overwrite`", f.display()));
+    }
+    let steps = all.len() as f32 + 1.0;
+    // All sections change by as much as the whole song does, so that they still follow each other well.
+    let level = match r.loudness {
+        None => None,
+        Some(l) => {
+            let q = s.prepared(p, r.rate, None, false, |x| progress(x * 0.5 / steps))?;
+            let mut x = s.cores.share(&[()], |_| s.play_out(&q, &Request { rate: r.rate, end: Some(p.end()), ..Default::default() }, |_| jobs::go_on())).remove(0)?;
+            Some(sound::bring_to(&mut x.sound, r.rate, l, -1.0)?)
+        }
+    };
+    let (mut t, mut parts) = (String::new(), vec![]);
+    for (i, (x, f)) in all.iter().zip(&files).enumerate() {
+        let own = Recipe { sections: false, loudness: None, part: Stretch::Beats { from: x.from, to: x.to }, ..r.clone() };
+        let (words, mut d) = write_part(s, p, &Recipe { describe: false, ..own }, f, overwrite, level, |y| progress((i as f32 + 1.0 + y) / steps))?;
+        if let Some(o) = d.as_object_mut() { o.insert("section".into(), x.name.clone().into()); o.insert("role".into(), serde_json::json!(x.role)); }
+        parts.push(d);
+        let _ = writeln!(t, "{}: {words}", x.name);
+    }
+    if r.describe {
+        let d = serde_json::json!({ "format": 1, "made_with": MADE_WITH, "name": p.name, "author": p.author, "orders": orders(p), "parts": parts, "tags": r.tags });
+        std::fs::write(&about, serde_json::to_vec_pretty(&d).unwrap_or_default())?;
+        let _ = writeln!(t, "Description: {}", about.display());
+    }
+    Ok(t)
+}
+
+const MADE_WITH: &str = concat!("Kanade ", env!("CARGO_PKG_VERSION"));
+
+fn orders(p: &Project) -> serde_json::Value {
+    p.orders.iter().map(|o| serde_json::json!({ "name": o.name, "sections": o.sections })).collect()
+}
+
+/// Writes one part of a song. Returns what was done in words, and its description. `level` is a change in dB that is decided already.
+fn write_part(s: &Studio, p: &Project, r: &Recipe, path: &Path, overwrite: bool, level: Option<f64>, progress: impl FnMut(f32) -> bool + Send) -> Result<(String, serde_json::Value)> {
     if !path.is_absolute() {
         return fail("Give a full path");
     }
@@ -103,6 +153,16 @@ pub fn export_project(s: &Studio, p: &Project, r: &Recipe, path: &Path, overwrit
     }
     let p = Cow::Borrowed(p);
     let mut given = None;
+    let p = match &r.order {
+        Some(n) => {
+            let id = p.orders.iter().find(|x| x.name.eq_ignore_ascii_case(n)).ok_or_else(|| kanade_core::Error(format!("There is no order of sections \"{n}\"")))?.id;
+            let (q, beats) = p.with_order(id)?;
+            given = Some((0.0, beats));
+            Cow::Owned(q)
+        }
+        None => p,
+    };
+    if r.order.is_some() && r.run.is_some() { return fail("Choose either an order of sections or a run of scenes") }
     let p = match (&r.run, &r.scene) {
         (Some(n), _) => {
             let run = p.runs.iter().find(|x| x.name.eq_ignore_ascii_case(n)).ok_or_else(|| kanade_core::Error(format!("There is no run of scenes \"{n}\"")))?.id;
@@ -175,7 +235,10 @@ pub fn export_project(s: &Studio, p: &Project, r: &Recipe, path: &Path, overwrit
     let long = whole.sound[0].len();
     let echo = shape(&mut whole.sound, long);
     let mut change = 1.0;
-    if let Some(l) = r.loudness {
+    if let Some(db) = level {
+        change = 10f64.powf(db / 20.0) as f32;
+        whole.sound.iter_mut().flatten().for_each(|v| *v *= change);
+    } else if let Some(l) = r.loudness {
         let db = sound::bring_to(&mut whole.sound, rate, l, -1.0)?;
         change = 10f64.powf(db / 20.0) as f32;
         let _ = writeln!(t, "Level changed by {db:+.1} dB");
@@ -237,7 +300,7 @@ pub fn export_project(s: &Studio, p: &Project, r: &Recipe, path: &Path, overwrit
     problems.sort();
     problems.dedup();
 
-    if r.describe {
+    let d = {
         let bar = p.beats_per_bar as f64;
         let inside = |b: f64| b >= from - 1e-6 && b < to - 1e-6;
         let with = |b: f64, key: &str, v: serde_json::Value| {
@@ -245,14 +308,15 @@ pub fn export_project(s: &Studio, p: &Project, r: &Recipe, path: &Path, overwrit
             serde_json::json!({ key: v, "bar": round(at / bar) + 1.0, "beat": round(at), "sample": samples(from + at) })
         };
         let tempo_here = p.tempo.iter().rev().find(|t| t.beat <= from).or(p.tempo.first()).map_or(120.0, |t| t.bpm);
-        let d = serde_json::json!({
+        serde_json::json!({
             "format": 1,
-            "made_with": concat!("Kanade ", env!("CARGO_PKG_VERSION")),
+            "made_with": MADE_WITH,
             "name": p.name,
             "author": p.author,
             "recipe": r.name,
             "scene": r.scene,
             "run": r.run,
+            "order": r.order,
             "tempo": tempo_here,
             "tempo_changes": p.tempo.iter().filter(|t| t.beat > from && inside(t.beat)).map(|t| with(t.beat, "tempo", t.bpm.into())).collect::<Vec<_>>(),
             "beats_per_bar": p.beats_per_bar,
@@ -264,12 +328,14 @@ pub fn export_project(s: &Studio, p: &Project, r: &Recipe, path: &Path, overwrit
             "seconds": body as f64 / rate as f64,
             "loops": exact,
             "echo": r.echo,
-            "sections": p.markers.iter().filter(|m| inside(m.beat)).map(|m| with(m.beat, "name", m.name.clone().into())).collect::<Vec<_>>(),
+            "sections": p.markers.iter().filter(|m| inside(m.beat)).map(|m| { let mut v = with(m.beat, "name", m.name.clone().into()); if let (Some(x), Some(o)) = (m.role, v.as_object_mut()) { o.insert("role".into(), serde_json::json!(x)); } v }).collect::<Vec<_>>(),
+            "exits": p.exits.iter().filter(|x| inside(**x)).map(|x| with(*x, "seconds", round(clock.seconds(*x) - clock.seconds(from)).into())).collect::<Vec<_>>(),
+            "orders": orders(&p),
             "files": files,
             "tags": r.tags,
-        });
-        std::fs::write(&about, serde_json::to_vec_pretty(&d).unwrap_or_default())?;
-    }
+        })
+    };
+    if r.describe { std::fs::write(&about, serde_json::to_vec_pretty(&d).unwrap_or_default())? }
 
     // --- what was done, in words
     let seconds = files.first().map_or(0.0, |f| f.samples as f64 / rate as f64);
@@ -284,7 +350,7 @@ pub fn export_project(s: &Studio, p: &Project, r: &Recipe, path: &Path, overwrit
     }
     if r.describe { let _ = writeln!(t, "Description: {}", about.display()); }
     if !problems.is_empty() { let _ = writeln!(t, "PROBLEMS: {}", problems.join("; ")); }
-    Ok(t)
+    Ok((t, d))
 }
 
 fn round(x: f64) -> f64 {

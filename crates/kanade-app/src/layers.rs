@@ -22,7 +22,7 @@ impl Default for Going {
     }
 }
 
-const WHENS: [(When, &str); 3] = [(When::Now, "At once"), (When::NextBar, "On the next bar"), (When::NextSection, "At the next section")];
+const WHENS: [(When, &str); 4] = [(When::Now, "At once"), (When::NextBar, "On the next bar"), (When::NextSection, "At the next section"), (When::NextExit, "Where it may be left")];
 
 /// Puts a track into a new layer and asks for its name.
 fn make(app: &mut App, s: &Shown, with: Option<Id>) {

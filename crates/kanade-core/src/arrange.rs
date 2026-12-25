@@ -1,4 +1,4 @@
-//! Scenes (states of the layers), runs of scenes, and songs put together from pieces of themselves.
+//! Scenes (states of the layers), runs of scenes, sections and their order, and songs put together from pieces of themselves.
 
 use serde::{Deserialize, Serialize};
 
@@ -37,6 +37,48 @@ pub struct Run {
     pub id: Id,
     pub name: String,
     pub passages: Vec<Passage>,
+}
+
+/// What a part of a song is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Role {
+    /// Played once, such as a beginning.
+    Once,
+    /// Made to be repeated.
+    Repeat,
+    Ending,
+    /// Leads from one part to another.
+    Bridge,
+}
+
+impl Role {
+    pub const ALL: [Self; 4] = [Self::Once, Self::Repeat, Self::Ending, Self::Bridge];
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Once => "plays once",
+            Self::Repeat => "repeats",
+            Self::Ending => "ending",
+            Self::Bridge => "bridge",
+        }
+    }
+}
+
+/// From one marker to the next.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Section {
+    pub name: String,
+    pub role: Option<Role>,
+    pub from: f64,
+    pub to: f64,
+}
+
+/// Sections of the song, by name, in another order.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Order {
+    pub id: Id,
+    pub name: String,
+    pub sections: Vec<String>,
 }
 
 /// Off, as a level.
@@ -103,10 +145,68 @@ impl Project {
         Ok(())
     }
 
+    /// The end of the last bar with anything in it.
+    pub fn last_bar(&self) -> f64 {
+        let bar = self.beats_per_bar as f64;
+        ((self.end() - 1e-6) / bar).ceil().max(1.0) * bar
+    }
+    /// The song cut at its markers. What lies before the first is called Start.
+    pub fn sections(&self) -> Vec<Section> {
+        let end = self.last_bar();
+        let mut marks = self.markers.clone();
+        marks.sort_by(|a, b| a.beat.total_cmp(&b.beat));
+        if let Some(first) = marks.first().map(|m| m.beat) && first > 1e-6 && self.clips.iter().any(|c| c.start < first - 1e-6) { marks.insert(0, Marker { beat: 0.0, name: "Start".into(), role: None }) }
+        let ends: Vec<f64> = marks.iter().skip(1).map(|m| m.beat).chain([end]).collect();
+        marks.into_iter().zip(ends).filter(|(m, to)| *to > m.beat + 1e-6).map(|(m, to)| Section { name: m.name, role: m.role, from: m.beat, to }).collect()
+    }
+    pub fn section(&self, name: &str) -> Result<Section> {
+        let all = self.sections();
+        let names: Vec<String> = all.iter().map(|s| s.name.clone()).collect();
+        all.into_iter().find(|s| s.name.eq_ignore_ascii_case(name)).ok_or_else(|| Error(if names.is_empty() { "The song has no sections. Set markers first".into() } else { format!("There is no section \"{name}\". There are: {}", names.join(", ")) }))
+    }
+    /// Names a marker anew, also where it is used.
+    pub fn rename_marker(&mut self, beat: f64, name: &str) {
+        let Some(m) = self.markers.iter_mut().find(|m| m.beat == beat) else { return };
+        let old = std::mem::replace(&mut m.name, name.into());
+        if self.markers.iter().any(|m| m.name.eq_ignore_ascii_case(&old)) { return }
+        self.orders.iter_mut().flat_map(|o| &mut o.sections).filter(|x| x.eq_ignore_ascii_case(&old)).for_each(|x| *x = name.into());
+    }
+    pub fn order(&self, id: Id) -> Result<&Order> {
+        self.orders.iter().find(|s| s.id == id).ok_or_else(|| Error(format!("There is no order of sections {id}")))
+    }
+    pub fn order_mut(&mut self, id: Id) -> Result<&mut Order> {
+        self.orders.iter_mut().find(|s| s.id == id).ok_or_else(|| Error(format!("There is no order of sections {id}")))
+    }
+    pub fn add_order(&mut self, name: &str, sections: Vec<String>) -> Id {
+        let id = self.new_id();
+        self.orders.push(Order { id, name: name.into(), sections });
+        id
+    }
+    fn ordered(&self, id: Id) -> Result<Vec<(f64, f64)>> {
+        let o = self.order(id)?;
+        if o.sections.is_empty() { return fail(format!("The order \"{}\" is empty", o.name)) }
+        o.sections.iter().map(|n| self.section(n).map(|s| (s.from, s.to))).collect()
+    }
+    /// The song in another order, and how many beats it lasts.
+    pub fn with_order(&self, id: Id) -> Result<(Self, f64)> {
+        let pieces = self.ordered(id)?;
+        let mut p = self.pieced(&pieces);
+        p.orders.clear();
+        Ok((p, pieces.iter().map(|x| x.1 - x.0).sum()))
+    }
+    /// Where in the song something lies that comes after so many beats of the order.
+    pub fn order_place(&self, id: Id, mut beat: f64) -> f64 {
+        let pieces = self.ordered(id).unwrap_or_default();
+        for (a, b) in &pieces {
+            if beat < b - a { return a + beat }
+            beat -= b - a;
+        }
+        pieces.last().map_or(0.0, |x| x.1)
+    }
+
     /// The part that repeats under a run of scenes.
     pub fn body(&self) -> (f64, f64) {
-        let bar = self.beats_per_bar as f64;
-        self.loop_range.unwrap_or((0.0, ((self.end() - 1e-6) / bar).ceil().max(1.0) * bar))
+        self.loop_range.unwrap_or((0.0, self.last_bar()))
     }
 
     /// The song as a run of scenes: one straight song without scenes, and how many beats it lasts.
@@ -126,6 +226,7 @@ impl Project {
         let mut p = self.pieced(&pieces);
         p.layers_open();
         p.markers.clear();
+        p.orders.clear();
         for (i, l) in self.layers.iter().enumerate() {
             let mut points: Vec<(f64, f32)> = vec![];
             let mut at = 0.0;
@@ -146,7 +247,7 @@ impl Project {
         }
         let mut at = 0.0;
         for x in &run.passages {
-            p.markers.push(Marker { beat: at, name: self.scene(x.scene)?.name.clone() });
+            p.markers.push(Marker { beat: at, name: self.scene(x.scene)?.name.clone(), role: None });
             at += x.beats;
         }
         (p.scenes, p.runs) = Default::default();
@@ -161,7 +262,7 @@ impl Project {
             match joined.last_mut() { Some(l) if (l.1 - a).abs() < 1e-9 => l.1 = b, _ => joined.push((a, b)) }
         }
         let mut p = self.clone();
-        (p.clips, p.tempo, p.markers, p.comments, p.loop_range) = Default::default();
+        (p.clips, p.tempo, p.markers, p.exits, p.comments, p.loop_range) = Default::default();
         p.automation.iter_mut().for_each(|a| a.points.clear());
         let clock = self.clock();
         let mut at = 0.0;
@@ -169,6 +270,7 @@ impl Project {
             p.tempo.push(TempoPoint { beat: at, bpm: clock.bpm_at(a) });
             p.tempo.extend(self.tempo.iter().filter(|t| t.beat > a && t.beat < b).map(|t| TempoPoint { beat: at + t.beat - a, bpm: t.bpm }));
             p.markers.extend(self.markers.iter().filter(|m| m.beat >= a && m.beat < b).map(|m| Marker { beat: at + m.beat - a, ..m.clone() }));
+            p.exits.extend(self.exits.iter().filter(|x| **x >= a - 1e-9 && **x < b - 1e-9).map(|x| at + x - a));
             for (new, old) in p.automation.iter_mut().zip(&self.automation) {
                 new.points.extend(old.at(a).map(|v| (at, v)));
                 new.points.extend(old.points.iter().filter(|x| x.0 > a && x.0 < b).map(|x| (at + x.0 - a, x.1)));
