@@ -393,11 +393,13 @@ pub fn guess_keys(notes: &[Note]) -> Vec<(Key, f64)> {
 pub fn clashes(notes: &[Note], spans: &[ChordSpan], flats: bool) -> Vec<(f64, String)> {
     let mut out = vec![];
     for n in notes.iter().filter(|n| n.length >= 0.75) {
-        let Some(span) = spans.iter().find(|s| s.start <= n.start + 1e-6 && n.start < s.end) else { continue };
+        // People play a little before or after the beat they mean.
+        let on_beat = (n.start - n.start.round()).abs() < 0.05 && n.start.round() as i64 % 2 == 0;
+        let meant = if on_beat { n.start.round() } else { n.start };
+        let Some(span) = spans.iter().find(|s| s.start <= meant + 1e-6 && meant < s.end) else { continue };
         let Some(chord) = span.chord else { continue };
         let classes = chord.classes();
         let pc = n.pitch % 12;
-        let on_beat = (n.start - n.start.round()).abs() < 0.05 && n.start.round() as i64 % 2 == 0;
         if on_beat && !classes.contains(&pc) && classes.iter().any(|c| (pc + 12 - c) % 12 == 1) {
             out.push((n.start, format!("{} is a half step above a note of {}", note_name(n.pitch, flats), chord.name(flats))));
         }

@@ -59,7 +59,7 @@ impl Studio {
     /// Looks for a licence beside a file and in the folders above, but not beyond the folder of sounds it lies in.
     fn licence_near(&self, folder: &Path) -> Option<(Origin, PathBuf)> {
         let roots = self.settings.get().folders;
-        for (i, f) in folder.ancestors().take(6).enumerate() {
+        for (i, f) in folder.ancestors().take(12).enumerate() {
             // The top of a disk says nothing about a sound, and neither does the user's own folder.
             if f.parent().is_none_or(|p| p.parent().is_none() && i > 0) { return None }
             for t in texts(f) {

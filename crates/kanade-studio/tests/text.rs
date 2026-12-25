@@ -115,12 +115,12 @@ fn sounds_have_makers() {
     serve::start(studio.clone(), channel.clone()).unwrap();
     let mut a = Agent::new(&channel, "Origins");
     let sounds = dir.join("sounds");
-    for d in ["Bells/soft", "Drums", "Shop"] { std::fs::create_dir_all(sounds.join(d)).unwrap() }
-    for f in ["Bells/soft/bell.wav", "Drums/kick.wav", "Drums/snare.wav", "Shop/sweep.wav"] { tone(&sounds.join(f)) }
+    for d in ["Bells/soft/a/b/c/d/e", "Drums", "Shop"] { std::fs::create_dir_all(sounds.join(d)).unwrap() }
+    for f in ["Bells/soft/a/b/c/d/e/bell.wav", "Drums/kick.wav", "Drums/snare.wav", "Shop/sweep.wav"] { tone(&sounds.join(f)) }
     std::fs::write(sounds.join("Bells/LICENSE.txt"), "Bells by Ann.\nCreative Commons Attribution-NonCommercial 4.0 International").unwrap();
     let s = song(&mut a, json!({"name": "Sourced", "bpm": 100}));
     a.ok("track_add", json!({"song": s, "name": "Lead", "kind": "synth"}));
-    a.ok("track_add", json!({"song": s, "name": "Bell", "kind": "sampler", "path": sounds.join("Bells/soft/bell.wav")}));
+    a.ok("track_add", json!({"song": s, "name": "Bell", "kind": "sampler", "path": sounds.join("Bells/soft/a/b/c/d/e/bell.wav")}));
     a.ok("track_add", json!({"song": s, "name": "Kit", "kind": "sampler", "files": [sounds.join("Drums/kick.wav"), sounds.join("Drums/snare.wav")]}));
     a.ok("track_add", json!({"song": s, "name": "Air", "kind": "recordings"}));
     a.ok("clips_place", json!({"song": s, "clips": [{"track": "Air", "audio": sounds.join("Shop/sweep.wav"), "start": 0}]}));

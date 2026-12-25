@@ -244,3 +244,18 @@ fn keys_are_spelled_as_usual() {
         assert_eq!(Key::parse(key).unwrap().flats(), flats, "{key}");
     }
 }
+
+#[test]
+fn a_note_a_little_early_belongs_to_the_next_chord() {
+    use kanade_core::{Note, theory};
+    let chord = |start: f64, keys: [u8; 3]| keys.map(|pitch| Note { start, length: 2.0, pitch, velocity: 90 });
+    // C, then Bb whose lowest note comes a hair too soon.
+    let mut notes = [chord(0.0, [60, 64, 67]), chord(2.0, [58, 62, 65])].concat();
+    notes[3].start = 1.996;
+    notes[5].start = 1.996;
+    let spans = theory::chords(&notes, 4.0, 2.0);
+    assert!(theory::clashes(&notes, &spans, true).is_empty());
+    // One that stays on the wrong chord is still named.
+    notes.push(Note { start: 0.0, length: 2.0, pitch: 77, velocity: 90 });
+    assert_eq!(theory::clashes(&notes, &spans, true).len(), 1);
+}
