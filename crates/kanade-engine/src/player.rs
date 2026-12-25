@@ -29,6 +29,8 @@ struct Feed {
     right: Vec<f32>,
     channels: usize,
     rate: f32,
+    /// For tests: plays without being heard.
+    silent: bool,
 }
 
 impl Feed {
@@ -54,6 +56,10 @@ impl Feed {
         for part in data.chunks_mut(self.left.len() * self.channels) {
             let n = part.len() / self.channels;
             self.mixer.process(&mut self.left[..n], &mut self.right[..n]);
+            if self.silent {
+                self.left[..n].fill(0.0);
+                self.right[..n].fill(0.0);
+            }
             for (i, frame) in part.chunks_exact_mut(self.channels).enumerate() {
                 // Beyond this the sound card would distort harshly anyway.
                 let (l, r) = (self.left[i].clamp(-1.0, 1.0), self.right[i].clamp(-1.0, 1.0));
@@ -96,7 +102,7 @@ impl Player {
         let (outbox, old) = RingBuffer::<Box<Plan>>::new(1024);
         let mixer = Mixer::new(rate);
         let shared = mixer.shared.clone();
-        let mut feed = Feed { mixer, inbox, outbox, left: vec![0.0; 16384], right: vec![0.0; 16384], channels, rate: rate as f32 };
+        let mut feed = Feed { mixer, inbox, outbox, left: vec![0.0; 16384], right: vec![0.0; 16384], channels, rate: rate as f32, silent: std::env::var_os("KANADE_SILENT").is_some() };
         let trouble = |e: cpal::Error| eprintln!("Sound output: {e}");
         let stream = match format {
             cpal::SampleFormat::F32 => device.build_output_stream(config, move |data: &mut [f32], _: &cpal::OutputCallbackInfo| feed.fill(data, |x| x), trouble, None),

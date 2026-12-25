@@ -4,6 +4,21 @@
 //! `kanade mcp --no-window` does the same but starts it without a window.
 //! `kanade serve` runs without a window until no agent has needed it for a while.
 
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod app;
+mod browser;
+mod dialogs;
+mod files;
+mod look;
+mod mixer;
+mod roll;
+mod sound;
+mod timeline;
+#[cfg(test)]
+mod trial;
+
+use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};
 use std::time::Duration;
 
@@ -11,12 +26,20 @@ use kanade_core::Result;
 use kanade_studio::{Studio, home, serve};
 
 fn main() -> ExitCode {
+    // Without a console, what went wrong would be lost.
+    let usual = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = std::fs::create_dir_all(home());
+        let _ = std::fs::write(home().join("last-crash.txt"), format!("Kanade {}\n{info}\n{}", env!("CARGO_PKG_VERSION"), std::backtrace::Backtrace::force_capture()));
+        usual(info);
+    }));
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let done = match args[..] {
+    let words: Vec<&str> = args.iter().map(String::as_str).collect();
+    let done = match words[..] {
         ["mcp"] => serve::bridge(&serve::channel(), || launch(&[])),
         ["mcp", "--no-window"] => serve::bridge(&serve::channel(), || launch(&["serve"])),
-        ["serve"] | [] => alone(),
+        ["serve"] => alone(),
+        _ if words.iter().all(|w| w.to_lowercase().ends_with(".kanade")) => app::run(args.iter().map(PathBuf::from).collect()),
         _ => kanade_core::fail("Usage: kanade [mcp [--no-window] | serve | song.kanade ...]"),
     };
     match done {

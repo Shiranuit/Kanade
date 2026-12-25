@@ -32,11 +32,10 @@ impl Module {
         let file = crate::scan::binary(path);
         unsafe {
             let library = libloading::Library::new(&file).map_err(|e| Error(format!("Could not open {}: {e}", file.display())))?;
-            if let Ok(init) = library.get::<DllHook>(b"InitDll\0") {
-                if !init() {
+            if let Ok(init) = library.get::<DllHook>(b"InitDll\0")
+                && !init() {
                     return fail(format!("{} refused to start", file.display()));
                 }
-            }
             let get = library.get::<GetFactory>(b"GetPluginFactory\0").map_err(|_| Error(format!("{} is not a VST3 plugin", file.display())))?;
             let Some(factory) = ComPtr::from_raw(get()) else { return fail("The plugin has no factory") };
             Ok(Arc::new(Self { factory: Some(factory), library }))
@@ -159,12 +158,11 @@ impl Plugin {
                         b.connect(a.as_ptr());
                     }
                     let stream = ComWrapper::new(MemoryStream::default());
-                    if let Some(s) = stream.to_com_ptr::<IBStream>() {
-                        if plugin.component.getState(s.as_ptr()) == kResultOk {
+                    if let Some(s) = stream.to_com_ptr::<IBStream>()
+                        && plugin.component.getState(s.as_ptr()) == kResultOk {
                             s.seek(0, 0, std::ptr::null_mut());
                             c.setComponentState(s.as_ptr());
                         }
-                    }
                 }
             }
             Ok(plugin)
@@ -330,12 +328,11 @@ impl Drop for Plugin {
         self.deactivate();
         unsafe {
             if let Some(c) = &self.controller {
-                if self.split {
-                    if let (Some(a), Some(b)) = (self.component.cast::<IConnectionPoint>(), c.cast::<IConnectionPoint>()) {
+                if self.split
+                    && let (Some(a), Some(b)) = (self.component.cast::<IConnectionPoint>(), c.cast::<IConnectionPoint>()) {
                         a.disconnect(b.as_ptr());
                         b.disconnect(a.as_ptr());
                     }
-                }
                 c.setComponentHandler(std::ptr::null_mut());
                 if self.split {
                     c.terminate();

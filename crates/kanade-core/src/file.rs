@@ -26,12 +26,11 @@ pub fn set_plugin_state(p: &mut Project, owner: Id, state: Arc<PluginBlob>) -> b
             r.state = state;
             return true;
         }
-    } else if let Ok(e) = p.effect_mut(owner) {
-        if let EffectKind::Plugin(r) = Arc::make_mut(&mut e.kind) {
+    } else if let Ok(e) = p.effect_mut(owner)
+        && let EffectKind::Plugin(r) = Arc::make_mut(&mut e.kind) {
             r.state = state;
             return true;
         }
-    }
     false
 }
 
@@ -75,11 +74,10 @@ pub fn save(project: &Project, path: &Path, collect: bool) -> Result<()> {
     } else {
         // Files beside the song are stored relative to it, so the folder can move.
         each_path(&mut p, |f| {
-            if let Ok(r) = f.strip_prefix(&base) {
-                if !base.as_os_str().is_empty() {
+            if let Ok(r) = f.strip_prefix(&base)
+                && !base.as_os_str().is_empty() {
                     *f = r.to_owned();
                 }
-            }
         });
     }
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));

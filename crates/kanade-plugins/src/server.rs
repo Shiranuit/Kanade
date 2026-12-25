@@ -171,11 +171,10 @@ fn answer(running: &mut Option<Running>, ask: Ask, link: &Arc<Link>) -> Result<V
                 while r.blocks.load(Relaxed) < start + 2 && Instant::now() < end {
                     std::thread::sleep(Duration::from_millis(1));
                 }
-                if r.blocks.load(Relaxed) < start + 2 {
-                    if let Some(p) = r.sound.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                if r.blocks.load(Relaxed) < start + 2
+                    && let Some(p) = r.sound.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
                         p.process(&mut [0.0; BLOCK], &mut [0.0; BLOCK], &Transport { playing: false, tempo: 120.0, beat: 0.0, sample: 0, beats_per_bar: 4 });
                     }
-                }
                 editor::pump();
             }
             let s = r.plugin.state();

@@ -16,6 +16,8 @@ pub struct Status {
     pub beat: f64,
     /// Name of the sound output, or why there is none.
     pub device: String,
+    /// Samples per second.
+    pub rate: u32,
     /// Part of the available time used, 0 to 1.
     pub load: f32,
     /// What could not be loaded, or has stopped working.
@@ -120,6 +122,7 @@ fn run(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status: 
     };
     *lock(shared) = Some(player.shared.clone());
     lock(status).device = player.device.clone();
+    lock(status).rate = player.rate;
     let (mut seen, mut waiting, mut looked) = (0, vec![], Instant::now());
     let mut again = false;
     loop {

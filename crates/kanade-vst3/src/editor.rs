@@ -1,7 +1,6 @@
 //! A window that holds a plugin's own interface (Windows).
 
 use std::cell::Cell;
-use std::ffi::c_void;
 use std::rc::Rc;
 use std::sync::Once;
 
@@ -123,7 +122,7 @@ impl Editor {
             if view.getSize(&mut size) == kResultOk && size.right > size.left {
                 fit(window, size.right - size.left, size.bottom - size.top);
             }
-            if view.attached(window as *mut c_void, kind) != kResultOk {
+            if view.attached(window, kind) != kResultOk {
                 view.setFrame(std::ptr::null_mut());
                 DestroyWindow(window);
                 return fail(format!("{} could not open its window", plugin.info.name));

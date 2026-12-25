@@ -1,0 +1,927 @@
+//! The window: which songs are open, what is selected, and the bars around the work area.
+
+use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, *};
+use kanade_core::theory::{self, ChordSpan, Key, Scale};
+use kanade_core::{Author, Clock, Id, Instrument, MASTER, Project, Result, Song, SongId, Synth, midi};
+use kanade_engine::Sample;
+use kanade_studio::{Live, Status, Studio, home, serve};
+use serde::{Deserialize, Serialize};
+
+use crate::files::FileDialog;
+use crate::look::*;
+use crate::{browser, dialogs, mixer, roll, sound, timeline};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Tab {
+    Roll,
+    Mixer,
+    Sound,
+}
+
+/// Which part of the window Delete, Ctrl+A and the like act on.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Focus {
+    Timeline,
+    Roll,
+}
+
+/// How one song is being looked at.
+pub struct View {
+    pub left: f64,
+    /// Points per beat.
+    pub scale: f32,
+    pub top: f32,
+    pub row: f32,
+    pub clips: BTreeSet<Id>,
+    pub pattern: Option<Id>,
+    pub channel: Option<Id>,
+    pub strip: Id,
+    /// `None` shows the sends of the chosen mixer track.
+    pub effect: Option<Id>,
+    pub strips_left: f32,
+    pub list_top: f32,
+    pub tab: Tab,
+    pub roll: roll::View,
+    pub fitted: bool,
+}
+
+impl View {
+    fn new(p: &Project) -> Self {
+        Self { left: 0.0, scale: 12.0, top: 0.0, row: 64.0, clips: BTreeSet::new(), pattern: p.patterns.first().map(|q| q.id), channel: p.channels.first().map(|c| c.id), strip: MASTER, effect: p.mixer.first().and_then(|m| m.effects.first()).map(|e| e.id), strips_left: 0.0, list_top: 0.0, tab: Tab::Mixer, roll: Default::default(), fitted: false }
+    }
+}
+
+/// The shown song as it is in this frame.
+#[derive(Clone)]
+pub struct Shown {
+    pub id: SongId,
+    pub song: Arc<Song>,
+    pub p: Arc<Project>,
+    pub live: Arc<Live>,
+    pub status: Status,
+    pub clock: Clock,
+    pub chords: Arc<Vec<ChordSpan>>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub theme: usize,
+    pub folders: Vec<PathBuf>,
+    pub browser: bool,
+    /// Height of the lower half.
+    pub lower: f32,
+    pub follow: bool,
+    pub recent: Vec<PathBuf>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self { theme: 0, folders: vec![], browser: true, lower: 330.0, follow: true, recent: vec![] }
+    }
+}
+
+type Done = Box<dyn FnOnce(&mut App) + Send>;
+type Waves = Arc<Mutex<HashMap<PathBuf, Option<Arc<Vec<(f32, f32)>>>>>>;
+
+#[derive(Clone, Copy, Default)]
+pub struct Level {
+    pub now: [f32; 2],
+    pub hold: [f32; 2],
+}
+
+pub struct App {
+    pub studio: Arc<Studio>,
+    pub agents: Option<Arc<serve::Agents>>,
+    pub settings: Settings,
+    pub now: Option<SongId>,
+    pub views: HashMap<SongId, View>,
+    pub ctx: Context,
+    pub focus: Focus,
+    pub browser: browser::Browser,
+    pub dialogs: dialogs::Dialogs,
+    pub levels: HashMap<Id, Level>,
+    pub timeline_drag: timeline::Drag,
+    pub spectrum: mixer::Spectrum,
+    pub preview: Option<Preview>,
+    waves: Waves,
+    wave_jobs: mpsc::Sender<PathBuf>,
+    chords: HashMap<SongId, (u64, Arc<Vec<ChordSpan>>)>,
+    gesture: Option<(SongId, Instant)>,
+    /// How often a mouse button went down. Each press begins a new step in the history.
+    presses: u64,
+    send: mpsc::Sender<Done>,
+    done: mpsc::Receiver<Done>,
+    pub busy: Vec<(u64, String)>,
+    jobs: u64,
+    toasts: Vec<(String, bool, Instant)>,
+    title: String,
+    last_frame: Instant,
+    shot: Option<Shot>,
+}
+
+/// A second, tiny song that plays single recordings from the browser.
+pub struct Preview {
+    song: Arc<Song>,
+    live: Arc<Live>,
+    pub path: PathBuf,
+}
+
+/// Saves a picture of the window and quits. For looking at changes to the window.
+struct Shot {
+    path: PathBuf,
+    frames: u32,
+}
+
+pub fn run(files: Vec<PathBuf>) -> Result<()> {
+    let studio = Studio::new(&home());
+    let agents = serve::start(studio.clone(), serve::channel());
+    let size = std::env::var("KANADE_SIZE").ok().and_then(|s| { let (w, h) = s.split_once('x')?; Some([w.parse().ok()?, h.parse().ok()?]) }).unwrap_or([1440.0, 880.0]);
+    let options = eframe::NativeOptions {
+        viewport: ViewportBuilder::default().with_inner_size(size).with_min_inner_size([980.0, 620.0]).with_icon(icon()).with_app_id("kanade"),
+        renderer: eframe::Renderer::Wgpu,
+        ..Default::default()
+    };
+    eframe::run_native("Kanade", options, Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, studio, agents, files))))).map_err(|e| kanade_core::Error(format!("The window could not be opened: {e}")))
+}
+
+/// The orange tile with a play mark.
+fn icon() -> IconData {
+    let n = 64;
+    let mut rgba = Vec::with_capacity(n * n * 4);
+    for y in 0..n {
+        for x in 0..n {
+            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+            let d = |a: f32| (a - 32.0).abs() - 14.0;
+            let corner = (d(fx).max(0.0).powi(2) + d(fy).max(0.0).powi(2)).sqrt() - 16.0;
+            let play = (24.0 - fx).max((fy - 32.0).abs() * 0.86 + (fx - 47.0) * 0.5);
+            let (cover, dark) = ((0.5 - corner).clamp(0.0, 1.0), (0.5 - play).clamp(0.0, 1.0));
+            let c = [236.0, 138.0, 88.0].iter().zip([30.0, 20.0, 16.0]).map(|(a, b)| (a + (b - a) * dark) as u8);
+            rgba.extend(c.chain([(cover * 255.0) as u8]));
+        }
+    }
+    IconData { rgba, width: n as u32, height: n as u32 }
+}
+
+impl App {
+    pub fn new(ctx: &Context, studio: Arc<Studio>, agents: Result<Arc<serve::Agents>>, files: Vec<PathBuf>) -> Self {
+        let settings: Settings = std::fs::read(home().join("settings.json")).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
+        fonts(ctx);
+        apply(ctx, THEMES[settings.theme.min(THEMES.len() - 1)]);
+        let (send, done) = mpsc::channel();
+        let (wave_jobs, inbox) = mpsc::channel::<PathBuf>();
+        let waves = Waves::default();
+        let (cache, paint) = (waves.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            for path in inbox {
+                let peaks = Sample::read(&path).map(|s| s.peaks(((s.seconds() * 60.0) as usize).clamp(200, 40_000))).unwrap_or_default();
+                cache.lock().unwrap_or_else(|e| e.into_inner()).insert(path, Some(Arc::new(peaks)));
+                paint.request_repaint();
+            }
+        });
+        // Redraws when an agent changes something, and otherwise lets the computer rest.
+        let (watched, paint, there) = (Arc::downgrade(&studio), ctx.clone(), agents.as_ref().ok().cloned());
+        std::thread::spawn(move || {
+            let mut last = (0, 0, 0);
+            loop {
+                std::thread::sleep(Duration::from_millis(60));
+                let Some(s) = watched.upgrade() else { break };
+                let songs = s.workspace.songs();
+                let now = (songs.len(), songs.iter().map(|x| x.lock().revision()).sum::<u64>(), there.as_ref().map_or(0, |a| a.names().len()));
+                if now != last {
+                    last = now;
+                    paint.request_repaint();
+                }
+            }
+        });
+        let mut app = Self {
+            studio,
+            agents: None,
+            settings,
+            now: None,
+            views: HashMap::new(),
+            ctx: ctx.clone(),
+            focus: Focus::Timeline,
+            browser: Default::default(),
+            dialogs: Default::default(),
+            levels: HashMap::new(),
+            timeline_drag: Default::default(),
+            spectrum: Default::default(),
+            preview: None,
+            waves,
+            wave_jobs,
+            chords: HashMap::new(),
+            gesture: None,
+            presses: 0,
+            send,
+            done,
+            busy: vec![],
+            jobs: 0,
+            toasts: vec![],
+            title: String::new(),
+            last_frame: Instant::now(),
+            shot: std::env::var_os("KANADE_SHOT").map(|p| Shot { path: p.into(), frames: 0 }),
+        };
+        match agents {
+            Ok(a) => app.agents = Some(a),
+            Err(_) => app.toast("Another Kanade is open. Agents work in that one", true),
+        }
+        app.dialogs.recover = app.studio.recoverable();
+        files.into_iter().for_each(|f| app.open(f));
+        app
+    }
+
+    #[cfg(test)]
+    pub fn is_busy(&self) -> bool {
+        !self.busy.is_empty()
+    }
+
+    pub fn toast(&mut self, text: impl Into<String>, bad: bool) {
+        self.toasts.push((text.into(), bad, Instant::now()));
+    }
+
+    /// Does something slow away from the window, then lets `then` use the result.
+    pub fn work<T: Send + 'static>(&mut self, what: &str, job: impl FnOnce() -> Result<T> + Send + 'static, then: impl FnOnce(&mut App, T) + Send + 'static) {
+        self.jobs += 1;
+        let (n, send, ctx) = (self.jobs, self.send.clone(), self.ctx.clone());
+        self.busy.push((n, what.into()));
+        std::thread::spawn(move || {
+            let result = job();
+            let _ = send.send(Box::new(move |app: &mut App| {
+                app.busy.retain(|b| b.0 != n);
+                match result {
+                    Ok(v) => then(app, v),
+                    // An empty text means the user changed their mind.
+                    Err(e) if e.0.is_empty() => {}
+                    Err(e) => app.toast(e.0, true),
+                }
+            }));
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn view(&mut self, s: &Shown) -> &mut View {
+        self.views.entry(s.id).or_insert_with(|| View::new(&s.p))
+    }
+
+    /// Changes the shown song as one step.
+    pub fn edit<T>(&mut self, s: &Shown, label: &str, change: impl FnOnce(&mut Project) -> Result<T>) -> Option<T> {
+        let r = s.song.lock().edit(Author::User, label, change);
+        r.map_err(|e| self.toast(e.0, true)).ok()
+    }
+
+    /// Changes the shown song while something is being dragged: all of it is one step.
+    pub fn drag<T>(&mut self, s: &Shown, gesture: &str, label: &str, change: impl FnOnce(&mut Project) -> Result<T>) -> Option<T> {
+        self.gesture = Some((s.id, Instant::now()));
+        let r = s.song.lock().drag(Author::User, &format!("{gesture} {}", self.presses), label, change);
+        r.map_err(|e| self.toast(e.0, true)).ok()
+    }
+
+    pub fn wave(&self, path: &PathBuf) -> Option<Arc<Vec<(f32, f32)>>> {
+        let mut w = self.waves.lock().unwrap_or_else(|e| e.into_inner());
+        match w.get(path) {
+            Some(found) => found.clone(),
+            None => {
+                w.insert(path.clone(), None);
+                let _ = self.wave_jobs.send(path.clone());
+                None
+            }
+        }
+    }
+
+    pub fn save_settings(&self) {
+        let _ = std::fs::create_dir_all(home());
+        let _ = std::fs::write(home().join("settings.json"), serde_json::to_vec_pretty(&self.settings).unwrap_or_default());
+    }
+
+    pub fn create(&mut self) {
+        let mut p = Project::default();
+        let c = p.add_channel("Synth", Instrument::Synth(Synth::default()));
+        for n in 1..=4 {
+            p.add_track(&format!("Track {n}"));
+        }
+        let id = self.studio.workspace.create(p).id;
+        self.now = Some(id);
+        if let Some(s) = self.shown() {
+            self.view(&s).channel = Some(c);
+        }
+    }
+
+    pub fn open(&mut self, path: PathBuf) {
+        let studio = self.studio.clone();
+        self.work("Opening", move || { let s = studio.workspace.open(&path)?; Ok((s.id, path)) }, |app, (id, path)| {
+            app.now = Some(id);
+            app.settings.recent.retain(|r| *r != path);
+            app.settings.recent.insert(0, path);
+            app.settings.recent.truncate(12);
+            app.save_settings();
+        });
+    }
+
+    pub fn ask_open(&mut self) {
+        let studio = self.studio.clone();
+        self.work("Opening", move || {
+            let list = FileDialog::new().add_filter("Kanade song", &["kanade"]).pick_files().unwrap_or_default();
+            list.iter().map(|p| Ok((studio.workspace.open(p)?.id, p.clone()))).collect::<Result<Vec<_>>>()
+        }, |app, list| list.into_iter().for_each(|x| app.open(x.1)));
+    }
+
+    /// Saves a song, asking where when that is not known yet. `then` runs after it worked.
+    pub fn save(&mut self, id: SongId, elsewhere: bool, pack: bool, then: impl FnOnce(&mut App) + Send + 'static) {
+        let Ok(song) = self.studio.song(id) else { return };
+        let (known, name) = { let s = song.lock(); (s.path.clone(), s.project().name.clone()) };
+        let studio = self.studio.clone();
+        self.work("Saving", move || {
+            let path = if elsewhere || known.is_none() || known.as_ref().is_some_and(|p| p.starts_with(home())) {
+                let safe: String = name.chars().filter(|c| !"\\/:*?\"<>|".contains(*c)).collect();
+                match FileDialog::new().add_filter("Kanade song", &["kanade"]).set_file_name(format!("{safe}.kanade")).save_file() {
+                    Some(p) => Some(p.with_extension("kanade")),
+                    None => return kanade_core::fail(""),
+                }
+            } else {
+                None
+            };
+            studio.save(id, path.as_deref(), pack)
+        }, move |app, path| {
+            app.toast(format!("Saved {}", path.file_name().unwrap_or_default().to_string_lossy()), false);
+            app.settings.recent.retain(|r| *r != path);
+            app.settings.recent.insert(0, path);
+            app.save_settings();
+            then(app);
+        });
+    }
+
+    pub fn close(&mut self, id: SongId, discard: bool) {
+        let dirty = self.studio.song(id).is_ok_and(|s| s.lock().is_dirty());
+        if dirty && !discard {
+            self.dialogs.closing = Some(id);
+            return;
+        }
+        self.views.remove(&id);
+        self.chords.remove(&id);
+        if self.now == Some(id) {
+            self.now = self.studio.workspace.songs().iter().map(|s| s.id).rfind(|i| *i != id);
+        }
+        let studio = self.studio.clone();
+        self.work("Closing", move || studio.close(id, true), |_, _| ());
+    }
+
+    pub fn shown(&mut self) -> Option<Shown> {
+        let songs = self.studio.workspace.songs();
+        if !songs.iter().any(|s| Some(s.id) == self.now) {
+            self.now = songs.last().map(|s| s.id);
+        }
+        let id = self.now?;
+        let song = self.studio.song(id).ok()?;
+        let live = self.studio.live(id).ok()?;
+        let (p, revision) = { let s = song.lock(); (s.project().clone(), s.revision()) };
+        let chords = match self.chords.get(&id) {
+            Some((r, c)) if *r == revision => c.clone(),
+            _ => {
+                let c = Arc::new(theory::chords(&midi::song_notes(&p), p.end(), p.beats_per_bar as f64));
+                self.chords.insert(id, (revision, c.clone()));
+                c
+            }
+        };
+        Some(Shown { id, status: live.status(), clock: p.clock(), song, p, live, chords })
+    }
+
+    /// Plays a recording once, beside the song.
+    pub fn listen_to(&mut self, path: PathBuf) {
+        if self.preview.is_none() {
+            let place = Studio::new(&std::env::temp_dir().join("kanade-listen"));
+            let song = place.workspace.create(Project::default());
+            if let Ok(live) = place.live(song.id) {
+                self.preview = Some(Preview { song, live, path: PathBuf::new() });
+            }
+        }
+        let Some(v) = &mut self.preview else { return };
+        v.live.stop();
+        if v.path == path && v.live.status().playing {
+            return;
+        }
+        v.path = path.clone();
+        let (song, live) = (v.song.clone(), v.live.clone());
+        self.work("Loading", move || {
+            let seconds = Sample::read(&path)?.seconds();
+            song.lock().edit(Author::User, "Listen", |p| {
+                *p = Project::default();
+                let t = p.add_track("Listen");
+                p.add_clip(t, 0.0, seconds * 2.0, kanade_core::Content::Audio { path, seconds, gain_db: -4.0, fade_in: 0.0, fade_out: 0.0, output: MASTER, semitones: 0.0 })
+            })?;
+            live.ready();
+            live.play(Some(0.0));
+            Ok(())
+        }, |_, _| ());
+    }
+
+    fn keys(&mut self, s: &Shown) {
+        if self.ctx.egui_wants_keyboard_input() || self.dialogs.open() {
+            return;
+        }
+        let hit = |m: Modifiers, k: egui::Key| self.ctx.input_mut(|i| i.consume_key(m, k));
+        let (ctrl, shift, none) = (Modifiers::COMMAND, Modifiers::SHIFT, Modifiers::NONE);
+        let (play, start, redo, undo) = (hit(none, egui::Key::Space), hit(none, egui::Key::Home), hit(ctrl | shift, egui::Key::Z) || hit(ctrl, egui::Key::Y), hit(ctrl, egui::Key::Z));
+        let (save_as, save, open, new, export, close) = (hit(ctrl | shift, egui::Key::S), hit(ctrl, egui::Key::S), hit(ctrl, egui::Key::O), hit(ctrl, egui::Key::N), hit(ctrl, egui::Key::E), hit(ctrl, egui::Key::W));
+        let tab = [(egui::Key::F5, Tab::Roll), (egui::Key::F6, Tab::Mixer), (egui::Key::F7, Tab::Sound)].into_iter().find(|x| hit(none, x.0)).map(|x| x.1);
+        if play { self.play_or_stop(s) }
+        if start { s.live.seek(0.0) }
+        if undo { self.undo(s) }
+        if redo { self.redo(s) }
+        if save_as || save { self.save(s.id, save_as, false, |_| ()) }
+        if open { self.ask_open() }
+        if new { self.create() }
+        if close { self.close(s.id, false) }
+        if export { self.dialogs.start_export(s) }
+        if let Some(t) = tab { self.view(s).tab = t }
+        match self.focus {
+            Focus::Timeline => timeline::keys(self, s),
+            Focus::Roll => roll::keys(self, s),
+        }
+    }
+
+    pub fn play_or_stop(&mut self, s: &Shown) {
+        if s.status.playing { s.live.stop() } else { s.live.play(None) }
+    }
+    pub fn undo(&mut self, s: &Shown) {
+        let done = s.song.lock().undo();
+        if let Some(l) = done { self.toast(format!("Undone: {l}"), false) }
+    }
+    pub fn redo(&mut self, s: &Shown) {
+        let done = s.song.lock().redo();
+        if let Some(l) = done { self.toast(format!("Redone: {l}"), false) }
+    }
+
+    fn top_bar(&mut self, ui: &mut Ui, rect: Rect, s: Option<&Shown>) {
+        let t = th();
+        let p = ui.painter().clone();
+        plate(&p, rect, 0.0, lift(t.panel, 8), t.panel, None);
+        p.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, lift(t.bg, -10)));
+        let y = rect.center().y;
+        let logo = Rect::from_center_size(pos2(28.0, y), Vec2::splat(24.0));
+        plate(&p, logo, 7.0, lift(t.accent, 10), lift(t.accent, -12), None);
+        triangle(&p, [logo.min + vec2(8.5, 6.0), logo.min + vec2(8.5, 18.0), logo.min + vec2(18.0, 12.0)], t.on_accent);
+        label(&p, "Kanade", pos2(50.0, y), Align2::LEFT_CENTER, 15.0, true, t.text, 90.0);
+
+        let menus = Rect::from_min_max(pos2(118.0, y - 14.0), pos2(300.0, y + 14.0));
+        ui.scope_builder(UiBuilder::new().max_rect(menus).layout(Layout::left_to_right(Align::Center)), |ui| {
+            let v = ui.visuals_mut();
+            v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
+            v.widgets.inactive.bg_stroke = Stroke::NONE;
+            v.widgets.inactive.fg_stroke.color = t.dim;
+            ui.spacing_mut().item_spacing.x = 2.0;
+            self.menus(ui, s);
+        });
+
+        let middle = Rect::from_center_size(pos2(rect.center().x.max(520.0), y), vec2(430.0, 36.0));
+        plate(&p, middle, 9.0, lift(t.well, 2), lift(t.well, 7), Some(lift(t.line, -10)));
+        if let Some(s) = s {
+            self.transport(ui, middle, s);
+        }
+
+        let mut x = rect.right() - 14.0;
+        if let Some(s) = s {
+            let load = (s.status.load * 100.0).round();
+            label(&p, format!("CPU {load:.0} %"), pos2(x, y), Align2::RIGHT_CENTER, 11.5, false, if load > 70.0 { BAD } else { t.dim }, 70.0);
+            x -= 66.0;
+            let r = Rect::from_min_max(pos2(x - 66.0, y - 14.0), pos2(x, y + 14.0));
+            if button(ui, r, "export", "Export", Kind::Accent, 13.0).on_hover_text("Write a sound file (Ctrl+E)").clicked() {
+                self.dialogs.start_export(s);
+            }
+            x -= 80.0;
+        }
+        let names = self.agents.as_ref().map(|a| a.names()).unwrap_or_default();
+        let (text, c) = match names.len() {
+            0 => ("No agent".to_string(), t.faint),
+            1 => (names[0].clone(), GOOD),
+            n => (format!("{n} agents"), GOOD),
+        };
+        let room = x - middle.right() - 14.0;
+        if room > 60.0 {
+            let w = (ui.painter().layout_no_wrap(text.clone(), FontId::proportional(13.0), t.text).size().x + 38.0).min(room);
+            let pill = Rect::from_min_max(pos2(x - w, y - 14.0), pos2(x, y + 14.0));
+            let r = ui.interact(pill, ui.scope_id().with("agents"), Sense::click());
+            plate(&p, pill, 14.0, mix(c, t.bg, 0.78), mix(c, t.bg, 0.82), Some(mix(c, t.bg, 0.55)));
+            dot(&p, pill.left_center() + vec2(15.0, 0.0), 3.5, c);
+            label(&p, text, pill.left_center() + vec2(26.0, 0.0), Align2::LEFT_CENTER, 12.0, false, mix(c, t.text, 0.6), w - 34.0);
+            Popup::menu(&r).width(330.0).show(|ui| {
+                if names.is_empty() {
+                    ui.label("Any assistant that speaks MCP can work here, each on its own song or together with you.");
+                } else {
+                    names.iter().for_each(|n| { ui.label(format!("{n} is connected")); });
+                    ui.separator();
+                }
+                ui.label("Command for a new one:");
+                let exe = std::env::current_exe().unwrap_or_default().display().to_string();
+                ui.monospace(format!("\"{exe}\" mcp"));
+                if ui.button("Copy for Claude Code").clicked() {
+                    ui.ctx().copy_text(format!("claude mcp add --scope user kanade -- \"{exe}\" mcp"));
+                    ui.close();
+                }
+            });
+        }
+    }
+
+    fn menus(&mut self, ui: &mut Ui, s: Option<&Shown>) {
+        ui.menu_button("File", |ui| {
+            ui.set_min_width(210.0);
+            let item = |ui: &mut Ui, text: &str, key: &str| ui.add(Button::new(text).shortcut_text(key).frame(false).min_size(vec2(200.0, 24.0))).clicked();
+            if item(ui, "New song", "Ctrl+N") { self.create() }
+            if item(ui, "Open...", "Ctrl+O") { self.ask_open() }
+            if !self.settings.recent.is_empty() {
+                let mut chosen = None;
+                ui.menu_button("Open recent", |ui| {
+                    for r in &self.settings.recent {
+                        if ui.button(r.file_stem().unwrap_or_default().to_string_lossy()).on_hover_text(r.display().to_string()).clicked() {
+                            chosen = Some(r.clone());
+                        }
+                    }
+                });
+                if let Some(c) = chosen { self.open(c) }
+            }
+            let Some(s) = s else { return };
+            ui.separator();
+            if item(ui, "Save", "Ctrl+S") { self.save(s.id, false, false, |_| ()) }
+            if item(ui, "Save as...", "Ctrl+Shift+S") { self.save(s.id, true, false, |_| ()) }
+            if item(ui, "Save with all recordings inside...", "") { self.save(s.id, true, true, |_| ()) }
+            ui.separator();
+            if item(ui, "Import MIDI...", "") { self.import_midi(s) }
+            if item(ui, "Export sound...", "Ctrl+E") { self.dialogs.start_export(s) }
+            if item(ui, "Export MIDI...", "") {
+                let p = s.p.clone();
+                self.work("Writing", move || match FileDialog::new().add_filter("MIDI", &["mid"]).set_file_name(format!("{}.mid", p.name)).save_file() {
+                    Some(f) => { std::fs::write(&f, midi::write(&p))?; Ok(f) }
+                    None => kanade_core::fail(""),
+                }, |app, f| app.toast(format!("Wrote {}", f.display()), false));
+            }
+            ui.separator();
+            if item(ui, "Close song", "Ctrl+W") { self.close(s.id, false) }
+        });
+        ui.menu_button("Edit", |ui| {
+            let Some(s) = s else { ui.label("No song is open"); return };
+            ui.set_min_width(300.0);
+            ui.horizontal(|ui| {
+                if ui.button("Undo").clicked() { self.undo(s) }
+                if ui.button("Redo").clicked() { self.redo(s) }
+                if ui.button("Song details...").clicked() { self.dialogs.start_details(s) }
+            });
+            ui.separator();
+            let (steps, at): (Vec<_>, usize) = { let g = s.song.lock(); let (l, at) = g.history(); (l.iter().map(|x| (x.label.clone(), x.author.clone())).collect(), at) };
+            let mut to = None;
+            ScrollArea::vertical().max_height(340.0).show(ui, |ui| {
+                for (i, (name, who)) in steps.iter().enumerate().rev() {
+                    let who = match who { Author::User => "You", Author::Agent(n) => n };
+                    let text = if i == 0 { "Start".to_string() } else { format!("{name}  ({who})") };
+                    let c = if i > at { th().faint } else { th().text };
+                    if ui.add(Button::new(RichText::new(text).color(c)).frame(false).selected(i == at).truncate()).clicked() { to = Some(i) }
+                }
+            });
+            if let Some(i) = to { s.song.lock().go_to(i) }
+        });
+        ui.menu_button("View", |ui| {
+            let mut changed = ui.checkbox(&mut self.settings.browser, "Browser").changed();
+            changed |= ui.checkbox(&mut self.settings.follow, "Follow while playing").changed();
+            ui.separator();
+            for (i, x) in THEMES.iter().enumerate() {
+                if ui.radio_value(&mut self.settings.theme, i, x.name).changed() {
+                    apply(ui.ctx(), *x);
+                    changed = true;
+                }
+            }
+            if changed { self.save_settings() }
+        });
+    }
+
+    pub fn import_midi(&mut self, s: &Shown) {
+        let song = s.song.clone();
+        self.work("Reading", move || {
+            let Some(f) = FileDialog::new().add_filter("MIDI", &["mid", "midi"]).pick_file() else { return kanade_core::fail("") };
+            let read = midi::read(&std::fs::read(&f)?)?;
+            let name = f.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            song.lock().edit(Author::User, "Import MIDI", |p| {
+                let (id, _) = midi::import(p, read, &name, |_| Instrument::Synth(Synth::default()))?;
+                let (t, length) = (p.add_track(&name), p.pattern(id)?.length);
+                p.add_clip(t, 0.0, length, kanade_core::Content::Pattern { pattern: id })
+            })
+        }, |_, _| ());
+    }
+
+    fn transport(&mut self, ui: &mut Ui, r: Rect, s: &Shown) {
+        let t = th();
+        let p = ui.painter().clone();
+        let y = r.center().y;
+        let spot = |x: f32| Rect::from_center_size(pos2(r.left() + x, y), vec2(28.0, 28.0));
+        let press = |ui: &Ui, at: Rect, id: &str, tip: &str| {
+            let x = ui.interact(at, ui.scope_id().with(id), Sense::click()).on_hover_text(tip);
+            if x.hovered() { flat(ui.painter(), at, 6.0, lift(t.well, 18)) }
+            x
+        };
+        let a = spot(24.0);
+        let playing = s.status.playing;
+        if press(ui, a, "play", "Play or stop (Space)").clicked() { self.play_or_stop(s) }
+        if playing {
+            for dx in [-5.0, 2.0] { flat(&p, Rect::from_min_size(a.center() + vec2(dx, -6.5), vec2(3.6, 13.0)), 1.0, t.accent) }
+        } else {
+            triangle(&p, [a.center() + vec2(-5.0, -7.0), a.center() + vec2(-5.0, 7.0), a.center() + vec2(7.0, 0.0)], t.accent);
+        }
+        let b = spot(54.0);
+        if press(ui, b, "start", "Back to the start (Home)").clicked() { s.live.stop(); s.live.seek(0.0) }
+        flat(&p, Rect::from_center_size(b.center(), Vec2::splat(11.0)), 2.5, t.dim);
+        let c = spot(84.0);
+        let looping = s.p.loop_range.is_some();
+        if press(ui, c, "loop", "Repeat a part. Shift+drag on the ruler to choose it").clicked() {
+            let bar = s.p.beats_per_bar as f64;
+            self.edit(s, "Set the loop", |p| { p.loop_range = if looping { None } else { Some((0.0, p.end().max(bar * 4.0))) }; Ok(()) });
+        }
+        let ink = if looping { t.accent } else { t.faint };
+        let ring: Vec<Pos2> = (0..=20).map(|i| { let a = (40.0 + 290.0 * i as f32 / 20.0).to_radians(); c.center() + vec2(a.sin(), -a.cos()) * 5.8 }).collect();
+        let tip = ring[0];
+        p.line(ring, Stroke::new(1.7, ink));
+        triangle(&p, [tip + vec2(-4.4, 0.4), tip + vec2(2.4, 2.6), tip + vec2(1.4, -4.2)], ink);
+
+        let bar = s.p.beats_per_bar as f64;
+        let beat = s.status.beat.max(0.0);
+        let font = FontId::new(18.5, bold());
+        for (x, text) in [(122.0, format!("{:.0}", (beat / bar).floor() + 1.0)), (152.0, format!("{:.0}", (beat % bar).floor() + 1.0)), (182.0, format!("{:02.0}", (beat.fract() * 100.0).floor()))] {
+            p.text(pos2(r.left() + x, y), Align2::CENTER_CENTER, text, font.clone(), t.text);
+        }
+        for x in [138.0, 165.0] { p.text(pos2(r.left() + x, y - 1.0), Align2::CENTER_CENTER, ":", font.clone(), t.faint); }
+        let sec = s.clock.seconds(beat);
+        label(&p, format!("{}:{:04.1}", (sec / 60.0) as u32, sec % 60.0), pos2(r.left() + 206.0, y), Align2::LEFT_CENTER, 12.0, false, t.dim, 60.0);
+        p.vline(r.left() + 256.0, y - 9.0..=y + 9.0, Stroke::new(1.0, t.line));
+
+        let mut bpm = s.p.bpm();
+        let field = Rect::from_min_size(pos2(r.left() + 262.0, y - 13.0), vec2(48.0, 26.0));
+        ui.scope_builder(UiBuilder::new().max_rect(field), |ui| {
+            let v = &mut ui.visuals_mut().widgets;
+            for w in [&mut v.inactive, &mut v.hovered, &mut v.active] { w.weak_bg_fill = Color32::TRANSPARENT; w.bg_stroke = Stroke::NONE; }
+            ui.style_mut().drag_value_text_style = TextStyle::Heading;
+            ui.style_mut().text_styles.insert(TextStyle::Heading, FontId::new(15.5, bold()));
+            let r = ui.put(field, DragValue::new(&mut bpm).range(20.0..=400.0).speed(0.25).max_decimals(2)).on_hover_text("Tempo. Drag, or click to type");
+            if r.changed() {
+                self.drag(s, "tempo", "Change the tempo", |p| { p.tempo[0].bpm = bpm; Ok(()) });
+            }
+        });
+        label(&p, "BPM", pos2(field.right() + 2.0, y + 1.0), Align2::LEFT_CENTER, 10.5, false, t.dim, 40.0);
+        let k = Rect::from_min_max(pos2(r.left() + 344.0, y - 13.0), pos2(r.right() - 6.0, y + 13.0));
+        // "D in (miyako-bushi)" is too long here; the list below has the full name.
+        let name = s.p.key.map_or("No key".into(), |k| k.name().split(" (").next().unwrap_or_default().to_owned());
+        let kr = button(ui, k, "key", &name, Kind::Ghost, 12.5).on_hover_text("Key of the song. The piano roll shades notes outside it");
+        Popup::menu(&kr).close_behavior(PopupCloseBehavior::CloseOnClickOutside).width(250.0).show(|ui| {
+            let now = s.p.key;
+            let mut set = None;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                for root in 0..12u8 {
+                    if ui.add_sized([36.0, 24.0], Button::selectable(now.is_some_and(|k| k.root == root), theory::pitch_class_name(root, matches!(root, 1 | 3 | 8 | 10)))).clicked() {
+                        set = Some(Some(Key { root, scale: now.map_or(Scale::Minor, |k| k.scale) }));
+                    }
+                }
+            });
+            ui.separator();
+            ScrollArea::vertical().max_height(260.0).show(ui, |ui| for scale in Scale::ALL {
+                if ui.selectable_label(now.is_some_and(|k| k.scale == scale), scale.name()).clicked() {
+                    set = Some(Some(Key { root: now.map_or(2, |k| k.root), scale }));
+                }
+            });
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button("Guess from the notes").clicked() {
+                    set = Some(theory::guess_keys(&midi::song_notes(&s.p)).first().map(|k| k.0));
+                }
+                if ui.button("None").clicked() { set = Some(None) }
+            });
+            if let Some(k) = set {
+                self.edit(s, "Set the key", |p| { p.key = k; Ok(()) });
+            }
+        });
+    }
+
+    fn tabs(&mut self, ui: &mut Ui, rect: Rect) {
+        let t = th();
+        let p = ui.painter().clone();
+        flat(&p, rect, 0.0, lift(t.bg, -4));
+        let songs = self.studio.workspace.songs();
+        let mut x = rect.left() + 8.0;
+        let each = ((rect.width() - 60.0) / songs.len().max(1) as f32).clamp(70.0, 220.0);
+        let mut close = None;
+        for song in songs {
+            let (name, dirty, who) = {
+                let s = song.lock();
+                let (l, at) = s.history();
+                (s.project().name.clone(), s.is_dirty(), match &l[at].author { Author::Agent(n) => Some(n.clone()), Author::User => None })
+            };
+            let r = Rect::from_min_size(pos2(x, rect.top() + 3.0), vec2(each - 4.0, rect.height() - 3.0));
+            let here = self.now == Some(song.id);
+            let resp = ui.interact(r, ui.scope_id().with(("tab", song.id)), Sense::click());
+            if here || resp.hovered() {
+                let c = if here { t.panel } else { lift(t.bg, 4) };
+                plate(&p, r.expand2(vec2(0.0, 4.0)).translate(vec2(0.0, 4.0)).intersect(Rect::from_min_max(r.min, r.max + vec2(0.0, 8.0))), 7.0, lift(c, 6), c, None);
+            }
+            if here { flat(&p, Rect::from_min_size(r.min + vec2(10.0, 0.0), vec2(r.width() - 20.0, 2.0)), 1.0, t.accent) }
+            let mut end = r.right() - 24.0;
+            if let Some(n) = who {
+                let w = label(&p, &*n, pos2(end, r.center().y), Align2::RIGHT_CENTER, 10.0, false, mix(GOOD, t.text, 0.25), r.width() * 0.35);
+                dot(&p, pos2(w.left() - 6.0, r.center().y), 2.5, GOOD);
+                end = w.left() - 14.0;
+            }
+            label(&p, name, pos2(r.left() + 12.0, r.center().y), Align2::LEFT_CENTER, 12.0, here, if here { t.text } else { t.dim }, end - r.left() - 14.0);
+            let cross = Rect::from_center_size(pos2(r.right() - 13.0, r.center().y), Vec2::splat(16.0));
+            let cr = ui.interact(cross, ui.scope_id().with(("close", song.id)), Sense::click());
+            if cr.hovered() { flat(&p, cross, 4.0, lift(t.panel, 18)) }
+            if dirty && !cr.hovered() {
+                dot(&p, cross.center(), 3.0, t.accent);
+            } else if here || resp.hovered() || cr.hovered() {
+                for d in [vec2(3.2, 3.2), vec2(3.2, -3.2)] { p.line_segment([cross.center() - d, cross.center() + d], Stroke::new(1.3, t.dim)); }
+            }
+            if resp.clicked() { self.now = Some(song.id) }
+            if cr.clicked() || resp.middle_clicked() { close = Some(song.id) }
+            x += each;
+        }
+        if let Some(id) = close { self.close(id, false) }
+        let plus = Rect::from_min_size(pos2(x + 2.0, rect.top() + 4.0), vec2(26.0, rect.height() - 6.0));
+        if button(ui, plus, "new song", "+", Kind::Ghost, 16.0).on_hover_text("New song (Ctrl+N)").clicked() { self.create() }
+    }
+
+    fn welcome(&mut self, ui: &mut Ui, rect: Rect) {
+        let t = th();
+        let c = rect.center() - vec2(0.0, 90.0);
+        let p = ui.painter().clone();
+        label(&p, "奏で", c - vec2(0.0, 52.0), Align2::CENTER_CENTER, 46.0, true, mix(t.accent, t.bg, 0.15), 300.0);
+        label(&p, "Start a song, or let an assistant start one", c + vec2(0.0, 2.0), Align2::CENTER_CENTER, 15.0, false, t.dim, 500.0);
+        if button(ui, Rect::from_center_size(c + vec2(-74.0, 44.0), vec2(136.0, 36.0)), "w-new", "New song", Kind::Accent, 14.0).clicked() { self.create() }
+        if button(ui, Rect::from_center_size(c + vec2(74.0, 44.0), vec2(136.0, 36.0)), "w-open", "Open...", Kind::Plain, 14.0).clicked() { self.ask_open() }
+        let recent: Vec<PathBuf> = self.settings.recent.iter().filter(|r| r.exists()).take(6).cloned().collect();
+        for (i, r) in recent.into_iter().enumerate() {
+            let line = Rect::from_center_size(c + vec2(0.0, 100.0 + i as f32 * 30.0), vec2(360.0, 27.0));
+            if button(ui, line, ("recent", i), &r.file_stem().unwrap_or_default().to_string_lossy(), Kind::Ghost, 13.0).on_hover_text(r.display().to_string()).clicked() { self.open(r) }
+        }
+    }
+
+    /// Lets the level displays fall gently between two readings.
+    fn read_levels(&mut self, s: &Shown) {
+        let fall = (self.last_frame.elapsed().as_secs_f32() * 0.9).min(0.2);
+        self.last_frame = Instant::now();
+        let Some(shared) = s.live.shared() else { return };
+        for (id, slot) in &s.status.meters {
+            let l = self.levels.entry(*id).or_default();
+            let new = shared.take_peak(*slot).map(|x| if x > 0.0 { fader_place(kanade_engine::db(x)) } else { 0.0 });
+            for i in 0..2 {
+                l.now[i] = new[i].max(l.now[i] - fall);
+                l.hold[i] = l.now[i].max(l.hold[i] - fall * 0.25);
+            }
+        }
+        if s.status.playing || self.levels.values().any(|l| l.hold[0].max(l.hold[1]) > 0.01) {
+            self.ctx.request_repaint_after(Duration::from_millis(16));
+        }
+    }
+
+    fn footer(&mut self, ui: &mut Ui, rect: Rect, s: Option<&Shown>) {
+        let p = ui.ctx().layer_painter(LayerId::new(Order::Tooltip, egui::Id::unique("toasts")));
+        let t = th();
+        self.toasts.retain(|x| x.2.elapsed() < Duration::from_secs(if x.1 { 9 } else { 3 }));
+        let mut y = rect.bottom() - 14.0;
+        let mut show = |text: &str, c: Color32| {
+            let g = p.layout(text.to_owned(), FontId::proportional(13.5), t.text, 420.0);
+            let r = Rect::from_min_max(pos2(rect.right() - g.size().x - 48.0, y - g.size().y - 18.0), pos2(rect.right() - 14.0, y));
+            shadow(&p, r, 8.0, 16, 4, 140);
+            plate(&p, r, 8.0, lift(t.raised, 10), t.raised, Some(mix(c, t.line, 0.5)));
+            dot(&p, pos2(r.left() + 14.0, r.center().y), 3.5, c);
+            p.galley(r.min + vec2(24.0, 9.0), g, t.text);
+            y = r.top() - 8.0;
+        };
+        for (text, bad, _) in self.toasts.iter().rev().take(4) { show(text, if *bad { BAD } else { GOOD }) }
+        for (_, text) in &self.busy { show(&format!("{text}..."), t.accent) }
+        if let Some(s) = s {
+            for x in s.status.problems.iter().take(3) { show(x, WARM) }
+        }
+        if !self.toasts.is_empty() || !self.busy.is_empty() { self.ctx.request_repaint_after(Duration::from_millis(200)) }
+    }
+
+    fn take_shot(&mut self) {
+        let Some(shot) = &mut self.shot else { return };
+        shot.frames += 1;
+        let frame = shot.frames;
+        self.ctx.request_repaint();
+        if let (20, Some(s)) = (frame, self.shown()) {
+            // What to show in the picture, such as KANADE_TAB=roll,play,strip2
+            for word in std::env::var("KANADE_TAB").unwrap_or_default().split(',') {
+                let v = self.view(&s);
+                match word {
+                    "roll" => v.tab = Tab::Roll,
+                    "sound" => v.tab = Tab::Sound,
+                    "play" => {
+                        // The picture needs movement, not noise.
+                        let _ = s.song.lock().edit(Author::User, "Quiet", |p| { p.mixer_track_mut(MASTER)?.gain_db = -100.0; Ok(()) });
+                        s.live.ready();
+                        s.live.play(Some(66.0));
+                    }
+                    "window" => {
+                        s.live.ready();
+                        for x in s.p.channels.iter().filter_map(|c| s.live.plugins.get(c.id)) { if let Err(e) = x.show("Plugin") { eprintln!("{e}") } }
+                    }
+                    "export" => self.dialogs.start_export(&s),
+                    _ => {
+                        if let Some(n) = word.strip_prefix("strip").and_then(|n| n.parse::<usize>().ok()).and_then(|n| s.p.mixer.get(n)) { (v.strip, v.effect) = (n.id, n.effects.first().map(|e| e.id)) }
+                        if let Some(n) = word.strip_prefix("channel").and_then(|n| n.parse::<usize>().ok()).and_then(|n| s.p.channels.get(n)) { v.channel = Some(n.id) }
+                        if let Some(n) = word.strip_prefix("pattern").and_then(|n| n.parse::<usize>().ok()).and_then(|n| s.p.patterns.get(n)) { v.pattern = Some(n.id) }
+                        if let Some(n) = word.strip_prefix("fx").and_then(|n| n.parse::<usize>().ok()) { v.effect = s.p.mixer_track(v.strip).ok().and_then(|m| m.effects.get(n)).map(|e| e.id) }
+                    }
+                }
+            }
+        }
+        let Some(shot) = &mut self.shot else { return };
+        if frame == std::env::var("KANADE_FRAMES").ok().and_then(|n| n.parse().ok()).unwrap_or(170) {
+            let path = shot.path.clone();
+            self.ctx.send_viewport_cmd(ViewportCommand::Screenshot(ScreenshotCallback::new(move |i| {
+                let data: Vec<u8> = i.pixels().iter().flat_map(|p| p.to_array()).collect();
+                if let Ok(f) = std::fs::File::create(&path) {
+                    let mut e = png::Encoder::new(f, i.width() as u32, i.height() as u32);
+                    e.set_color(png::ColorType::Rgba);
+                    let _ = e.write_header().and_then(|mut w| w.write_image_data(&data));
+                }
+                std::process::exit(0)
+            })));
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        self.frame(ui);
+    }
+}
+
+impl App {
+    pub fn frame(&mut self, ui: &mut Ui) {
+        self.presses += ui.input(|i| i.pointer.any_pressed()) as u64;
+        while let Ok(done) = self.done.try_recv() {
+            done(self);
+        }
+        self.take_shot();
+        let s = self.shown();
+        if let Some(s) = &s {
+            self.keys(s);
+            self.read_levels(s);
+        }
+        let title = s.as_ref().map_or("Kanade".into(), |s| format!("{} - Kanade", s.p.name));
+        if title != self.title {
+            self.ctx.send_viewport_cmd(ViewportCommand::Title(title.clone()));
+            self.title = title;
+        }
+        let full = ui.max_rect();
+        ui.painter().rect_filled(full, 0.0, th().bg);
+        let (top, rest) = full.split_top_bottom_at_y(full.top() + 52.0);
+        self.top_bar(ui, top, s.as_ref());
+        let (tabs, mut rest) = rest.split_top_bottom_at_y(rest.top() + 30.0);
+        self.tabs(ui, tabs);
+        let area = |ui: &mut Ui, name: &str, r: Rect| {
+            let mut c = ui.new_child(UiBuilder::new().max_rect(r).id_salt(name));
+            c.set_clip_rect(r.intersect(ui.clip_rect()));
+            c
+        };
+        if let Some(s) = &s {
+            let lower = self.settings.lower.clamp(220.0, (rest.height() - 160.0).max(220.0));
+            let (above, below) = rest.split_top_bottom_at_y(rest.bottom() - lower);
+            rest = above;
+            let grip = Rect::from_min_max(below.left_top() - vec2(0.0, 4.0), below.right_top() + vec2(0.0, 3.0));
+            match self.view(s).tab {
+                Tab::Roll => roll::show(self, &mut area(ui, "roll", below), below, s),
+                Tab::Mixer => mixer::show(self, &mut area(ui, "mixer", below), below, s),
+                Tab::Sound => sound::show(self, &mut area(ui, "sound", below), below, s),
+            }
+            let r = ui.interact(grip, ui.scope_id().with("grip"), Sense::drag()).on_hover_and_drag_cursor(CursorIcon::ResizeVertical);
+            ui.painter().hline(below.x_range(), below.top() + 0.5, Stroke::new(if r.hovered() || r.dragged() { 2.0 } else { 1.0 }, if r.hovered() || r.dragged() { th().accent } else { lift(th().bg, -10) }));
+            if r.dragged() { self.settings.lower = lower - r.drag_delta().y }
+            if r.drag_stopped() { self.save_settings() }
+        }
+        if self.settings.browser && s.is_some() {
+            let (side, right) = rest.split_left_right_at_x(rest.left() + 224.0);
+            browser::show(self, &mut area(ui, "browser", side), side, s.as_ref());
+            rest = right;
+        }
+        match &s {
+            Some(s) => timeline::show(self, &mut area(ui, "timeline", rest), rest, s),
+            None => self.welcome(ui, rest),
+        }
+        dialogs::show(self, ui, s.as_ref());
+        self.footer(ui, full, s.as_ref());
+
+        let idle = !ui.input(|i| i.pointer.any_down());
+        if let Some((id, at)) = self.gesture {
+            if idle && at.elapsed() > Duration::from_millis(500) {
+                self.gesture = None;
+                if let Ok(song) = self.studio.song(id) { song.lock().end_drag() }
+            } else {
+                self.ctx.request_repaint_after(Duration::from_millis(520));
+            }
+        }
+        // While sound plays or plugins load, the status keeps changing.
+        if s.as_ref().is_some_and(|s| s.status.playing) { self.ctx.request_repaint_after(Duration::from_millis(16)) } else { self.ctx.request_repaint_after(Duration::from_millis(500)) }
+    }
+}

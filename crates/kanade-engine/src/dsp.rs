@@ -181,6 +181,7 @@ impl Svf {
 
 /// Base-2 logarithm of a positive number, exact to about seven digits and much faster than the standard one.
 #[inline]
+#[allow(clippy::approx_constant, clippy::excessive_precision)] // terms of a fitted series
 pub fn log2(x: f32) -> f32 {
     let bits = x.max(1e-20).to_bits();
     // Splits off the exponent so that what remains lies around 1.
@@ -193,6 +194,7 @@ pub fn log2(x: f32) -> f32 {
 
 /// Two to the power of `x`, for ordinary sizes.
 #[inline]
+#[allow(clippy::approx_constant, clippy::excessive_precision)] // terms of a fitted series
 pub fn exp2(x: f32) -> f32 {
     let x = x.clamp(-100.0, 100.0);
     let whole = (x + if x < 0.0 { -0.5 } else { 0.5 }) as i32;

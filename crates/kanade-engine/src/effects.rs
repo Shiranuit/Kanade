@@ -44,13 +44,12 @@ impl Unit for Eq {
         }
     }
     fn configure(&mut self, spec: &Spec) {
-        if let Spec::Effect(k) = spec {
-            if let EffectKind::Eq { bands } = &**k {
+        if let Spec::Effect(k) = spec
+            && let EffectKind::Eq { bands } = &**k {
                 for i in 0..MAX_BANDS {
                     self.bands[i] = bands.get(i).map(|b| Biquad::new(b, self.rate));
                 }
             }
-        }
     }
 }
 
@@ -84,11 +83,10 @@ impl Unit for Compressor {
         }
     }
     fn configure(&mut self, spec: &Spec) {
-        if let Spec::Effect(k) = spec {
-            if let EffectKind::Compressor { threshold_db, ratio, attack_ms, release_ms, knee_db, makeup_db } = **k {
+        if let Spec::Effect(k) = spec
+            && let EffectKind::Compressor { threshold_db, ratio, attack_ms, release_ms, knee_db, makeup_db } = **k {
                 self.set = [threshold_db, 1.0 - 1.0 / ratio.max(1.0), knee_db.max(0.01), pace(attack_ms * 2e-3, self.rate), pace(release_ms * 2e-3, self.rate), makeup_db];
             }
-        }
     }
     fn reduction(&self) -> f32 {
         self.reduction
@@ -201,14 +199,13 @@ impl Unit for Limiter {
         self.reduction = self.reduction.max(-db(lowest));
     }
     fn configure(&mut self, spec: &Spec) {
-        if let Spec::Effect(k) = spec {
-            if let EffectKind::Limiter { gain_db, ceiling_db, release_ms } = **k {
+        if let Spec::Effect(k) = spec
+            && let EffectKind::Limiter { gain_db, ceiling_db, release_ms } = **k {
                 self.boost = gain(gain_db);
                 // A hair below, for what the estimate between samples misses.
                 self.ceiling = gain(ceiling_db.min(0.0) - 0.05);
                 self.release = pace(release_ms * 2e-3, self.rate);
             }
-        }
     }
     fn latency(&self) -> usize {
         self.delay.len()
@@ -325,15 +322,14 @@ impl Unit for Reverb {
         }
     }
     fn configure(&mut self, spec: &Spec) {
-        if let Spec::Effect(k) = spec {
-            if let EffectKind::Reverb { size, damping, predelay_ms, low_cut_hz, width } = **k {
+        if let Spec::Effect(k) = spec
+            && let EffectKind::Reverb { size, damping, predelay_ms, low_cut_hz, width } = **k {
                 self.feedback = self.lengths.map(|n| 10f32.powf(-3.0 * n / (size.clamp(0.1, 30.0) * self.rate)));
                 self.damp = 1.0 - (-TAU * (16000.0 * (1.0 - damping.clamp(0.0, 1.0)).powi(2) + 700.0) / self.rate).exp();
                 self.predelay = ((predelay_ms * 1e-3 * self.rate).max(0.0) as usize).min(self.before.len() - 1);
                 self.low_cut = (low_cut_hz > 10.0).then(|| Biquad::new(&Band { shape: Shape::LowCut, hz: low_cut_hz, gain_db: 0.0, q: 0.7 }, self.rate));
                 self.width = width.clamp(0.0, 2.0);
             }
-        }
     }
 }
 
@@ -382,14 +378,13 @@ impl Unit for Echo {
         }
     }
     fn configure(&mut self, spec: &Spec) {
-        if let Spec::Effect(k) = spec {
-            if let EffectKind::Delay { beats, feedback, ping_pong, high_cut_hz } = **k {
+        if let Spec::Effect(k) = spec
+            && let EffectKind::Delay { beats, feedback, ping_pong, high_cut_hz } = **k {
                 self.beats = beats.max(0.01);
                 self.feedback = feedback.clamp(0.0, 0.95);
                 self.ping_pong = ping_pong;
                 self.high = 1.0 - (-TAU * high_cut_hz.clamp(200.0, 20000.0) / self.rate).exp();
             }
-        }
     }
 }
 
@@ -421,11 +416,10 @@ impl Unit for Saturator {
         }
     }
     fn configure(&mut self, spec: &Spec) {
-        if let Spec::Effect(k) = spec {
-            if let EffectKind::Saturator { drive_db } = **k {
+        if let Spec::Effect(k) = spec
+            && let EffectKind::Saturator { drive_db } = **k {
                 self.drive = gain(drive_db.clamp(0.0, 48.0));
             }
-        }
     }
 }
 
@@ -458,12 +452,11 @@ impl Unit for Chorus {
         }
     }
     fn configure(&mut self, spec: &Spec) {
-        if let Spec::Effect(k) = spec {
-            if let EffectKind::Chorus { rate_hz, depth } = **k {
+        if let Spec::Effect(k) = spec
+            && let EffectKind::Chorus { rate_hz, depth } = **k {
                 self.hz = rate_hz.clamp(0.01, 10.0);
                 self.depth = depth.clamp(0.0, 1.0);
             }
-        }
     }
 }
 
@@ -488,11 +481,10 @@ impl Unit for Stereo {
         }
     }
     fn configure(&mut self, spec: &Spec) {
-        if let Spec::Effect(k) = spec {
-            if let EffectKind::Stereo { width, mono_below_hz } = **k {
+        if let Spec::Effect(k) = spec
+            && let EffectKind::Stereo { width, mono_below_hz } = **k {
                 self.width = width.clamp(0.0, 4.0);
                 self.low = (mono_below_hz > 10.0).then(|| Biquad::new(&Band { shape: Shape::LowCut, hz: mono_below_hz, gain_db: 0.0, q: 0.7 }, self.rate));
             }
-        }
     }
 }

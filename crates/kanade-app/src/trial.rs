@@ -1,0 +1,253 @@
+//! Uses the window without showing it: a few tasks done as a person would, then a long random mess.
+
+use std::sync::Arc;
+
+use eframe::egui::{self, *};
+use kanade_core::{Content, Id, MASTER, Project};
+use kanade_studio::{Studio, home};
+
+use crate::app::{App, Shown, Tab as Page};
+
+struct Hand {
+    app: App,
+    ctx: Context,
+    time: f64,
+    at: Pos2,
+    keys: Modifiers,
+}
+
+impl Hand {
+    fn frame(&mut self, mut events: Vec<Event>) {
+        events.insert(0, Event::ModifiersChanged(self.keys));
+        self.time += 1.0 / 60.0;
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0))), time: Some(self.time), events, focused: true, ..Default::default() };
+        let app = &mut self.app;
+        self.ctx.run_ui(input, |ui| app.frame(ui)).textures_delta.clear();
+    }
+    fn rest(&mut self) {
+        // Longer than a double click takes.
+        self.time += 1.0;
+        self.frame(vec![]);
+    }
+    fn go(&mut self, to: Pos2) {
+        self.at = to;
+        self.frame(vec![Event::PointerMoved(to)]);
+    }
+    fn press(&mut self, button: PointerButton, pressed: bool) {
+        self.frame(vec![Event::PointerButton { pos: self.at, button, pressed, modifiers: self.keys }]);
+    }
+    fn click(&mut self, at: Pos2) {
+        self.go(at);
+        self.press(PointerButton::Primary, true);
+        self.press(PointerButton::Primary, false);
+    }
+    fn drag(&mut self, from: Pos2, to: Pos2) {
+        self.go(from);
+        self.press(PointerButton::Primary, true);
+        for i in 1..=6 {
+            self.go(from + (to - from) * (i as f32 / 6.0));
+        }
+        self.press(PointerButton::Primary, false);
+    }
+    fn key(&mut self, key: egui::Key, keys: Modifiers) {
+        self.keys = keys;
+        for pressed in [true, false] {
+            self.frame(vec![Event::Key { key, physical_key: None, pressed, repeat: false, modifiers: keys }]);
+        }
+        self.keys = Modifiers::NONE;
+    }
+    fn shown(&mut self) -> Shown {
+        self.app.shown().unwrap()
+    }
+    fn song(&mut self) -> Arc<Project> {
+        self.shown().p
+    }
+    /// Lets work in the background end.
+    fn wait(&mut self) {
+        for _ in 0..400 {
+            self.frame(vec![]);
+            if !self.app.is_busy() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("Something never ends");
+    }
+}
+
+fn clip_start(p: &Project, id: Id) -> f64 {
+    p.clip(id).unwrap().start
+}
+
+/// Everything a song refers to must be there, and every number usable.
+fn check(p: &Project) -> kanade_core::Result<()> {
+    let sane = |what: &str, ok: bool| if ok { Ok(()) } else { kanade_core::fail(what) };
+    sane("tempo", p.tempo.first().is_some_and(|t| t.beat == 0.0) && p.tempo.iter().all(|t| t.bpm >= 1.0) && p.tempo.is_sorted_by(|a, b| a.beat < b.beat))?;
+    sane("loop", p.loop_range.is_none_or(|l| l.0 >= 0.0 && l.1 > l.0) && p.beats_per_bar > 0)?;
+    for c in &p.channels {
+        p.mixer_track(c.output)?;
+        sane("channel level", c.gain_db.is_finite() && c.pan.abs() <= 1.0)?;
+    }
+    for q in &p.patterns {
+        sane("pattern length", q.length > 0.0)?;
+        for n in &q.notes {
+            p.channel(n.channel)?;
+            sane("note", n.start >= 0.0 && n.length > 0.0 && n.pitch < 128 && (1..128).contains(&n.velocity))?;
+        }
+    }
+    for c in &p.clips {
+        p.track(c.track)?;
+        sane("clip", c.start >= 0.0 && c.length > 0.0 && c.offset.is_finite())?;
+        if let Content::Pattern { pattern } = c.content { p.pattern(pattern)?; }
+    }
+    for m in &p.mixer {
+        for to in m.sends.iter().map(|s| s.to).chain(m.output) { p.mixer_track(to)?; }
+        sane("mixer level", m.gain_db.is_finite() && m.pan.abs() <= 1.0 && m.effects.iter().all(|e| (0.0..=1.0).contains(&e.mix)))?;
+    }
+    Ok(())
+}
+
+#[test]
+fn a_person_can_make_a_song_and_a_random_one_breaks_nothing() {
+    let folder = std::env::temp_dir().join(format!("kanade-window-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    // The only test here, so nothing else reads these at the same time.
+    unsafe {
+        std::env::set_var("KANADE_HOME", &folder);
+        std::env::set_var("KANADE_SILENT", "1");
+    }
+    let ctx = Context::default();
+    let app = App::new(&ctx, Studio::new(&home()), kanade_core::fail("alone"), vec![]);
+    let mut h = Hand { app, ctx, time: 0.0, at: Pos2::ZERO, keys: Modifiers::NONE };
+    h.frame(vec![]);
+    h.app.create();
+    h.rest();
+
+    // A new pattern by double-clicking an empty place, then notes in the piano roll.
+    h.click(pos2(500.0, 170.0));
+    h.click(pos2(500.0, 170.0));
+    h.rest();
+    let p = h.song();
+    assert_eq!((p.patterns.len(), p.clips.len()), (1, 1), "double-click makes a pattern and places it");
+    let s = h.shown();
+    assert!(h.app.view(&s).tab == Page::Roll, "and opens it");
+    for i in 0..3 {
+        h.click(pos2(330.0 + 120.0 * i as f32, 740.0));
+        h.rest();
+    }
+    let p = h.song();
+    assert_eq!(p.patterns[0].notes.len(), 3, "each click adds a note");
+    assert!(p.patterns[0].notes.iter().all(|n| n.pitch == p.patterns[0].notes[0].pitch));
+    // Up one octave with the keyboard, then one of them down by hand.
+    h.key(egui::Key::A, Modifiers::COMMAND);
+    h.key(egui::Key::ArrowUp, Modifiers::SHIFT);
+    let q = h.song();
+    assert_eq!(q.patterns[0].notes[0].pitch, p.patterns[0].notes[0].pitch + 12, "Shift+Up is one octave");
+    h.key(egui::Key::Z, Modifiers::COMMAND);
+    assert_eq!(h.song().patterns, p.patterns, "Ctrl+Z takes it back");
+    // A right click removes a note.
+    h.go(pos2(332.0, 740.0));
+    h.press(PointerButton::Secondary, true);
+    h.press(PointerButton::Secondary, false);
+    assert_eq!(h.song().patterns[0].notes.len(), 2, "a right click removes a note");
+
+    // Dragging the clip moves it by whole steps, as one entry in the history.
+    let clip = h.song().clips[0].clone();
+    let s = h.shown();
+    let (left, scale) = { let v = h.app.view(&s); (v.left as f32, v.scale) };
+    let x = 392.0 + (clip.start as f32 - left) * scale + 20.0;
+    h.rest();
+    h.drag(pos2(x, 170.0), pos2(x + 8.0 * scale, 240.0));
+    h.rest();
+    let p = h.song();
+    assert_eq!(p.clip(clip.id).unwrap().track, p.tracks[1].id, "the clip went to the next track");
+    assert_eq!(clip_start(&p, clip.id), clip.start + 8.0);
+    h.key(egui::Key::Z, Modifiers::COMMAND);
+    assert_eq!(clip_start(&h.song(), clip.id), clip.start, "one Ctrl+Z puts it back");
+
+    // Space plays and stops.
+    let s = h.shown();
+    assert_eq!(s.live.ready(), Vec::<String>::new());
+    h.key(egui::Key::Space, Modifiers::NONE);
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    if !s.live.status().device.is_empty() {
+        assert!(s.live.status().playing, "Space plays");
+        h.key(egui::Key::Space, Modifiers::NONE);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert!(!s.live.status().playing, "Space stops");
+    }
+
+    // The export dialog writes a file.
+    h.app.dialogs.start_export(&s);
+    h.rest();
+    h.rest();
+    h.app.dialogs.press_export();
+    h.wait();
+    let made = std::fs::metadata(folder.join(format!("{}.wav", s.p.name))).expect("the exported file");
+    assert!(made.len() > 10_000);
+    h.key(egui::Key::Escape, Modifiers::NONE);
+    h.rest();
+    assert!(!h.app.dialogs.open(), "Escape closes the dialog");
+
+    // Ctrl+S saves.
+    h.key(egui::Key::S, Modifiers::COMMAND);
+    h.wait();
+    assert!(!s.song.lock().is_dirty() && folder.join(format!("{}.kanade", s.p.name)).exists());
+
+    // Now anything, anywhere.
+    let mut n: u64 = std::env::var("KANADE_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(7);
+    println!("seed {n}");
+    let mut next = |below: u32| {
+        n = n.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((n >> 33) % below as u64) as u32
+    };
+    let steps: u32 = std::env::var("KANADE_STEPS").ok().and_then(|s| s.parse().ok()).unwrap_or(1500);
+    use egui::Key::*;
+    let keys = [Delete, D, C, V, X, A, Z, Y, Q, Space, Home, ArrowUp, ArrowDown, ArrowLeft, ArrowRight, Escape, Enter, N, S, B, E, L, M, Tab, Num1, Num2, F2];
+    let mut changes = 0;
+    for step in 0..steps {
+        let any = pos2(next(1440) as f32, next(900) as f32);
+        let near = pos2((h.at.x + next(120) as f32 - 60.0).clamp(0.0, 1439.0), (h.at.y + next(80) as f32 - 40.0).clamp(0.0, 899.0));
+        let to = if next(3) == 0 { near } else { any };
+        h.keys = [Modifiers::NONE, Modifiers::NONE, Modifiers::NONE, Modifiers::COMMAND, Modifiers::SHIFT, Modifiers::ALT][next(6) as usize];
+        match next(20) {
+            0..7 => h.click(to),
+            7 => { h.click(to); h.click(to) }
+            8..13 => h.drag(any, to),
+            13 | 14 => { h.go(to); h.press(PointerButton::Secondary, true); h.press(PointerButton::Secondary, false) }
+            15 => { h.go(to); let e = Event::MouseWheel { unit: MouseWheelUnit::Line, delta: vec2(0.0, next(7) as f32 - 3.0), modifiers: h.keys, phase: TouchPhase::Move, source: MouseWheelSource::Wheel }; h.frame(vec![e]) }
+            16 => h.frame(vec![Event::Text(["a", "7", "-1", "é", " "][next(5) as usize].into())]),
+            _ => h.key(keys[next(keys.len() as u32) as usize], h.keys),
+        }
+        h.keys = Modifiers::NONE;
+        if next(4) == 0 { h.rest() }
+        if next(40) == 0 {
+            let tab = [Page::Roll, Page::Mixer, Page::Sound][next(3) as usize];
+            if let Some(s) = h.app.shown() { h.app.view(&s).tab = tab }
+        }
+        if h.app.shown().is_none() { h.app.create() }
+        if step % 50 == 0 {
+            for s in h.app.studio.workspace.songs() {
+                let p = s.project();
+                changes = changes.max(s.lock().revision());
+                check(&p).unwrap_or_else(|e| panic!("step {step} left a broken song: {e}"));
+            }
+        }
+    }
+    h.wait();
+    println!("{changes} changes, {} songs", h.app.studio.workspace.songs().len());
+    // Every step can be taken back, down to where the song began, and done again.
+    for s in h.app.studio.workspace.songs() {
+        let mut s = s.lock();
+        // The random keys may have left it in the middle of its history.
+        while s.redo().is_some() {}
+        let end = s.project().clone();
+        let mut back = 0;
+        while s.undo().is_some() { back += 1 }
+        while s.redo().is_some() { back -= 1 }
+        assert!(back == 0 && *s.project() == end, "undo and redo return to the same song");
+    }
+    assert!(h.app.studio.workspace.songs().iter().all(|s| s.project().mixer_track(MASTER).is_ok()));
+    drop(h);
+    let _ = std::fs::remove_dir_all(&folder);
+}

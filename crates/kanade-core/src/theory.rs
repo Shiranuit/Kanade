@@ -47,8 +47,8 @@ pub fn parse_note(text: &str) -> Result<u8> {
     if let Ok(n) = text.parse::<u8>() {
         return if n < 128 { Ok(n) } else { fail(format!("{n} is above the highest MIDI note, 127")) };
     }
-    if let Some((_, rest)) = parse_class(text) {
-        if let Ok(octave) = rest.parse::<i32>() {
+    if let Some((_, rest)) = parse_class(text)
+        && let Ok(octave) = rest.parse::<i32>() {
             // B#3 is C4 and Cb4 is B3, so count from the letter.
             let letter = parse_class(&text[..1]).map_or(0, |x| x.0) as i32;
             let shift: i32 = text[1..text.len() - rest.len()].chars().map(|c| if c == '#' || c == '♯' { 1 } else { -1 }).sum();
@@ -57,7 +57,6 @@ pub fn parse_note(text: &str) -> Result<u8> {
                 return Ok(n as u8);
             }
         }
-    }
     fail(format!("\"{text}\" is not a note. Write for example C4, F#3 or Bb5"))
 }
 
@@ -166,8 +165,17 @@ impl Key {
     }
     /// Is this key usually written with flats?
     pub fn flats(self) -> bool {
-        let minor = self.scale.steps().contains(&3) && !self.scale.steps().contains(&4);
-        let major = if minor { (self.root + 3) % 12 } else { self.root };
+        // The major key with the same notes, or for short scales with the closest ones.
+        let up = match self.scale {
+            Scale::Major | Scale::MajorPentatonic | Scale::WholeTone => 0,
+            Scale::Lydian => 7,
+            Scale::Mixolydian | Scale::Yo => 5,
+            Scale::Dorian => 10,
+            Scale::Minor | Scale::HarmonicMinor | Scale::MelodicMinor | Scale::MinorPentatonic | Scale::Blues | Scale::Hirajoshi => 3,
+            Scale::Phrygian | Scale::PhrygianDominant | Scale::In | Scale::Insen => 8,
+            Scale::Locrian => 1,
+        };
+        let major = (self.root + up) % 12;
         matches!(major, 5 | 10 | 3 | 8 | 1)
     }
     pub fn name(self) -> String {

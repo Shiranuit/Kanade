@@ -129,7 +129,7 @@ fn wav(data: &[u8], rate: u32, bits: u8, frames: u32, repeat: bool) -> Result<Ve
         f.extend(b"smpl");
         let period = 1_000_000_000 / rate;
         for v in [60, 0, 0, period, 60, 0, 0, 0, 1, 0, 0, 0, 0, frames - 1, 0, 0] {
-            f.extend((v as u32).to_le_bytes());
+            f.extend(v.to_le_bytes());
         }
     }
     f.extend(b"data");

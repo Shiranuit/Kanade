@@ -173,3 +173,11 @@ fn agents_work_on_different_songs_at_once() {
     assert_eq!(w.open(&file).unwrap().project().patterns, songs[1].project().patterns);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn keys_are_spelled_as_usual() {
+    use kanade_core::theory::Key;
+    for (key, flats) in [("D in", true), ("D minor", true), ("E minor", false), ("A minor", false), ("G phrygian", true), ("E phrygian", false), ("Bb major", true), ("D major", false), ("C dorian", true), ("D yo", false)] {
+        assert_eq!(Key::parse(key).unwrap().flats(), flats, "{key}");
+    }
+}

@@ -523,7 +523,6 @@ impl Project {
         let id = self.new_id();
         let effects = &mut self.mixer_track_mut(track)?.effects;
         let at = at.unwrap_or(effects.len()).min(effects.len());
-        // Reverb and delay are mostly used beside the dry sound.
         effects.insert(at, Effect { id, enabled: true, mix: 1.0, kind: Arc::new(kind) });
         Ok(id)
     }
@@ -587,11 +586,10 @@ impl Project {
             }
         }
         for c in &mut self.clips {
-            if let Content::Audio { output, .. } = &mut c.content {
-                if *output == id {
+            if let Content::Audio { output, .. } = &mut c.content
+                && *output == id {
                     *output = next;
                 }
-            }
         }
         self.tidy();
         Ok(())

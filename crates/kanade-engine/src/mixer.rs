@@ -71,6 +71,8 @@ pub struct Mixer {
     /// The next note to start.
     next: usize,
     active: Vec<Active>,
+    /// Playing starts here: notes that began earlier and still last are to start too.
+    catch_up: bool,
     buffers: Vec<[[f32; BLOCK]; 2]>,
     scratch: [[f32; BLOCK]; 2],
     dry: [[f32; BLOCK]; 2],
@@ -89,6 +91,7 @@ impl Mixer {
             position: 0,
             next: 0,
             active: Vec::with_capacity(ACTIVE),
+            catch_up: true,
             buffers: vec![[[0.0; BLOCK]; 2]; SLOTS / 8],
             scratch: [[0.0; BLOCK]; 2],
             dry: [[0.0; BLOCK]; 2],
@@ -155,6 +158,7 @@ impl Mixer {
 
     pub fn stop(&mut self) {
         self.playing = false;
+        self.catch_up = true;
         self.release(0);
     }
 
@@ -169,6 +173,7 @@ impl Mixer {
     pub fn seek(&mut self, sample: i64) {
         self.release(0);
         self.position = sample.max(0);
+        self.catch_up = true;
         self.next = self.plan.as_ref().map_or(0, |p| p.notes.partition_point(|n| n.start < self.position));
     }
 
@@ -325,13 +330,23 @@ impl Mixer {
     fn notes(&mut self, plan: &Plan, end: i64) {
         let (units, start) = (&mut self.units, self.position);
         self.active.retain(|a| {
-            if a.end < end {
-                if let Some(Some(u)) = units.get_mut(a.unit as usize) {
+            if a.end < end
+                && let Some(Some(u)) = units.get_mut(a.unit as usize) {
                     u.event((a.end - start).max(0) as usize, Event::Off { pitch: a.pitch, id: a.id });
                 }
-            }
             a.end >= end
         });
+        if std::mem::take(&mut self.catch_up) {
+            let least = start + (self.rate * 0.05) as i64;
+            for n in plan.notes[..self.next.min(plan.notes.len())].iter().filter(|n| n.start < start && n.end > least) {
+                if self.active.len() == ACTIVE {
+                    break;
+                }
+                let Some(Some(u)) = units.get_mut(n.unit as usize) else { continue };
+                u.event(0, Event::On { pitch: n.pitch, velocity: n.velocity, id: n.id });
+                self.active.push(Active { end: n.end, unit: n.unit, pitch: n.pitch, id: n.id });
+            }
+        }
         while let Some(n) = plan.notes.get(self.next).filter(|n| n.start < end) {
             self.next += 1;
             let Some(Some(u)) = units.get_mut(n.unit as usize) else { continue };

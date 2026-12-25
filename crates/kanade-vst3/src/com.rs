@@ -22,7 +22,7 @@ pub fn write_utf16(text: &str, out: &mut [TChar]) {
 }
 
 pub fn read_utf16(text: &[TChar]) -> String {
-    let units: Vec<u16> = text.iter().map(|&c| c as u16).take_while(|&c| c != 0).collect();
+    let units: Vec<u16> = text.iter().copied().take_while(|&c| c != 0).collect();
     String::from_utf16_lossy(&units)
 }
 
@@ -128,6 +128,12 @@ impl EventList {
     }
 }
 
+impl Default for EventList {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Class for EventList {
     type Interfaces = (IEventList,);
 }
@@ -230,6 +236,12 @@ impl ParamChanges {
                 points.push((offset, value));
             }
         }
+    }
+}
+
+impl Default for ParamChanges {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

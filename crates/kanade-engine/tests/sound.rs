@@ -262,3 +262,13 @@ fn missing_files_and_plugins_are_reported_not_fatal() {
     assert_eq!(r.problems.len(), 2, "{:?}", r.problems);
     assert!(render(&Project::default(), Box::new(NoPlugins), &Request::default(), |_| true).is_err());
 }
+
+#[test]
+fn playing_from_the_middle_of_a_note_still_plays_it() {
+    let p = synth(plain(), 57, 0.0, 2.0);
+    let r = render(&p, Box::new(NoPlugins), &Request { rate: RATE, range: Some((1.0, 4.0)), ..Default::default() }, |_| true).unwrap();
+    let x = &r.sound[0];
+    let second = RATE as usize;
+    assert!(rms(&x[second / 10..second * 9 / 10]) > 0.05);
+    assert!(rms(&x[second * 3 / 2..second * 2]) < 1e-4, "and it ends when it should");
+}

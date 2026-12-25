@@ -827,7 +827,7 @@ impl Server {
     #[tool(description = "Everything in a song: instruments, patterns, playlist, mixer, automation, with their numbers. Notes: pattern_read", annotations(read_only_hint = true))]
     async fn song_read(&self, Parameters(a): Parameters<Only>, call: Call) -> Out {
         self.run(call, move |s, _| {
-            let mut t = text::overview(&*s.song(a.song)?.project());
+            let mut t = text::overview(&s.song(a.song)?.project());
             if let Some(l) = s.running(a.song) {
                 let st = l.status();
                 if !st.problems.is_empty() {
@@ -1608,7 +1608,7 @@ impl Server {
             if a.path.exists() {
                 return fail(format!("{} exists already. Choose another name", a.path.display()));
             }
-            std::fs::write(&a.path, midi::write(&*s.song(a.song)?.project()))?;
+            std::fs::write(&a.path, midi::write(&s.song(a.song)?.project()))?;
             Ok(format!("Wrote {}", a.path.display()).into())
         })
         .await
