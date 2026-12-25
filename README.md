@@ -2,11 +2,12 @@
 
 A music studio that people and AI assistants can use together. *Kanade* (奏で) is Japanese for "playing music".
 
-**Status:** early development. The song model and the VST3 host work; the audio engine, window and MCP server are next.
+**Status:** early development. The song model, audio engine and VST3 host work. Joining plugins to the engine, the MCP server and the window are next.
 
 | Crate | What it does |
 |---|---|
-| `kanade-core` | Songs, undo history, music theory, MIDI and `.kanade` files |
+| `kanade-core` | Songs, undo history, music theory, MIDI and `.kanade` files. Several songs can be open and edited at once |
+| `kanade-engine` | Instruments, effects and mixer, played live or written to memory |
 | `kanade-vst3` | Loads VST3 plugins, plays them, saves their settings and opens their windows |
 
 ## Try the plugin host (Windows)

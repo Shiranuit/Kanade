@@ -1,0 +1,264 @@
+//! Checks what comes out, not how it is made.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use kanade_core::*;
+use kanade_engine::*;
+
+const RATE: u32 = 48000;
+
+fn wav(name: &str, rate: u32, data: &[f32]) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("kanade-{}-{name}.wav", std::process::id()));
+    let bytes: Vec<u8> = data.iter().flat_map(|x| x.to_le_bytes()).collect();
+    let mut f = b"RIFF".to_vec();
+    f.extend((36 + bytes.len() as u32).to_le_bytes());
+    f.extend(b"WAVEfmt \x10\0\0\0\x03\0\x01\0");
+    f.extend(rate.to_le_bytes());
+    f.extend((rate * 4).to_le_bytes());
+    f.extend([4, 0, 32, 0]);
+    f.extend(b"data");
+    f.extend((bytes.len() as u32).to_le_bytes());
+    f.extend(bytes);
+    std::fs::write(&path, f).unwrap();
+    path
+}
+
+fn sine(rate: u32, hz: f32, seconds: f32, level: f32) -> Vec<f32> {
+    (0..(rate as f32 * seconds) as usize).map(|i| (i as f64 * hz as f64 * std::f64::consts::TAU / rate as f64).sin() as f32 * level).collect()
+}
+
+/// A song with one recording from beat 0 on its own mixer track. 60 bpm, so beats are seconds.
+fn with_audio(path: PathBuf, beats: f64) -> (Project, Id) {
+    let mut p = Project { tempo: vec![TempoPoint { beat: 0.0, bpm: 60.0 }], ..Default::default() };
+    let (track, out) = (p.add_track("Audio"), p.add_mixer_track("Audio"));
+    p.add_clip(track, 0.0, beats, Content::Audio { path, seconds: beats, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, output: out, semitones: 0.0 }).unwrap();
+    (p, out)
+}
+
+fn play(p: &Project) -> Rendered {
+    let r = render(p, Box::new(NoPlugins), &Request { rate: RATE, ..Default::default() }, |_| true).unwrap();
+    assert_eq!(r.problems, Vec::<String>::new());
+    r
+}
+
+fn peak(x: &[f32]) -> f32 {
+    x.iter().fold(0.0, |a, b| a.max(b.abs()))
+}
+fn rms(x: &[f32]) -> f32 {
+    (x.iter().map(|x| x * x).sum::<f32>() / x.len() as f32).sqrt()
+}
+fn level(x: &[f32], hz: f32) -> f32 {
+    let (mut a, mut b) = (0f64, 0f64);
+    for (i, v) in x.iter().enumerate() {
+        let w = i as f64 * hz as f64 * std::f64::consts::TAU / RATE as f64;
+        a += *v as f64 * w.cos();
+        b += *v as f64 * w.sin();
+    }
+    (2.0 * (a * a + b * b).sqrt() / x.len() as f64) as f32
+}
+fn near(a: f32, b: f32, by: f32, what: &str) {
+    assert!((a - b).abs() <= by, "{what}: got {a}, expected {b} within {by}");
+}
+
+fn synth(spec: Synth, pitch: u8, start: f64, length: f64) -> Project {
+    let mut p = Project { tempo: vec![TempoPoint { beat: 0.0, bpm: 60.0 }], ..Default::default() };
+    let c = p.add_channel("Synth", Instrument::Synth(spec));
+    let q = p.add_pattern("P", 4.0);
+    p.pattern_mut(q).unwrap().notes.push(Note { channel: c, start, length, pitch, velocity: 127 });
+    let t = p.add_track("T");
+    p.add_clip(t, 0.0, 4.0, Content::Pattern { pattern: q }).unwrap();
+    p
+}
+
+fn plain() -> Synth {
+    let e = Envelope { attack: 0.0005, decay: 0.1, sustain: 1.0, release: 0.02 };
+    Synth { wave: Wave::Sine, blend: 0.0, voices: 1, detune: 0.0, cutoff_hz: 20000.0, resonance: 0.0, filter_octaves: 0.0, filter: e, amp: e, ..Default::default() }
+}
+
+#[test]
+fn recordings_come_out_untouched_and_on_time() {
+    let mut data = sine(RATE, 440.0, 1.0, 0.5);
+    data[0] = 0.9;
+    let (p, _) = with_audio(wav("same", RATE, &data), 1.0);
+    let r = play(&p);
+    let worst = (0..RATE as usize - 200).map(|i| (r.sound[0][i] - data[i]).abs()).fold(0.0, f32::max);
+    assert!(worst < 1e-6, "differs by {worst}");
+    assert_eq!(r.sound[0], r.sound[1]);
+}
+
+#[test]
+fn other_sample_rates_are_converted_cleanly() {
+    let (p, _) = with_audio(wav("cd", 44100, &sine(44100, 5000.0, 1.0, 0.5)), 1.0);
+    let x = &play(&p).sound[0][4800..43200].to_vec();
+    near(level(x, 5000.0), 0.5, 0.002, "level");
+    let want = level(x, 5000.0) / 2f32.sqrt();
+    near(rms(x), want, 0.0005, "nothing but the tone");
+}
+
+#[test]
+fn notes_start_and_stop_on_the_exact_sample() {
+    let r = play(&synth(plain(), 69, 1.0, 1.0));
+    let x = &r.sound[0];
+    assert_eq!(peak(&x[..RATE as usize]), 0.0);
+    assert!(peak(&x[RATE as usize..RATE as usize + 100]) > 0.01);
+    near(level(&x[52800..91200], 440.0), 0.32, 0.01, "A4 is 440 Hz");
+    assert!(peak(&x[RATE as usize * 2 + 4800..]) < 0.001, "ends after its release");
+}
+
+#[test]
+fn live_playback_equals_export() {
+    let mut p = synth(Synth::default(), 57, 0.0, 2.5);
+    let t = p.channels[0].output;
+    p.add_effect(t, EffectKind::preset("reverb").unwrap(), None).unwrap();
+    p.add_effect(MASTER, EffectKind::preset("compressor").unwrap(), None).unwrap();
+    let file = play(&p).sound;
+    let mut b = Builder::new(RATE, Box::new(NoPlugins), false);
+    let mut m = Mixer::new(RATE);
+    m.swap(b.plan(&p));
+    m.play();
+    let (mut l, mut r) = (vec![0.0; RATE as usize * 3], vec![0.0; RATE as usize * 3]);
+    // Sound cards ask for odd sizes, and edits arrive at any time.
+    for (i, (l, r)) in l.chunks_mut(441).zip(r.chunks_mut(441)).enumerate() {
+        if i % 50 == 7 {
+            m.swap(b.plan(&p));
+        }
+        m.process(l, r);
+    }
+    let worst = l.iter().zip(&file[0]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    assert!(worst < 0.004, "differs by {worst}");
+    assert!(peak(&l) > 0.05);
+}
+
+#[test]
+fn sampler_pitches_and_chooses_zones() {
+    let mut p = synth(plain(), 72, 0.0, 1.0);
+    let zone = |name: &str, hz, low, high| Zone { path: wav(name, RATE, &sine(RATE, hz, 2.0, 0.5)), root: 60.0, low_key: low, high_key: high, ..Default::default() };
+    p.channels[0].instrument = Arc::new(Instrument::Sampler { zones: vec![zone("low", 300.0, 0, 65), zone("high", 500.0, 66, 127)], envelope: Envelope::default() });
+    let x = &play(&p).sound[0][9600..38400].to_vec();
+    near(level(x, 1000.0), 0.5, 0.01, "an octave up");
+    assert!(level(x, 600.0) < 0.001, "the other zone stays silent");
+}
+
+#[test]
+fn mute_solo_sends_and_groups() {
+    let (mut p, a) = with_audio(wav("a", RATE, &sine(RATE, 500.0, 1.0, 0.2)), 1.0);
+    let (b, hall) = (p.add_mixer_track("B"), p.add_mixer_track("Hall"));
+    let track = p.add_track("B");
+    p.add_clip(track, 0.0, 1.0, Content::Audio { path: wav("b", RATE, &sine(RATE, 900.0, 1.0, 0.2)), seconds: 1.0, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, output: b, semitones: 0.0 }).unwrap();
+    for t in [a, b] {
+        p.mixer_track_mut(t).unwrap().sends.push(Send { to: hall, gain_db: -6.0206 });
+    }
+    let hear = |p: &Project| {
+        let x = play(p).sound[0][4800..43200].to_vec();
+        (level(&x, 500.0), level(&x, 900.0))
+    };
+    let (x, y) = hear(&p);
+    near(x, 0.3, 0.001, "dry and half through the send");
+    near(y, 0.3, 0.001, "both tracks");
+    let mut q = p.clone();
+    q.mixer_track_mut(a).unwrap().solo = true;
+    let (x, y) = hear(&q);
+    near(x, 0.3, 0.001, "solo keeps its own send");
+    near(y, 0.0, 0.001, "and silences the other");
+    let mut q = p.clone();
+    q.mixer_track_mut(hall).unwrap().solo = true;
+    near(hear(&q).0, 0.1, 0.001, "soloing the hall plays only what reaches it");
+    let mut q = p.clone();
+    q.tracks[0].mute = true;
+    near(hear(&q).0, 0.0, 0.001, "muted playlist track");
+}
+
+#[test]
+fn delays_inside_effects_are_evened_out() {
+    // The same sound on two tracks, one through a limiter that is late but does nothing.
+    let click: Vec<f32> = (0..RATE).map(|i| if i == 1000 { 0.25 } else { 0.0 }).collect();
+    let (mut p, a) = with_audio(wav("click", RATE, &click), 1.0);
+    let b = p.add_mixer_track("B");
+    let Content::Audio { path, .. } = p.clips[0].content.clone() else { panic!() };
+    let t = p.add_track("B");
+    p.add_clip(t, 0.0, 1.0, Content::Audio { path, seconds: 1.0, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, output: b, semitones: 0.0 }).unwrap();
+    let e = p.add_effect(a, EffectKind::preset("limiter").unwrap(), None).unwrap();
+    let x = &play(&p).sound[0];
+    near(x[1000], 0.5, 1e-4, "both clicks land together, on time");
+    assert!(x.iter().enumerate().all(|(i, v)| i == 1000 || v.abs() < 1e-4));
+    p.effect_mut(e).unwrap().mix = 0.5;
+    near(play(&p).sound[0][1000], 0.5, 1e-4, "also when mixed with the untouched sound");
+}
+
+#[test]
+fn limiter_holds_its_ceiling() {
+    // Loud bursts, and a tone whose real peaks fall between samples.
+    let data: Vec<f32> = (0..RATE).map(|i| { let t = i as f32 / RATE as f32; (t * 12000.0 * 6.283185 + 0.785).sin() * if (t * 7.0).fract() < 0.3 { 0.95 } else { 0.2 } }).collect();
+    let (mut p, _) = with_audio(wav("loud", RATE, &data), 1.0);
+    p.add_effect(MASTER, EffectKind::Limiter { gain_db: 9.0, ceiling_db: -1.0, release_ms: 80.0 }, None).unwrap();
+    let x = &play(&p).sound[0];
+    let fine = kanade_engine::sample::resample(x, RATE, RATE * 4);
+    let (top, real) = (db(peak(x)), db(peak(&fine)));
+    assert!(top <= -1.0 && real <= -0.9, "samples reach {top} dB, the real wave {real} dB");
+    assert!(real > -2.5, "but it is not needlessly quiet: {real} dB");
+}
+
+#[test]
+fn eq_and_compressor_do_what_their_numbers_say() {
+    let bands = vec![Band { shape: Shape::Bell, hz: 1000.0, gain_db: 6.0, q: 1.0 }, Band { shape: Shape::LowCut, hz: 200.0, gain_db: 0.0, q: 0.7 }];
+    for hz in [100.0, 1000.0, 3000.0] {
+        let (mut p, a) = with_audio(wav(&format!("eq{hz}"), RATE, &sine(RATE, hz, 1.0, 0.1)), 1.0);
+        p.add_effect(a, EffectKind::Eq { bands: bands.clone() }, None).unwrap();
+        let x = &play(&p).sound[0][9600..43200].to_vec();
+        near(db(level(x, hz) / 0.1), dsp::eq_response(&bands, hz, RATE as f32), 0.05, "EQ as drawn");
+    }
+    // A square wave has a steady level: -6 dB in, threshold -18, ratio 4: 9 dB down.
+    let square: Vec<f32> = (0..RATE).map(|i| if i / 48 % 2 == 0 { 0.5 } else { -0.5 }).collect();
+    let (mut p, a) = with_audio(wav("square", RATE, &square), 1.0);
+    p.add_effect(a, EffectKind::Compressor { threshold_db: -18.0, ratio: 4.0, attack_ms: 5.0, release_ms: 50.0, knee_db: 0.0, makeup_db: 0.0 }, None).unwrap();
+    near(db(rms(&play(&p).sound[0][24000..43200])), -15.0, 0.15, "compressed level");
+}
+
+#[test]
+fn reverb_fades_in_the_time_it_says() {
+    let mut data = vec![0.0; RATE as usize / 4];
+    data[..2400].copy_from_slice(&sine(RATE, 700.0, 0.05, 0.8));
+    let (mut p, a) = with_audio(wav("verb", RATE, &data), 0.25);
+    p.add_effect(a, EffectKind::Reverb { size: 2.0, damping: 0.0, predelay_ms: 0.0, low_cut_hz: 0.0, width: 1.0 }, None).unwrap();
+    let x = &play(&p).sound[0];
+    let at = |s: f32| db(rms(&x[(s * RATE as f32) as usize..][..9600]));
+    near((at(0.4) - at(1.4)) * 2.0, 60.0, 9.0, "dB lost in 2 seconds");
+}
+
+#[test]
+fn automation_loops_and_edits_while_playing() {
+    let (mut p, a) = with_audio(wav("long", RATE, &vec![0.5; RATE as usize * 2]), 2.0);
+    p.automation.push(Automation { id: 99, target: Target::TrackGain { track: a }, points: vec![(0.5, 0.0), (1.5, -20.0)] });
+    let x = &play(&p).sound[0];
+    near(db(x[RATE as usize] / 0.5), -10.0, 0.1, "half way down");
+    near(db(x[RATE as usize * 7 / 4] / 0.5), -20.0, 0.1, "at the end");
+    p.automation.clear();
+
+    p.loop_range = Some((0.5, 1.0));
+    let mut b = Builder::new(RATE, Box::new(NoPlugins), false);
+    let mut m = Mixer::new(RATE);
+    m.swap(b.plan(&p));
+    m.play();
+    let (mut l, mut r) = (vec![0.0; 1000], vec![0.0; 1000]);
+    for _ in 0..200 {
+        m.process(&mut l, &mut r);
+    }
+    assert!((24000..48000).contains(&m.position()), "stays inside the loop: {}", m.position());
+    // Turning a track down while it plays glides instead of clicking.
+    p.mixer_track_mut(a).unwrap().gain_db = -96.0;
+    m.swap(b.plan(&p));
+    let before = l[999];
+    m.process(&mut l, &mut r);
+    let step = l.iter().fold((before, 0f32), |(old, most), x| (*x, most.max((x - old).abs()))).1;
+    assert!(step < 0.01 && l[999] == 0.0, "largest jump {step}, end {}", l[999]);
+}
+
+#[test]
+fn missing_files_and_plugins_are_reported_not_fatal() {
+    let (mut p, a) = with_audio("C:/nowhere/x.wav".into(), 1.0);
+    p.add_effect(a, EffectKind::Plugin(PluginRef { path: "C:/x.vst3".into(), class: "00".into(), name: "Ozone 11".into(), state: Default::default() }), None).unwrap();
+    let r = render(&p, Box::new(NoPlugins), &Request::default(), |_| true).unwrap();
+    assert_eq!(r.problems.len(), 2, "{:?}", r.problems);
+    assert!(render(&Project::default(), Box::new(NoPlugins), &Request::default(), |_| true).is_err());
+}

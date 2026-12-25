@@ -1,0 +1,111 @@
+//! All songs that are open. Each has its own lock, so work on one never waits for another.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard, RwLock};
+
+use crate::{Error, Project, Result, Session, fail, file};
+
+pub type SongId = u32;
+
+pub struct Song {
+    pub id: SongId,
+    session: Mutex<Session>,
+}
+
+impl Song {
+    /// The song and its history, for as long as the guard lives. Keep that short.
+    pub fn lock(&self) -> MutexGuard<'_, Session> {
+        // A panic elsewhere leaves the last complete version in place, so it is safe to go on.
+        self.session.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    /// The song as it is now. Cheap, and free of any lock.
+    pub fn project(&self) -> Arc<Project> {
+        self.lock().project().clone()
+    }
+}
+
+pub struct Workspace {
+    songs: RwLock<(SongId, Vec<Arc<Song>>)>,
+    /// Where packed samples are unpacked.
+    cache: PathBuf,
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (a.canonicalize(), b.canonicalize()) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a == b,
+    }
+}
+
+impl Workspace {
+    pub fn new(cache: PathBuf) -> Self {
+        Self { songs: RwLock::new((1, vec![])), cache }
+    }
+
+    fn add(&self, project: Project, path: Option<PathBuf>) -> Arc<Song> {
+        let mut songs = self.songs.write().unwrap_or_else(|e| e.into_inner());
+        // Checked again under the lock: two agents may open the same file at once.
+        if let Some(s) = path.as_ref().and_then(|p| songs.1.iter().find(|s| s.lock().path.as_ref().is_some_and(|q| same_file(p, q)))) {
+            return s.clone();
+        }
+        let song = Arc::new(Song { id: songs.0, session: Mutex::new(Session::new(project, path)) });
+        songs.0 += 1;
+        songs.1.push(song.clone());
+        song
+    }
+
+    pub fn create(&self, project: Project) -> Arc<Song> {
+        self.add(project, None)
+    }
+
+    /// Opens a file. A song that is already open is shared rather than opened twice.
+    pub fn open(&self, path: &Path) -> Result<Arc<Song>> {
+        if let Some(s) = self.songs().into_iter().find(|s| s.lock().path.as_ref().is_some_and(|q| same_file(path, q))) {
+            return Ok(s);
+        }
+        // Every file unpacks into its own folder, even when two songs have the same name.
+        let full = path.canonicalize().map_err(|e| Error(format!("Could not open {}: {e}", path.display())))?;
+        let key = full.to_string_lossy().bytes().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ b as u64).wrapping_mul(0x100_0000_01b3));
+        let project = file::load(path, &self.cache.join(format!("{key:016x}")))?;
+        Ok(self.add(project, Some(path.to_owned())))
+    }
+
+    pub fn songs(&self) -> Vec<Arc<Song>> {
+        self.songs.read().unwrap_or_else(|e| e.into_inner()).1.clone()
+    }
+
+    pub fn song(&self, id: SongId) -> Result<Arc<Song>> {
+        let songs = self.songs();
+        match songs.iter().find(|s| s.id == id) {
+            Some(s) => Ok(s.clone()),
+            None if songs.is_empty() => fail("No song is open"),
+            None => fail(format!("There is no open song {id}. Open: {}", songs.iter().map(|s| format!("{} ({})", s.id, s.project().name)).collect::<Vec<_>>().join(", "))),
+        }
+    }
+
+    /// Saves where it was saved before, or to `path`.
+    pub fn save(&self, id: SongId, path: Option<&Path>, collect: bool) -> Result<PathBuf> {
+        let song = self.song(id)?;
+        // Looked up before locking this song, so that two saves can never wait for each other.
+        let others: Vec<(SongId, PathBuf)> = self.songs().iter().filter(|s| s.id != id).filter_map(|s| Some((s.id, s.lock().path.clone()?))).collect();
+        let mut session = song.lock();
+        let Some(path) = path.map(Path::to_owned).or_else(|| session.path.clone()) else { return fail("This song has never been saved, so it needs a file name") };
+        if let Some((other, _)) = others.iter().find(|(_, q)| same_file(&path, q)) {
+            return fail(format!("{} is open as song {other}. Choose another file name", path.display()));
+        }
+        file::save(session.project(), &path, collect)?;
+        session.path = Some(path.clone());
+        session.mark_saved();
+        Ok(path)
+    }
+
+    /// Closes a song. With unsaved changes this needs `discard`.
+    pub fn close(&self, id: SongId, discard: bool) -> Result<()> {
+        let song = self.song(id)?;
+        if song.lock().is_dirty() && !discard {
+            return fail(format!("\"{}\" has unsaved changes", song.project().name));
+        }
+        self.songs.write().unwrap_or_else(|e| e.into_inner()).1.retain(|s| s.id != id);
+        Ok(())
+    }
+}

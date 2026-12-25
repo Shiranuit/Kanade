@@ -1,0 +1,175 @@
+//! Recordings: reading files and bringing them to the engine's rate.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use kanade_core::{Error, Result, fail};
+use symphonia::core::codecs::audio::AudioDecoderOptions;
+use symphonia::core::errors::Error as Decode;
+use symphonia::core::formats::{TrackType, probe::Hint};
+use symphonia::core::io::MediaSourceStream;
+
+/// A recording in memory. Mono files share one buffer for both sides.
+#[derive(Debug, Clone)]
+pub struct Sample {
+    pub rate: u32,
+    pub left: Arc<[f32]>,
+    pub right: Arc<[f32]>,
+}
+
+impl Sample {
+    pub fn len(&self) -> usize {
+        self.left.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.left.is_empty()
+    }
+    pub fn seconds(&self) -> f64 {
+        self.len() as f64 / self.rate as f64
+    }
+
+    pub fn read(path: &Path) -> Result<Self> {
+        let bad = |e: &dyn std::fmt::Display| Error(format!("Could not read {}: {e}", path.display()));
+        let file = std::fs::File::open(path).map_err(|e| bad(&e))?;
+        let mut hint = Hint::new();
+        if let Some(e) = path.extension().and_then(|e| e.to_str()) {
+            hint.with_extension(e);
+        }
+        let stream = MediaSourceStream::new(Box::new(file), Default::default());
+        let mut format = symphonia::default::get_probe().probe(&hint, stream, Default::default(), Default::default()).map_err(|e| bad(&e))?;
+        let track = format.default_track(TrackType::Audio).ok_or_else(|| bad(&"it has no sound"))?;
+        let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or_else(|| bad(&"it has no sound"))?;
+        let mut decoder = symphonia::default::get_codecs().make_audio_decoder(params, &AudioDecoderOptions::default()).map_err(|e| bad(&e))?;
+        let id = track.id;
+        let (mut left, mut right, mut block, mut rate, mut stereo) = (vec![], vec![], Vec::<f32>::new(), 0, false);
+        loop {
+            let packet = match format.next_packet() {
+                Ok(Some(p)) => p,
+                // A cut-off file still gives what it has.
+                Ok(None) | Err(Decode::IoError(_)) => break,
+                Err(e) => return Err(bad(&e)),
+            };
+            if packet.track_id != id {
+                continue;
+            }
+            match decoder.decode(&packet) {
+                Ok(audio) => {
+                    rate = audio.spec().rate();
+                    let channels = audio.spec().channels().count().max(1);
+                    stereo |= channels > 1;
+                    block.resize(audio.samples_interleaved(), 0.0);
+                    audio.copy_to_slice_interleaved(&mut block);
+                    for frame in block.chunks_exact(channels) {
+                        left.push(frame[0]);
+                        right.push(frame[channels.min(2) - 1]);
+                    }
+                }
+                Err(Decode::DecodeError(_)) => continue,
+                Err(e) => return Err(bad(&e)),
+            }
+        }
+        if left.is_empty() || rate == 0 {
+            return fail(format!("{} contains no sound", path.display()));
+        }
+        let left: Arc<[f32]> = left.into();
+        let right = if stereo { right.into() } else { left.clone() };
+        Ok(Self { rate, left, right })
+    }
+
+    pub fn at_rate(self, rate: u32) -> Self {
+        if rate == self.rate {
+            return self;
+        }
+        let left: Arc<[f32]> = resample(&self.left, self.rate, rate).into();
+        let right = if Arc::ptr_eq(&self.left, &self.right) { left.clone() } else { resample(&self.right, self.rate, rate).into() };
+        Self { rate, left, right }
+    }
+
+    /// Lowest and highest value in each of `count` equal parts, for drawing.
+    pub fn peaks(&self, count: usize) -> Vec<(f32, f32)> {
+        let n = self.len();
+        (0..count)
+            .map(|i| {
+                let (a, b) = (i * n / count, ((i + 1) * n / count).max(i * n / count + 1).min(n));
+                self.left[a..b].iter().chain(&self.right[a..b]).fold((0f32, 0f32), |m, x| (m.0.min(*x), m.1.max(*x)))
+            })
+            .collect()
+    }
+}
+
+/// Changes the sample rate with a windowed-sinc filter (about 90 dB clean).
+pub fn resample(x: &[f32], from: u32, to: u32) -> Vec<f32> {
+    const HALF: usize = 24;
+    const PHASES: usize = 512;
+    let ratio = to as f64 / from as f64;
+    let cutoff = ratio.min(1.0) * 0.97;
+    // Going down needs a wider filter to keep the removed treble from folding back.
+    let half = (HALF as f64 / ratio.min(1.0)).ceil() as usize;
+    let bessel = |x: f64| (1..25).fold((1.0, 1.0), |(sum, term): (f64, f64), k| { let t = term * (x / 2.0 / k as f64).powi(2); (sum + t, t) }).0;
+    let table: Vec<f32> = (0..=PHASES)
+        .flat_map(|p| {
+            (0..2 * half).map(move |i| (p, i))
+        })
+        .map(|(p, i)| {
+            let t = i as f64 - (half as f64 - 1.0) - p as f64 / PHASES as f64;
+            let sinc = if t.abs() < 1e-9 { cutoff } else { (std::f64::consts::PI * t * cutoff).sin() / (std::f64::consts::PI * t) };
+            let w = (1.0 - (t / half as f64).powi(2)).max(0.0).sqrt();
+            (sinc * bessel(9.0 * w) / bessel(9.0)) as f32
+        })
+        .collect();
+    let out = (x.len() as f64 * ratio).ceil() as usize;
+    (0..out)
+        .map(|n| {
+            let pos = n as f64 / ratio;
+            let base = pos.floor() as isize;
+            let phase = (pos - base as f64) * PHASES as f64;
+            let (p, f) = (phase as usize, phase.fract() as f32);
+            let (a, b) = (&table[p * 2 * half..(p + 1) * 2 * half], &table[(p + 1).min(PHASES) * 2 * half..][..2 * half]);
+            let first = base - (half as isize - 1);
+            let mut sum = 0.0;
+            for i in 0..2 * half {
+                if let Some(v) = usize::try_from(first + i as isize).ok().and_then(|k| x.get(k)) {
+                    sum += v * (a[i] + (b[i] - a[i]) * f);
+                }
+            }
+            sum
+        })
+        .collect()
+}
+
+/// Recordings and sound fonts already loaded, at one rate. They stay loaded, so nothing is freed while playing.
+pub struct Library {
+    pub rate: u32,
+    samples: HashMap<PathBuf, Arc<Sample>>,
+    fonts: HashMap<PathBuf, Arc<rustysynth::SoundFont>>,
+}
+
+impl Library {
+    pub fn new(rate: u32) -> Self {
+        Self { rate, samples: HashMap::new(), fonts: HashMap::new() }
+    }
+    pub fn sample(&mut self, path: &Path) -> Result<Arc<Sample>> {
+        if let Some(s) = self.samples.get(path) {
+            return Ok(s.clone());
+        }
+        let s = Arc::new(Sample::read(path)?.at_rate(self.rate));
+        self.samples.insert(path.to_owned(), s.clone());
+        Ok(s)
+    }
+    pub fn font(&mut self, path: &Path) -> Result<Arc<rustysynth::SoundFont>> {
+        if let Some(s) = self.fonts.get(path) {
+            return Ok(s.clone());
+        }
+        let file = std::fs::File::open(path).map_err(|e| Error(format!("Could not open {}: {e}", path.display())))?;
+        let font = rustysynth::SoundFont::new(&mut std::io::BufReader::new(file)).map_err(|e| Error(format!("{} is not a usable SoundFont: {e:?}", path.display())))?;
+        let font = Arc::new(font);
+        self.fonts.insert(path.to_owned(), font.clone());
+        Ok(font)
+    }
+    /// Forgets a file, so the next use reads it again.
+    pub fn forget(&mut self, path: &Path) {
+        self.samples.remove(path);
+        self.fonts.remove(path);
+    }
+}

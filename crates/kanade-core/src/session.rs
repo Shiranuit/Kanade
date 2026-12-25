@@ -5,10 +5,11 @@ use std::sync::Arc;
 
 use crate::{Project, Result};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Author {
     User,
-    Assistant,
+    /// An agent, by the name it gave when it connected.
+    Agent(Arc<str>),
 }
 
 #[derive(Debug, Clone)]

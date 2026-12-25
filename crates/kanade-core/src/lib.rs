@@ -6,9 +6,11 @@ pub mod model;
 pub mod notation;
 pub mod session;
 pub mod theory;
+pub mod workspace;
 
 pub use model::*;
 pub use session::{Author, Session};
+pub use workspace::{Song, SongId, Workspace};
 
 /// A failure in plain words, ready to show to a person.
 #[derive(Debug, Clone, PartialEq)]

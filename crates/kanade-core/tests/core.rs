@@ -57,7 +57,7 @@ fn drums_and_bad_text() {
 #[test]
 fn undo_redo_and_failed_edits() {
     let mut s = Session::new(demo(), None);
-    s.edit(Author::Assistant, "Tempo", |p| { p.tempo[0].bpm = 90.0; Ok(()) }).unwrap();
+    s.edit(Author::Agent("Composer".into()), "Tempo", |p| { p.tempo[0].bpm = 90.0; Ok(()) }).unwrap();
     assert!(s.is_dirty());
     let before = s.revision();
     assert!(s.edit(Author::User, "Bad", |p| { p.name = "x".into(); p.channel(999).map(|_| ()) }).is_err());
@@ -132,5 +132,44 @@ fn files_keep_everything() {
     assert!(file::save(&p, &file, true).is_err(), "missing samples are reported");
     std::fs::write(&file, b"garbage").unwrap();
     assert!(file::load(&file, &dir).is_err());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn agents_work_on_different_songs_at_once() {
+    let dir = std::env::temp_dir().join(format!("kanade-many-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let w = Arc::new(Workspace::new(dir.join("cache")));
+    let songs: Vec<_> = (0..4).map(|i| w.create(Project { name: format!("Song {i}"), ..demo() })).collect();
+    // Song 0 stays locked the whole time; the others must not notice.
+    let held = songs[0].lock();
+    let threads: Vec<_> = songs[1..]
+        .iter()
+        .map(|s| {
+            let (w, id) = (w.clone(), s.id);
+            std::thread::spawn(move || {
+                let me = Author::Agent(format!("Agent {id}").into());
+                for i in 0..100 {
+                    w.song(id).unwrap().lock().edit(me.clone(), "Note", |p| { let c = p.channels[0].id; let q = p.patterns[0].id; p.pattern_mut(q)?.notes.push(Note { channel: c, start: i as f64, length: 1.0, pitch: id as u8, velocity: 90 }); Ok(()) }).unwrap();
+                }
+            })
+        })
+        .collect();
+    threads.into_iter().for_each(|t| t.join().unwrap());
+    drop(held);
+    for s in &songs[1..] {
+        let p = s.project();
+        assert_eq!(p.patterns[0].notes.iter().filter(|n| n.pitch == s.id as u8).count(), 100);
+        assert!(p.patterns[0].notes[9..].iter().all(|n| n.pitch == s.id as u8), "no notes from other songs");
+        assert_eq!(s.lock().history().0.len(), 101);
+    }
+    let file = dir.join("a.kanade");
+    w.save(songs[1].id, Some(&file), false).unwrap();
+    assert_eq!(w.open(&file).unwrap().id, songs[1].id, "a file is never open twice");
+    assert!(w.save(songs[2].id, Some(&file), false).is_err(), "and never overwritten by another song");
+    assert!(w.close(songs[2].id, false).is_err(), "unsaved work is protected");
+    w.close(songs[1].id, false).unwrap();
+    assert!(w.song(songs[1].id).err().unwrap().0.contains("Song 2"));
+    assert_eq!(w.open(&file).unwrap().project().patterns, songs[1].project().patterns);
     std::fs::remove_dir_all(dir).unwrap();
 }

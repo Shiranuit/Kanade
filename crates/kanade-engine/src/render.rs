@@ -1,0 +1,99 @@
+//! Writes a song to memory, faster than real time where it can.
+
+use kanade_core::{Id, Project, Result, fail};
+
+use crate::mixer::Mixer;
+use crate::plan::{Builder, Host};
+use crate::unit::BLOCK;
+
+pub struct Request {
+    pub rate: u32,
+    /// In beats. The whole song when empty.
+    pub range: Option<(f64, f64)>,
+    /// The most seconds to wait for echoes to fade after the end.
+    pub tail: f64,
+    /// Also keep each of these mixer tracks on its own.
+    pub stems: Vec<Id>,
+}
+
+impl Default for Request {
+    fn default() -> Self {
+        Self { rate: 48000, range: None, tail: 10.0, stems: vec![] }
+    }
+}
+
+pub type Stereo = [Vec<f32>; 2];
+
+pub struct Rendered {
+    pub rate: u32,
+    pub sound: Stereo,
+    pub stems: Vec<(Id, Stereo)>,
+    /// Things that could not be loaded.
+    pub problems: Vec<String>,
+}
+
+/// Plays the song into memory. `progress` gets 0 to 1 and may return false to stop.
+pub fn render(project: &Project, host: Box<dyn Host>, request: &Request, mut progress: impl FnMut(f32) -> bool) -> Result<Rendered> {
+    let mut p = project.clone();
+    p.loop_range = None;
+    let clock = p.clock();
+    let (from, to) = request.range.unwrap_or((0.0, p.end()));
+    if !(to > from) {
+        return fail("There is nothing to export: the song has no clips");
+    }
+    let rate = request.rate as f64;
+    let mut builder = Builder::new(request.rate, host, true);
+    let mut mixer = Mixer::new(request.rate);
+    mixer.stop_at_end = false;
+    let plan = builder.plan(&p);
+    let latency = plan.latency;
+    mixer.swap(plan);
+    mixer.seek((clock.seconds(from) * rate).round() as i64);
+    mixer.play();
+    crate::fast_floats();
+
+    let body = ((clock.seconds(to) - clock.seconds(from)) * rate).round() as usize;
+    let most = body + (request.tail.max(0.0) * rate) as usize;
+    let quiet = (rate * 0.4) as usize;
+    let mut sound: Stereo = [vec![], vec![]];
+    let mut stems: Vec<(Id, Stereo)> = request.stems.iter().map(|id| (*id, [vec![], vec![]])).collect();
+    let (mut done, mut silent) = (0usize, 0usize);
+    // Delays inside the song make it late as a whole; that much is cut from the front.
+    let mut skip = latency;
+    while done < most {
+        let n = if skip > 0 { skip.min(BLOCK) } else { (most - done).min(BLOCK) };
+        mixer.block(n);
+        if skip > 0 {
+            skip -= n;
+            continue;
+        }
+        let mut peak = 0f32;
+        if let Some(b) = mixer.track(kanade_core::MASTER) {
+            for side in 0..2 {
+                sound[side].extend_from_slice(&b[side][..n]);
+                peak = b[side][..n].iter().fold(peak, |a, x| a.max(x.abs()));
+            }
+        }
+        for (id, s) in &mut stems {
+            for side in 0..2 {
+                match mixer.track(*id) {
+                    Some(b) => s[side].extend_from_slice(&b[side][..n]),
+                    None => s[side].resize(done + n, 0.0),
+                }
+            }
+        }
+        done += n;
+        silent = if peak < 1e-4 { silent + n } else { 0 };
+        if done > body && silent > quiet {
+            break;
+        }
+        // The song ends where asked when only a part of it is wanted.
+        if done >= body && request.range.is_some() && mixer.is_playing() {
+            mixer.stop();
+        }
+        if !progress(done as f32 / most as f32) {
+            return fail("Export was stopped");
+        }
+    }
+    Ok(Rendered { rate: request.rate, sound, stems, problems: std::mem::take(&mut builder.problems) })
+}

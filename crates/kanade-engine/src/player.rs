@@ -1,0 +1,149 @@
+//! Live playback through the computer's sound output.
+
+use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
+use std::time::Instant;
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use kanade_core::{Error, Id, Project, Result};
+use rtrb::{Consumer, Producer, RingBuffer};
+
+use crate::mixer::{Mixer, Shared};
+use crate::plan::{Builder, Host, Plan};
+use crate::unit::Event;
+
+enum Command {
+    Plan(Box<Plan>),
+    Play,
+    Stop,
+    Seek(i64),
+    Event(usize, Event),
+}
+
+/// Lives on the audio thread.
+struct Feed {
+    mixer: Mixer,
+    inbox: Consumer<Command>,
+    outbox: Producer<Box<Plan>>,
+    left: Vec<f32>,
+    right: Vec<f32>,
+    channels: usize,
+    rate: f32,
+}
+
+impl Feed {
+    fn fill<T: Copy>(&mut self, data: &mut [T], convert: impl Fn(f32) -> T) {
+        crate::fast_floats();
+        let start = Instant::now();
+        // Old plans must find room to go back, or dropping them here would cost time.
+        while self.outbox.slots() > 0 {
+            match self.inbox.pop() {
+                Ok(Command::Plan(p)) => {
+                    if let Some(old) = self.mixer.swap(p) {
+                        let _ = self.outbox.push(old);
+                    }
+                }
+                Ok(Command::Play) => self.mixer.play(),
+                Ok(Command::Stop) => self.mixer.stop(),
+                Ok(Command::Seek(s)) => self.mixer.seek(s),
+                Ok(Command::Event(unit, e)) => self.mixer.event(unit, e),
+                Err(_) => break,
+            }
+        }
+        let frames = data.len() / self.channels;
+        for part in data.chunks_mut(self.left.len() * self.channels) {
+            let n = part.len() / self.channels;
+            self.mixer.process(&mut self.left[..n], &mut self.right[..n]);
+            for (i, frame) in part.chunks_exact_mut(self.channels).enumerate() {
+                // Beyond this the sound card would distort harshly anyway.
+                let (l, r) = (self.left[i].clamp(-1.0, 1.0), self.right[i].clamp(-1.0, 1.0));
+                frame.fill(convert(0.0));
+                if self.channels == 1 {
+                    frame[0] = convert((l + r) * 0.5);
+                } else {
+                    frame[0] = convert(l);
+                    frame[1] = convert(r);
+                }
+            }
+        }
+        let share = start.elapsed().as_secs_f32() * self.rate / frames.max(1) as f32 * 1000.0;
+        let load = &self.mixer.shared.load;
+        let old = load.load(Relaxed) as f32;
+        load.store((old + (share - old) * 0.1) as u32, Relaxed);
+    }
+}
+
+/// Keeps a song playing while it is being edited.
+pub struct Player {
+    _stream: cpal::Stream,
+    commands: Producer<Command>,
+    old: Consumer<Box<Plan>>,
+    pub builder: Builder,
+    pub shared: Arc<Shared>,
+    pub rate: u32,
+    pub device: String,
+    latency: usize,
+}
+
+impl Player {
+    pub fn open(host: Box<dyn Host>) -> Result<Self> {
+        let bad = |e: &dyn std::fmt::Display| Error(format!("The sound output could not be opened: {e}"));
+        let device = cpal::default_host().default_output_device().ok_or_else(|| Error("This computer has no sound output".into()))?;
+        let config = device.default_output_config().map_err(|e| bad(&e))?;
+        let (format, config) = (config.sample_format(), cpal::StreamConfig::from(config));
+        let (rate, channels) = (config.sample_rate, config.channels as usize);
+        let (commands, inbox) = RingBuffer::<Command>::new(1024);
+        let (outbox, old) = RingBuffer::<Box<Plan>>::new(1024);
+        let mixer = Mixer::new(rate);
+        let shared = mixer.shared.clone();
+        let mut feed = Feed { mixer, inbox, outbox, left: vec![0.0; 16384], right: vec![0.0; 16384], channels, rate: rate as f32 };
+        let trouble = |e: cpal::Error| eprintln!("Sound output: {e}");
+        let stream = match format {
+            cpal::SampleFormat::F32 => device.build_output_stream(config, move |data: &mut [f32], _: &cpal::OutputCallbackInfo| feed.fill(data, |x| x), trouble, None),
+            cpal::SampleFormat::I16 => device.build_output_stream(config, move |data: &mut [i16], _: &cpal::OutputCallbackInfo| feed.fill(data, |x| (x * 32767.0) as i16), trouble, None),
+            cpal::SampleFormat::I32 => device.build_output_stream(config, move |data: &mut [i32], _: &cpal::OutputCallbackInfo| feed.fill(data, |x| (x as f64 * 2147483647.0) as i32), trouble, None),
+            f => return Err(Error(format!("The sound output uses a format Kanade does not know: {f}"))),
+        }
+        .map_err(|e| bad(&e))?;
+        stream.play().map_err(|e| bad(&e))?;
+        let device = device.description().map(|d| d.name().to_string()).unwrap_or_else(|_| "Default output".into());
+        Ok(Self { _stream: stream, commands, old, builder: Builder::new(rate, host, false), shared, rate, device, latency: 0 })
+    }
+
+    fn send(&mut self, c: Command) {
+        while self.old.pop().is_ok() {}
+        // Full only if sound has stopped entirely; waiting would not help then.
+        let _ = self.commands.push(c);
+    }
+
+    /// Plays this version of the song from now on.
+    pub fn update(&mut self, project: &Project) {
+        let plan = self.builder.plan(project);
+        self.latency = plan.latency;
+        self.send(Command::Plan(plan));
+    }
+    pub fn play(&mut self) {
+        self.send(Command::Play);
+    }
+    pub fn stop(&mut self) {
+        self.send(Command::Stop);
+    }
+    pub fn seek(&mut self, project: &Project, beat: f64) {
+        self.send(Command::Seek((project.clock().seconds(beat) * self.rate as f64).round() as i64));
+    }
+    /// Plays or releases a key on a channel.
+    pub fn key(&mut self, channel: Id, pitch: u8, velocity: Option<f32>) {
+        if let Some(slot) = self.builder.slot(channel) {
+            let id = 0x4000_0000 | pitch as u32;
+            self.send(Command::Event(slot, velocity.map_or(Event::Off { pitch, id }, |velocity| Event::On { pitch, velocity, id })));
+        }
+    }
+    pub fn is_playing(&self) -> bool {
+        self.shared.playing.load(Relaxed)
+    }
+    /// What is being heard now, in beats.
+    pub fn beat(&self, project: &Project) -> f64 {
+        let sample = self.shared.position.load(Relaxed) - if self.is_playing() { self.latency as i64 } else { 0 };
+        project.clock().beat(sample.max(0) as f64 / self.rate as f64)
+    }
+}

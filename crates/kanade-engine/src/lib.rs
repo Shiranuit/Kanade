@@ -1,0 +1,38 @@
+//! Turns a Kanade song into sound. Playing live and writing a file use the same path, so they match.
+
+pub mod dsp;
+pub mod effects;
+pub mod instruments;
+pub mod mixer;
+pub mod plan;
+pub mod player;
+pub mod render;
+pub mod sample;
+pub mod unit;
+
+pub use mixer::{Mixer, Shared};
+pub use plan::{Builder, Host, NoPlugins};
+pub use player::Player;
+pub use render::{Rendered, Request, render};
+pub use sample::{Library, Sample};
+pub use unit::{BLOCK, Context, Event, Unit};
+
+/// Decibels to a factor. -96 dB and below is silence.
+pub fn gain(db: f32) -> f32 {
+    if db <= -96.0 { 0.0 } else { 10f32.powf(db / 20.0) }
+}
+
+pub fn db(gain: f32) -> f32 {
+    20.0 * gain.abs().max(1e-6).log10()
+}
+
+/// Lets the processor treat vanishing numbers as zero; they are inaudible and very slow otherwise.
+pub fn fast_floats() {
+    #[cfg(target_arch = "x86_64")]
+    unsafe {
+        let mut mode = 0u32;
+        std::arch::asm!("stmxcsr [{0}]", in(reg) &mut mode);
+        mode |= 0x8040;
+        std::arch::asm!("ldmxcsr [{0}]", in(reg) &mode);
+    }
+}
