@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, *};
 use kanade_core::theory::{self, ChordSpan, Key, Scale};
-use kanade_core::{Author, Clock, Id, Instrument, MASTER, Project, Result, Song, SongId, Synth, midi};
+use kanade_core::{EffectKind, Author, Clock, Id, Instrument, MASTER, Project, Result, Song, SongId, Synth, midi};
 use kanade_engine::Sample;
 use kanade_studio::{Live, Status, Studio, home, serve};
 use serde::{Deserialize, Serialize};
@@ -78,11 +78,34 @@ pub struct Settings {
     pub lower: f32,
     pub follow: bool,
     pub recent: Vec<PathBuf>,
+    /// Further places to look for plugins.
+    pub plugin_folders: Vec<PathBuf>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: 0, folders: vec![], browser: true, lower: 330.0, follow: true, recent: vec![] }
+        Self { theme: 0, folders: vec![], browser: true, lower: 330.0, follow: true, recent: vec![], plugin_folders: vec![] }
+    }
+}
+
+/// What can be dragged from one part of the window to another.
+#[derive(Clone)]
+pub enum Gift {
+    Sound(PathBuf),
+    /// One that is in the song already.
+    Instrument(Id, String),
+    New(String, Instrument),
+    /// A folder of recorded notes.
+    Folder(PathBuf),
+    Effect(String, EffectKind),
+}
+
+impl Gift {
+    pub fn name(&self) -> String {
+        match self {
+            Self::Sound(f) | Self::Folder(f) => f.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
+            Self::Instrument(_, n) | Self::New(n, _) | Self::Effect(n, _) => n.clone(),
+        }
     }
 }
 
@@ -446,7 +469,14 @@ impl App {
     }
 
     pub fn play_or_stop(&mut self, s: &Shown) {
-        if s.status.playing { s.live.stop() } else { s.live.play(None) }
+        let v = self.view(s);
+        let pattern = v.pattern.filter(|q| v.tab == Tab::Roll && s.p.pattern(*q).is_ok());
+        // Space plays what one is working on.
+        match pattern {
+            _ if s.status.playing => s.live.stop(),
+            Some(q) if self.focus == Focus::Roll => s.live.play_pattern(q, 0.0),
+            _ => s.live.play(None),
+        }
     }
     pub fn undo(&mut self, s: &Shown) {
         let done = s.song.lock().undo();
@@ -533,7 +563,7 @@ impl App {
     fn menus(&mut self, ui: &mut Ui, s: Option<&Shown>) {
         ui.menu_button("File", |ui| {
             ui.set_min_width(210.0);
-            let item = |ui: &mut Ui, text: &str, key: &str| ui.add(Button::new(text).shortcut_text(key).frame(false).min_size(vec2(200.0, 24.0))).clicked();
+            let item = |ui: &mut Ui, text: &str, key: &str| ui.add(Button::new(text).shortcut_text(key).min_size(vec2(200.0, 24.0))).clicked();
             if item(ui, "New song", "Ctrl+N") { self.create() }
             if item(ui, "Open...", "Ctrl+O") { self.ask_open() }
             if !self.settings.recent.is_empty() {
@@ -581,7 +611,7 @@ impl App {
                     let who = match who { Author::User => "You", Author::Agent(n) => n };
                     let text = if i == 0 { "Start".to_string() } else { format!("{name}  ({who})") };
                     let c = if i > at { th().faint } else { th().text };
-                    if ui.add(Button::new(RichText::new(text).color(c)).frame(false).selected(i == at).truncate()).clicked() { to = Some(i) }
+                    if ui.add(Button::new(RichText::new(text).color(c)).selected(i == at).truncate()).clicked() { to = Some(i) }
                 }
             });
             if let Some(i) = to { s.song.lock().go_to(i) }
@@ -626,7 +656,7 @@ impl App {
         };
         let a = spot(24.0);
         let playing = s.status.playing;
-        if press(ui, a, "play", "Play or stop (Space)").clicked() { self.play_or_stop(s) }
+        if press(ui, a, "play", "Play the song, or stop (Space)").clicked() { if playing { s.live.stop() } else { s.live.play(None) } }
         if playing {
             for dx in [-5.0, 2.0] { flat(&p, Rect::from_min_size(a.center() + vec2(dx, -6.5), vec2(3.6, 13.0)), 1.0, t.accent) }
         } else {
@@ -911,6 +941,16 @@ impl App {
         match &s {
             Some(s) => timeline::show(self, &mut area(ui, "timeline", rest), rest, s),
             None => self.welcome(ui, rest),
+        }
+        // What is being dragged goes with the mouse.
+        if let (Some(g), Some(at)) = (DragAndDrop::payload::<Gift>(ui.ctx()), ui.input(|i| i.pointer.hover_pos())) {
+            let p = ui.ctx().layer_painter(LayerId::new(Order::Tooltip, egui::Id::unique("carried")));
+            let text = p.layout_no_wrap(g.name(), FontId::proportional(12.5), th().text);
+            let r = Rect::from_min_size(at + vec2(14.0, 10.0), text.size() + vec2(20.0, 10.0));
+            shadow(&p, r, 6.0, 12, 3, 120);
+            plate(&p, r, 6.0, lift(th().raised, 14), th().raised, Some(th().accent));
+            p.galley(r.min + vec2(10.0, 5.0), text, th().text);
+            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
         }
         dialogs::show(self, ui, s.as_ref());
         self.footer(ui, full, s.as_ref());

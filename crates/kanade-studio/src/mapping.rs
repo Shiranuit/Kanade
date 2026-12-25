@@ -74,6 +74,52 @@ pub fn from_folder(folder: &Path, octaves: i32) -> Result<Vec<Zone>> {
     Ok(zones)
 }
 
+/// One recording for the whole keyboard, and whether its note could be told.
+pub fn from_sound(file: &Path) -> Result<(Zone, bool)> {
+    let s = kanade_engine::Sample::read(file)?;
+    let heard = note_heard(&s.left, s.rate as f32);
+    let named = note_in(&file.file_stem().unwrap_or_default().to_string_lossy()).map(f32::from);
+    // The name says which octave is meant, the sound how well it is in tune.
+    let root = match (named, heard) {
+        (Some(n), Some(h)) if ((h - n + 6.0).rem_euclid(12.0) - 6.0).abs() < 1.0 => Some(n + (h - n + 6.0).rem_euclid(12.0) - 6.0),
+        (Some(n), _) => Some(n),
+        (None, h) => h,
+    };
+    Ok((Zone { path: file.to_owned(), root: root.unwrap_or(60.0), ..Default::default() }, root.is_some()))
+}
+
+/// The note of a steady sound, as a key number with fractions. `None` for noise and drums.
+pub fn note_heard(x: &[f32], rate: f32) -> Option<f32> {
+    let window = (rate * 0.06) as usize;
+    let (shortest, longest) = ((rate / 1600.0) as usize, (rate / 45.0) as usize);
+    let peak = x.iter().fold(0f32, |a, b| a.max(b.abs()));
+    if peak < 1e-4 || x.len() < window + longest + 2 {
+        return None;
+    }
+    // Several places after the attack, each comparing the sound with itself a moment later.
+    let first = x.iter().position(|v| v.abs() > peak * 0.3).unwrap_or(0) + (rate * 0.04) as usize;
+    let mut found: Vec<f32> = vec![];
+    for at in (first..).step_by((rate * 0.05) as usize).take(16) {
+        let Some(part) = x.get(at..at + window + longest + 1) else { break };
+        // How different the two are, compared with the average of all shorter distances.
+        let mut sum = 0f32;
+        let d: Vec<f32> = (1..=longest).map(|lag| {
+            let e: f32 = (0..window).step_by(2).map(|i| (part[i] - part[i + lag]).powi(2)).sum();
+            sum += e;
+            if sum > 0.0 { e * lag as f32 / sum } else { 1.0 }
+        }).collect();
+        let Some(mut i) = (shortest..longest - 1).find(|i| d[*i] < 0.12) else { continue };
+        while i + 1 < longest - 1 && d[i + 1] < d[i] { i += 1 }
+        let (a, b, c) = (d[i - 1], d[i], d[i + 1]);
+        let bend = if a + c - 2.0 * b > 1e-9 { (a - c) / (2.0 * (a + c - 2.0 * b)) } else { 0.0 };
+        found.push(69.0 + 12.0 * (rate / (i as f32 + 1.0 + bend) / 440.0).log2());
+    }
+    found.sort_by(f32::total_cmp);
+    let middle = *found.get(found.len() / 2)?;
+    // Only when most places agree.
+    (found.len() >= 3 && found.iter().filter(|f| (*f - middle).abs() < 0.6).count() * 3 >= found.len() * 2).then_some(middle)
+}
+
 /// Drum sounds side by side on the keyboard from `first` up, each playing to its end.
 pub fn drums(files: &[PathBuf], first: u8) -> Vec<Zone> {
     files.iter().zip(first..=127).map(|(f, key)| Zone { path: f.clone(), root: key as f32, low_key: key, high_key: key, one_shot: true, ..Default::default() }).collect()
@@ -116,6 +162,20 @@ pub fn find(folder: &Path, search: &str, most: usize) -> Result<Vec<PathBuf>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_note_of_a_sound_is_heard() {
+        let rate = 44100.0;
+        for (key, buzz) in [(40.0, 1), (57.3, 6), (69.0, 3), (84.0, 2)] {
+            let hz = 440.0 * 2f32.powf((key - 69.0) / 12.0);
+            let x: Vec<f32> = (0..44100).map(|i| (1..=buzz).map(|h| (i as f32 / rate * hz * h as f32 * std::f32::consts::TAU).sin() / h as f32).sum::<f32>() * 0.3).collect();
+            let heard = note_heard(&x, rate).unwrap_or(0.0);
+            assert!((heard - key).abs() < 0.1, "{key}: {heard}");
+        }
+        let mut n = 1u32;
+        let noise: Vec<f32> = (0..44100).map(|_| { n ^= n << 13; n ^= n >> 17; n ^= n << 5; n as f32 / u32::MAX as f32 - 0.5 }).collect();
+        assert_eq!(note_heard(&noise, rate), None);
+    }
 
     #[test]
     fn names_are_understood() {

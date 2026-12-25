@@ -7,9 +7,10 @@ use kanade_core::{Clip, Color, Content, Id, Marker, Note, PALETTE, Project, midi
 use kanade_engine::Sample;
 
 use crate::files::FileDialog;
-use crate::app::{App, Focus, Shown, Tab};
+use crate::app::{App, Gift, Focus, Shown, Tab};
 use crate::dialogs::Rename;
 use crate::look::*;
+use crate::{mixer, sound};
 
 const HEAD: f32 = 168.0;
 const RULER: f32 = 50.0;
@@ -382,23 +383,48 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
         menu(app, ui, s, clip, beat, usize::try_from(row).ok().and_then(|i| s.p.tracks.get(i)).map(|t| t.id));
     });
 
-    // --- things dropped from the browser or from other programs
-    if let Some(item) = r.dnd_hover_payload::<PathBuf>()
+    // --- things dropped from the browser, the instruments or other programs
+    let row_of = |y: f32| row_at(y).clamp(0, s.p.tracks.len() as i64) as usize;
+    if let Some(gift) = r.dnd_hover_payload::<Gift>()
         && let Some(at) = ui.input(|i| i.pointer.hover_pos()) {
-            let x = x_of(snap(ui, beat_at(at.x), scale, bar));
-            let y = y_of(row_at(at.y).clamp(0, s.p.tracks.len() as i64) as usize);
-            plate(&p, Rect::from_min_size(pos2(x, y + 3.0), vec2(140.0, row - 8.0)), 6.0, alpha(t.accent, 90), alpha(t.accent, 60), Some(t.accent));
-            label(&p, item.file_name().unwrap_or_default().to_string_lossy(), pos2(x + 8.0, y + 14.0), Align2::LEFT_CENTER, 11.0, true, t.text, 124.0);
+            let i = row_of(at.y);
+            let lane = Rect::from_min_size(pos2(lanes.left(), y_of(i)), vec2(lanes.width(), row - 1.0));
+            p.rect_filled(lane, 0.0, alpha(t.accent, 18));
+            let (from, length, text) = match &*gift {
+                Gift::Sound(_) => (snap(ui, beat_at(at.x), scale, bar), 8.0 * bar as f32 / 4.0, "Place this sound here".to_string()),
+                Gift::Effect(n, _) => (left, 0.0, s.p.tracks.get(i).map_or("Drop it on a track".into(), |k| format!("{n} changes the sound of {}", k.name))),
+                g => match hit(at).and_then(|h| s.p.clip(h.0).ok()) {
+                    Some(c) if matches!(c.content, Content::Pattern { .. }) => (c.start, c.length as f32, format!("Write notes for {} in this part", g.name())),
+                    _ => ((beat_at(at.x) / bar).floor() * bar, bar as f32 * 4.0, format!("New part for {}", g.name())),
+                },
+            };
+            let x = x_of(from.max(0.0)).max(lanes.left());
+            if length > 0.0 { plate(&p, Rect::from_min_size(pos2(x, lane.top() + 3.0), vec2((length * scale).max(60.0), row - 8.0)), 6.0, alpha(t.accent, 90), alpha(t.accent, 60), Some(t.accent)) }
+            label(&p, text, pos2(x + 8.0, lane.top() + 14.0), Align2::LEFT_CENTER, 11.5, true, t.text, 320.0);
         }
     let at = ui.input(|i| i.pointer.latest_pos()).filter(|a| lanes.contains(*a)).unwrap_or(lanes.min);
-    let mut dropped: Vec<PathBuf> = r.dnd_release_payload::<PathBuf>().map(|x| (*x).clone()).into_iter().collect();
-    dropped.extend(ui.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect::<Vec<_>>()));
-    for (n, f) in dropped.into_iter().enumerate() {
-        if f.extension().is_some_and(|e| e.eq_ignore_ascii_case("kanade")) {
-            app.open(f);
-        } else {
-            place_recording(app, s, f, snap(ui, beat_at(at.x).max(0.0), scale, bar), row_at(at.y).max(0) as usize + n);
+    let start = beat_at(at.x).max(0.0);
+    let mut gifts: Vec<Gift> = r.dnd_release_payload::<Gift>().map(|x| (*x).clone()).into_iter().collect();
+    gifts.extend(ui.input(|i| i.raw.dropped_files.iter().map(|f| Gift::Sound(f.path().to_path_buf())).collect::<Vec<_>>()));
+    for (n, g) in gifts.into_iter().enumerate() {
+        let i = row_of(at.y) + n;
+        match g {
+            Gift::Sound(f) if f.extension().is_some_and(|e| e.eq_ignore_ascii_case("kanade")) => app.open(f),
+            Gift::Sound(f) => place_recording(app, s, f, snap(ui, start, scale, bar), i),
+            Gift::Effect(name, kind) => match s.p.tracks.get(i).and_then(|k| strip_of(&s.p, k)) {
+                Some(strip) => mixer::add_effect(app, s, strip, &name, kind),
+                None => app.toast("This track has no sound yet. Give it an instrument first", true),
+            },
+            g => {
+                let onto = hit(at).map(|h| h.0);
+                sound::take(app, s, g, i, (start / bar).floor() * bar, onto);
+            }
         }
+    }
+    if s.p.clips.is_empty() && !DragAndDrop::has_payload_of_type::<Gift>(ui.ctx()) {
+        let c = pos2(lanes.center().x, y_of(s.p.tracks.len()).clamp(lanes.top(), lanes.bottom() - 90.0) + 50.0);
+        label(&p, "Your song is empty", c, Align2::CENTER_CENTER, 16.0, true, t.dim, lanes.width());
+        label(&p, "Drag an instrument from the left onto a track, or double-click a track to write notes", c + vec2(0.0, 24.0), Align2::CENTER_CENTER, 12.5, false, t.faint, lanes.width());
     }
 
     let x = x_of(s.status.beat);
@@ -531,7 +557,15 @@ fn draw_clip(app: &App, p: &Painter, s: &Shown, c: &Clip, r: Rect, silent: bool,
     }
 }
 
-fn open_clip(app: &mut App, s: &Shown, id: Id) {
+/// Where the sound of a playlist track goes: the mixer track of what was placed on it last.
+fn strip_of(p: &Project, track: &kanade_core::Track) -> Option<Id> {
+    p.clips.iter().rev().filter(|c| c.track == track.id).find_map(|c| match &c.content {
+        Content::Audio { output, .. } => Some(*output),
+        Content::Pattern { pattern } => p.pattern(*pattern).ok()?.notes.first().and_then(|n| p.channel(n.channel).ok()).map(|c| c.output),
+    }).or_else(|| p.channels.iter().find(|c| c.name == track.name).map(|c| c.output))
+}
+
+pub fn open_clip(app: &mut App, s: &Shown, id: Id) {
     let Ok(c) = s.p.clip(id) else { return };
     if let Content::Pattern { pattern } = c.content {
         let channel = s.p.pattern(pattern).ok().and_then(|q| q.notes.first().map(|n| n.channel));
@@ -552,7 +586,10 @@ pub fn new_pattern(app: &mut App, s: &Shown, track: Id, start: f64) {
         Ok((id, p.add_clip(track, start, length, Content::Pattern { pattern: id })?))
     });
     if let Some((pattern, clip)) = made {
+        // A track goes on with the instrument it has.
+        let channel = s.p.track(track).ok().and_then(|k| strip_of(&s.p, k)).and_then(|m| s.p.channels.iter().find(|c| c.output == m)).map(|c| c.id);
         let v = app.view(s);
+        v.channel = channel.or(v.channel);
         v.pattern = Some(pattern);
         v.clips = [clip].into();
         v.tab = Tab::Roll;

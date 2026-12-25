@@ -5,9 +5,10 @@ use kanade_core::{Band, Effect, EffectKind, Id, MASTER, MixerTrack, Send, Shape 
 use kanade_engine::dsp::eq_response;
 use rustfft::{FftPlanner, num_complex::Complex};
 
-use crate::app::{App, Shown, Tab};
+use crate::app::{Gift, App, Shown, Tab};
 use crate::dialogs::Rename;
 use crate::look::*;
+use crate::sound;
 
 /// The sound of the chosen mixer track right now, by pitch.
 #[derive(Default)]
@@ -94,6 +95,13 @@ fn strip(app: &mut App, ui: &mut Ui, r: Rect, m: &MixerTrack, s: &Shown) {
         if ui.button("Rename...").clicked() { app.dialogs.rename = Some(Rename::Mixer(m.id, m.name.clone())); ui.close(); }
         if m.id != MASTER && ui.button("Remove").clicked() { app.edit(s, "Remove a mixer track", |p| p.remove_mixer_track(m.id)); ui.close(); }
     });
+    if whole.dnd_hover_payload::<Gift>().is_some_and(|g| matches!(*g, Gift::Effect(..))) { p.rect_stroke(r, 9.0, Stroke::new(2.0, t.accent), StrokeKind::Inside); }
+    if let Some(g) = whole.dnd_release_payload::<Gift>() {
+        match &*g {
+            Gift::Effect(name, kind) => add_effect(app, s, m.id, name, kind.clone()),
+            _ => app.toast("Only effects go here. Drop instruments and sounds on a track above", true),
+        }
+    }
     let mut pan = m.pan;
     if knob(ui, ("pan", m.id), pos2(r.center().x, r.top() + 51.0), 14.5, &mut pan, &PAN, c).changed() {
         app.drag(s, &format!("pan {}", m.id), "Pan a track", |p| { p.mixer_track_mut(m.id)?.pan = pan; Ok(()) });
@@ -117,7 +125,14 @@ fn strip(app: &mut App, ui: &mut Ui, r: Rect, m: &MixerTrack, s: &Shown) {
     }
 }
 
-const BUILT_IN: [(&str, &str); 8] = [("eq", "EQ"), ("compressor", "Compressor"), ("limiter", "Limiter"), ("reverb", "Reverb"), ("delay", "Delay"), ("saturator", "Saturator"), ("chorus", "Chorus"), ("stereo", "Stereo width")];
+pub fn add_effect(app: &mut App, s: &Shown, strip: Id, name: &str, kind: EffectKind) {
+    if let Some(id) = app.edit(s, &format!("Add {name}"), |p| p.add_effect(strip, kind, None)) {
+        let v = app.view(s);
+        (v.strip, v.effect, v.tab) = (strip, Some(id), Tab::Mixer);
+    }
+}
+
+pub const BUILT_IN: [(&str, &str); 8] = [("eq", "EQ"), ("compressor", "Compressor"), ("limiter", "Limiter"), ("reverb", "Reverb"), ("delay", "Delay"), ("saturator", "Saturator"), ("chorus", "Chorus"), ("stereo", "Stereo width")];
 
 fn effects(app: &mut App, ui: &mut Ui, r: Rect, s: &Shown) {
     let t = th();
@@ -156,8 +171,8 @@ fn effects(app: &mut App, ui: &mut Ui, r: Rect, s: &Shown) {
             if ui.button(name).clicked() { add = EffectKind::preset(id) }
         }
         ui.separator();
-        ui.menu_button("Plugins", |ui| ScrollArea::vertical().max_height(380.0).show(ui, |ui| for (name, path) in app.browser.plugins() {
-            if ui.button(&name).clicked() { add = Some(EffectKind::Plugin(kanade_core::PluginRef { path, class: String::new(), name, state: Default::default() })) }
+        ui.menu_button("Plugins", |ui| ScrollArea::vertical().max_height(380.0).show(ui, |ui| for x in app.browser.plugins().iter().filter(|x| x.instrument != Some(true)) {
+            if ui.button(&x.name).clicked() { add = Some(EffectKind::Plugin(sound::plugin_ref(&x.name, &x.path))) }
         }));
     });
     if let Some(kind) = add {
@@ -318,6 +333,9 @@ pub fn plugin_panel(app: &mut App, ui: &mut Ui, r: Rect, owner: Id, name: &str, 
             if button(ui, b, ("window", owner), if open { "Close window" } else { "Open window" }, if open { Kind::Plain } else { Kind::Accent }, 13.0).clicked() {
                 let title = format!("{name} - {}", s.p.name);
                 app.work("Opening the window", move || if open { x.hide() } else { x.show(&title) }, |_, _| ());
+            }
+            if open && name.contains("Omnisphere") {
+                label(&p, "It begins with its title page: click the large picture there to go on", c + vec2(0.0, 52.0), Align2::CENTER_CENTER, 12.0, false, t.dim, r.width());
             }
         }
         _ => {

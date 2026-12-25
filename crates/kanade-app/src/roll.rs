@@ -236,6 +236,8 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
         let on = chosen.contains(n);
         let c = mix(mix(color, t.bg, 0.45), color, n.velocity as f32 / 127.0);
         plate(&p, r, 2.5, lift(c, 12), lift(c, -8), Some(if on { Color32::from_rgb(255, 240, 226) } else { mix(c, t.bg, 0.45) }));
+        // Outside the key: maybe on purpose, but worth seeing.
+        if s.p.key.is_some_and(|k| !k.contains(n.pitch)) { p.rect_stroke(r, 2.5, Stroke::new(1.6, WARM), StrokeKind::Inside); }
         if row >= 13.0 && r.width() > 26.0 {
             label(&p, note_name(n.pitch, flats), pos2(r.left() + 4.0, r.center().y), Align2::LEFT_CENTER, 8.6, true, Color32::from_black_alpha(180), r.width() - 6.0);
         }
@@ -256,6 +258,11 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
                 Ok(())
             });
         }
+    }
+
+    if !q.notes.iter().any(|n| n.channel == channel) {
+        let name = s.p.channel(channel).map_or("", |c| c.name.as_str());
+        label(&p, format!("Click anywhere to write a note for {name}. Up is higher, right is later"), area.center(), Align2::CENTER_CENTER, 13.0, false, t.dim, area.width());
     }
 
     // --- strength of each note
@@ -375,7 +382,8 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
         app.view(s).roll.drag = Drag::None;
         press(app, s, None);
     }
-    if let Some(b) = position(s, q.id, s.status.beat) {
+    let alone = s.status.alone.filter(|a| a.0 == q.id).map(|a| a.1);
+    if let Some(b) = alone.or_else(|| position(s, q.id, s.status.beat)) {
         let x = x_of(b);
         if x >= area.left() { playhead(&ui.painter().with_clip_rect(Rect::from_min_max(ruler.min, force.max)), x, ruler.bottom() - 12.0, force.bottom()) }
     }
@@ -405,6 +413,14 @@ fn tools(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
     let chosen = app.view(s).roll.chosen.clone();
     ui.scope_builder(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)), |ui| {
         let now = app.view(s).pattern.and_then(|q| s.p.pattern(q).ok()).cloned();
+        if let Some(q) = &now {
+            let on = s.status.playing && s.status.alone.is_some_and(|a| a.0 == q.id);
+            let b = Button::new(RichText::new(if on { "\u{25a0}  Stop" } else { "\u{25b6}  Play" }).color(th().on_accent).family(bold())).fill(th().accent).min_size(vec2(74.0, 26.0));
+            if ui.add(b).on_hover_text("Hear this pattern alone, again and again (Space)").clicked() {
+                app.focus = Focus::Roll;
+                if on { s.live.stop() } else { s.live.play_pattern(q.id, 0.0) }
+            }
+        }
         let name = now.as_ref().map_or("No pattern".into(), |q| q.name.clone());
         ComboBox::from_id_salt("pattern").selected_text(name).width(190.0).height(360.0).show_ui(ui, |ui| for q in &s.p.patterns {
             if ui.selectable_label(now.as_ref().is_some_and(|n| n.id == q.id), &q.name).clicked() {

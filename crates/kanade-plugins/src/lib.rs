@@ -13,6 +13,9 @@ mod shared;
 pub use client::{Plugins, Remote};
 pub use protocol::ParamInfo;
 
+mod sorts;
+pub use sorts::{Found, library};
+
 /// Installed VST3 plugins by name, without loading any.
 pub fn installed() -> Vec<(String, std::path::PathBuf)> {
     use kanade_vst3::scan;

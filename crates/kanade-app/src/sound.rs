@@ -1,14 +1,14 @@
 //! The list of instruments, and the sound of the chosen one.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use eframe::egui::*;
 use kanade_core::theory::note_name;
-use kanade_core::{Channel, Envelope, Id, Instrument, Synth, Wave, Zone};
+use kanade_core::{Channel, Clip, Content, Envelope, Id, Instrument, PluginRef, Project, Result, Synth, Wave, Zone};
 use kanade_studio::mapping;
 
 use crate::files::FileDialog;
-use crate::app::{App, Shown, Tab};
+use crate::app::{App, Gift, Shown, Tab};
 use crate::dialogs::Rename;
 use crate::look::*;
 use crate::mixer;
@@ -33,7 +33,8 @@ pub fn list(app: &mut App, ui: &mut Ui, r: Rect, s: &Shown) {
     for (i, c) in s.p.channels.iter().enumerate() {
         let q = Rect::from_min_size(pos2(r.left() + 10.0, area.top() + i as f32 * LINE - top), vec2(r.width() - 16.0, LINE - 4.0));
         if !q.intersects(area) { continue; }
-        let x = ui.interact(q, ui.scope_id().with(("channel", c.id)), Sense::click());
+        let x = ui.interact(q, ui.scope_id().with(("channel", c.id)), Sense::click_and_drag());
+        x.dnd_set_drag_payload(Gift::Instrument(c.id, c.name.clone()));
         let color = col(c.color);
         if now == Some(c.id) { plate(&p, q, 6.0, mix(color, t.bg, 0.72), mix(color, t.bg, 0.77), Some(mix(color, t.bg, 0.5))) } else if x.hovered() { flat(&p, q, 6.0, lift(t.panel, 10)) }
         flat(&p, Rect::from_center_size(q.left_center() + vec2(12.0, 0.0), Vec2::splat(8.0)), 2.5, color);
@@ -61,11 +62,71 @@ fn choose(app: &mut App, s: &Shown, id: Id) {
     if v.channel != Some(id) { (v.channel, v.roll.fitted) = (Some(id), false) }
 }
 
-pub fn add(app: &mut App, s: &Shown, name: &str, instrument: Instrument) {
-    if let Some(id) = app.edit(s, &format!("Add {name}"), |p| Ok(p.add_channel(name, instrument))) {
-        choose(app, s, id);
-        app.view(s).tab = Tab::Sound;
+/// Gives an instrument a place in the song: an empty part on track number `row`, or on a free one.
+fn put(p: &mut Project, id: Id, row: Option<usize>, start: f64) -> Result<(Id, Id)> {
+    let (name, color) = { let c = p.channel(id)?; (c.name.clone(), c.color) };
+    let free = |p: &Project, t: Id| !p.clips.iter().any(|c| c.track == t);
+    let found = match row {
+        Some(i) => p.tracks.get(i).map(|t| t.id),
+        None => p.tracks.iter().map(|t| t.id).find(|t| free(p, *t)),
+    };
+    let track = found.unwrap_or_else(|| p.add_track(&name));
+    if free(p, track) {
+        let t = p.track_mut(track)?;
+        (t.name, t.color) = (name.clone(), color);
     }
+    let same = p.patterns.iter().filter(|q| q.name.starts_with(&name)).count();
+    let length = p.beats_per_bar as f64 * 4.0;
+    let pattern = p.add_pattern(&if same == 0 { name } else { format!("{name} {}", same + 1) }, length);
+    Ok((pattern, p.add_clip(track, start, length, Content::Pattern { pattern })?))
+}
+
+fn begin(app: &mut App, s: &Shown, id: Id, (pattern, clip): (Id, Id), tab: Tab) {
+    let v = app.view(s);
+    (v.channel, v.pattern, v.clips, v.tab, v.roll.fitted) = (Some(id), Some(pattern), [clip].into(), tab, false);
+}
+
+/// Adds an instrument, ready to be written for.
+pub fn add(app: &mut App, s: &Shown, name: &str, instrument: Instrument) {
+    let made = app.edit(s, &format!("Add {name}"), |p| {
+        let id = p.add_channel(name, instrument);
+        Ok((id, put(p, id, None, 0.0)?))
+    });
+    if let Some((id, place)) = made { begin(app, s, id, place, Tab::Sound) }
+}
+
+/// Something that plays notes was dropped on a track, perhaps onto a clip.
+pub fn take(app: &mut App, s: &Shown, gift: Gift, row: usize, start: f64, onto: Option<Id>) {
+    let onto = onto.and_then(|c| s.p.clip(c).ok()).and_then(|c| match c.content { Content::Pattern { pattern } => Some((pattern, c.id)), _ => None });
+    let (id, name, new) = match gift {
+        Gift::Instrument(id, name) => (Some(id), name, None),
+        Gift::New(name, i) => (None, name, Some(i)),
+        Gift::Folder(f) => match recorded(&f) {
+            Ok((name, i)) => (None, name, Some(i)),
+            Err(e) => return app.toast(e.0, true),
+        },
+        _ => return,
+    };
+    // A new sound is chosen first; one that is there already can be written for at once.
+    let tab = if matches!(new, Some(Instrument::Plugin(_) | Instrument::SoundFont { .. })) { Tab::Sound } else { Tab::Roll };
+    let made = app.edit(s, &format!("Place {name}"), |p| {
+        let id = match (id, new) { (Some(i), _) => i, (None, Some(i)) => p.add_channel(&name, i), _ => return kanade_core::fail("") };
+        Ok((id, match onto { Some(x) => x, None => put(p, id, Some(row), start)? }))
+    });
+    if let Some((id, place)) = made { begin(app, s, id, place, tab) }
+}
+
+/// Goes to the notes of an instrument, making a place for them when there is none.
+fn write_notes(app: &mut App, s: &Shown, c: &Channel) {
+    let holds = |x: &&kanade_core::Clip| match x.content {
+        Content::Pattern { pattern } => s.p.pattern(pattern).is_ok_and(|q| if q.notes.is_empty() { s.p.track(x.track).is_ok_and(|t| t.name == c.name) } else { q.notes.iter().any(|n| n.channel == c.id) }),
+        _ => false,
+    };
+    let place = match s.p.clips.iter().find(holds) {
+        Some(Clip { id, content: Content::Pattern { pattern }, .. }) => Some((*pattern, *id)),
+        _ => app.edit(s, &format!("Place {}", c.name), |p| put(p, c.id, None, 0.0)),
+    };
+    if let Some(x) = place { begin(app, s, c.id, x, Tab::Roll) }
 }
 
 fn add_menu(app: &mut App, ui: &mut Ui, s: &Shown) {
@@ -81,27 +142,42 @@ fn add_menu(app: &mut App, ui: &mut Ui, s: &Shown) {
             add(app, &s, "Drums", Instrument::Sampler { zones: mapping::drums(&f, 36), envelope: Envelope::default() });
         });
     }
-    ui.menu_button("Plugins", |ui| ScrollArea::vertical().max_height(420.0).show(ui, |ui| for (name, path) in app.browser.plugins() {
-        if ui.button(&name).clicked() { add_plugin(app, s, name, path) }
+    ui.menu_button("Plugins", |ui| ScrollArea::vertical().max_height(420.0).show(ui, |ui| for x in app.browser.plugins().iter().filter(|x| x.instrument != Some(false)) {
+        if ui.button(&x.name).clicked() { add(app, s, &x.name, plugin(&x.name, &x.path)) }
     }));
 }
 
-pub fn add_plugin(app: &mut App, s: &Shown, name: String, path: PathBuf) {
-    add(app, s, &name.clone(), Instrument::Plugin(kanade_core::PluginRef { path, class: String::new(), name, state: Default::default() }));
+pub fn plugin_ref(name: &str, path: &Path) -> PluginRef {
+    PluginRef { path: path.to_owned(), class: String::new(), name: name.to_owned(), state: Default::default() }
+}
+pub fn plugin(name: &str, path: &Path) -> Instrument {
+    Instrument::Plugin(plugin_ref(name, path))
 }
 pub fn add_font(app: &mut App, s: &Shown, path: PathBuf) {
     app.browser.read_font(&path);
     let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     add(app, s, &name, Instrument::SoundFont { path, bank: 0, program: 0 });
 }
+/// Makes an instrument of a single recording.
+pub fn add_sound(app: &mut App, file: PathBuf) {
+    app.work("Finding its note", move || Ok((mapping::from_sound(&file)?, file)), |app, ((zone, sure), file)| {
+        let Some(s) = app.shown() else { return };
+        let name = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        app.toast(if sure { format!("{name} sounds like {}", note_name(zone.root.round() as u8, false)) } else { format!("{name} has no clear note, so it plays unchanged on C4") }, false);
+        add(app, &s, &name, Instrument::Sampler { zones: vec![zone], envelope: Envelope { attack: 0.002, decay: 0.1, sustain: 1.0, release: 0.3 } });
+    });
+}
+
+fn recorded(folder: &Path) -> Result<(String, Instrument)> {
+    let zones = mapping::from_folder(folder, 0)?;
+    // "Violin Section/susVib" says more than "susVib".
+    let part = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let name = folder.parent().map_or(part(folder), |up| format!("{} {}", part(up), part(folder)));
+    Ok((name, Instrument::Sampler { zones, envelope: Envelope { attack: 0.002, decay: 0.1, sustain: 1.0, release: 0.3 } }))
+}
 pub fn add_folder(app: &mut App, s: &Shown, folder: PathBuf) {
-    match mapping::from_folder(&folder, 0) {
-        Ok(zones) => {
-            // "Violin Section/susVib" says more than "susVib".
-            let part = |p: &std::path::Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
-            let name = folder.parent().map_or(part(&folder), |up| format!("{} {}", part(up), part(&folder)));
-            add(app, s, &name, Instrument::Sampler { zones, envelope: Envelope { attack: 0.002, decay: 0.1, sustain: 1.0, release: 0.3 } });
-        }
+    match recorded(&folder) {
+        Ok((name, i)) => add(app, s, &name, i),
         Err(e) => app.toast(e.0, true),
     }
 }
@@ -117,6 +193,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
         label(ui.painter(), "Add an instrument", body.center(), Align2::CENTER_CENTER, 14.0, false, t.dim, body.width());
         return;
     };
+    if button(ui, Rect::from_min_size(rect.right_top() + vec2(-142.0, 8.0), vec2(130.0, 26.0)), "write", "Write notes", Kind::Accent, 12.5).on_hover_text("Open the piano roll for this instrument").clicked() { write_notes(app, s, &c) }
     let body = Rect::from_min_max(body.min + vec2(12.0, 0.0), body.max - vec2(12.0, 10.0));
     let head = Rect::from_min_size(body.min, vec2(96.0, body.height()));
     let main = Rect::from_min_max(pos2(head.right() + 10.0, body.top()), body.max);

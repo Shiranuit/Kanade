@@ -2,16 +2,17 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use eframe::egui::*;
-use kanade_core::{Instrument, Synth};
+use kanade_core::{EffectKind, Instrument, Synth};
+use kanade_plugins::Found;
 use kanade_studio::mapping;
 
 use crate::files::FileDialog;
-use crate::app::{App, Shown};
+use crate::app::{App, Gift, Shown};
 use crate::look::*;
-use crate::sound;
+use crate::{mixer, sound};
 
 type Sounds = Arc<Vec<(i32, i32, String)>>;
 
@@ -24,16 +25,14 @@ pub struct Browser {
     found: Option<(String, Vec<PathBuf>)>,
     fonts: HashMap<PathBuf, Option<Sounds>>,
     wanted: Vec<PathBuf>,
-    hide_plugins: bool,
+    library: Option<Arc<Vec<Found>>>,
+    /// Open groups of plugins.
+    groups: HashSet<&'static str>,
 }
 
 impl Browser {
-    pub fn plugins(&self) -> Vec<(String, PathBuf)> {
-        if cfg!(test) {
-            return vec![];
-        }
-        static LIST: OnceLock<Vec<(String, PathBuf)>> = OnceLock::new();
-        LIST.get_or_init(kanade_plugins::installed).clone()
+    pub fn plugins(&self) -> Arc<Vec<Found>> {
+        self.library.clone().unwrap_or_default()
     }
     pub fn font(&self, path: &Path) -> Option<Sounds> {
         self.fonts.get(path).cloned().flatten()
@@ -66,6 +65,7 @@ pub fn show(app: &mut App, ui: &mut Ui, r: Rect, s: Option<&Shown>) {
     let p = ui.painter().clone();
     p.rect_filled(r, 0.0, t.panel);
     p.vline(r.right() - 0.5, r.y_range(), Stroke::new(1.0, lift(t.bg, -8)));
+    if app.browser.library.is_none() { app.browser.library = Some(Arc::new(if cfg!(test) { vec![] } else { kanade_plugins::library(&app.settings.plugin_folders) })) }
     for f in std::mem::take(&mut app.browser.wanted) {
         let g = f.clone();
         app.work("Reading sounds", move || mapping::font_sounds(std::fs::File::open(&g)?), move |app, list| { app.browser.fonts.insert(f, Some(Arc::new(list))); });
@@ -76,7 +76,7 @@ pub fn show(app: &mut App, ui: &mut Ui, r: Rect, s: Option<&Shown>) {
     p.line_segment([field.left_center() + vec2(17.2, 2.4), field.left_center() + vec2(20.5, 5.7)], Stroke::new(1.5, t.dim));
     let mut search = app.browser.search.clone();
     ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_max(field.min + vec2(26.0, 3.0), field.max - vec2(4.0, 3.0))), |ui| {
-        ui.add(TextEdit::singleline(&mut search).frame(Frame::NONE).hint_text("Search sounds").desired_width(f32::INFINITY).margin(vec2(2.0, 4.0)));
+        ui.add(TextEdit::singleline(&mut search).frame(Frame::NONE).hint_text("Search").desired_width(f32::INFINITY).margin(vec2(2.0, 4.0)));
     });
     if search != app.browser.search {
         app.browser.search = search.clone();
@@ -98,7 +98,42 @@ pub fn show(app: &mut App, ui: &mut Ui, r: Rect, s: Option<&Shown>) {
     ScrollArea::vertical().auto_shrink(false).show(&mut ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         let hit = |n: &str| words.iter().all(|w| n.to_lowercase().contains(w));
-        head(ui, "SOUNDS", None);
+        let all = app.browser.plugins();
+        let searching = !words.is_empty();
+        head(ui, "INSTRUMENTS");
+        if hit("Kanade synth") {
+            let gift = Gift::New("Synth".into(), Instrument::Synth(Synth::default()));
+            offer(app, ui, 0, "Kanade synth", t.accent, gift, s);
+        }
+        plugins(app, ui, &all, |x| x.instrument == Some(true), &hit, searching, s);
+        ui.add_space(12.0);
+        head(ui, "EFFECTS");
+        if group(app, ui, "Kanade effects", mixer::BUILT_IN.len(), searching) {
+            for (kind, name) in mixer::BUILT_IN {
+                if let (true, Some(k)) = (hit(name), EffectKind::preset(kind)) { offer(app, ui, 1, name, t.accent, Gift::Effect(name.into(), k), s) }
+            }
+        }
+        plugins(app, ui, &all, |x| x.instrument != Some(true), &hit, searching, s);
+        let more = line(ui, 0, "+ Add plugins...", None, None, false);
+        Popup::menu(&more).width(300.0).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
+            ui.label("Install a VST3 plugin with its own installer, then press \"Look again\". Kanade finds it by itself.");
+            ui.label("VST2 plugins (.dll) do not work here.");
+            if ui.button("Look again").clicked() {
+                app.browser.library = None;
+                app.toast("Looked for plugins", false);
+                ui.close();
+            }
+            if ui.button("Look in another folder too...").clicked() {
+                app.work("Choosing", || FileDialog::new().pick_folder().ok_or(kanade_core::Error(String::new())), |app, f| {
+                    if !app.settings.plugin_folders.contains(&f) { app.settings.plugin_folders.push(f) }
+                    app.browser.library = None;
+                    app.save_settings();
+                });
+                ui.close();
+            }
+        }));
+        ui.add_space(12.0);
+        head(ui, "YOUR SOUNDS");
         if let (false, Some((_, list))) = (words.is_empty(), app.browser.found.clone()) {
             for f in list { file(app, ui, &f, 0, s) }
         } else {
@@ -112,38 +147,68 @@ pub fn show(app: &mut App, ui: &mut Ui, r: Rect, s: Option<&Shown>) {
                 app.save_settings();
             });
         }
-        ui.add_space(12.0);
-        let hidden = app.browser.hide_plugins && words.is_empty();
-        if head(ui, "INSTRUMENTS AND PLUGINS", Some(!hidden)) { app.browser.hide_plugins = !app.browser.hide_plugins }
-        if !hidden {
-            if hit("Kanade synth") && line(ui, 0, "Kanade synth", Some(t.accent), None, false).clicked() { sound::add(app, s, "Synth", Instrument::Synth(Synth::default())) }
-            for (name, path) in app.browser.plugins() {
-                if !hit(&name) { continue; }
-                let x = line(ui, 0, &name, Some(Color32::from_rgb(104, 168, 232)), None, false);
-                let x = x.on_hover_text("Double-click to add as an instrument. Right-click to add as an effect");
-                if x.double_clicked() { sound::add_plugin(app, s, name.clone(), path.clone()) }
-                x.context_menu(|ui| {
-                    if ui.button("Add as an instrument").clicked() { sound::add_plugin(app, s, name.clone(), path.clone()); ui.close(); }
-                    let strip = app.view(s).strip;
-                    let on = s.p.mixer_track(strip).map_or("Master", |m| m.name.as_str()).to_owned();
-                    if ui.button(format!("Add as an effect on {on}")).clicked() {
-                        let kind = kanade_core::EffectKind::Plugin(kanade_core::PluginRef { path: path.clone(), class: String::new(), name: name.clone(), state: Default::default() });
-                        if let Some(id) = app.edit(s, &format!("Add {name}"), |p| p.add_effect(strip, kind, None)) { let v = app.view(s); (v.effect, v.tab) = (Some(id), crate::app::Tab::Mixer); }
-                        ui.close();
-                    }
-                });
-            }
-        }
         ui.add_space(20.0);
     });
 }
 
-fn head(ui: &mut Ui, text: &str, open: Option<bool>) -> bool {
-    let (r, x) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
-    let t = th();
-    label(ui.painter(), text, r.left_center() + vec2(16.0, 0.0), Align2::LEFT_CENTER, 10.0, true, if x.hovered() && open.is_some() { t.dim } else { t.faint }, r.width() - 40.0);
-    if let Some(o) = open { arrow(ui.painter(), r.right_center() - vec2(18.0, 0.0), o, t.faint) }
-    x.clicked()
+fn head(ui: &mut Ui, text: &str) {
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
+    label(ui.painter(), text, r.left_center() + vec2(16.0, 0.0), Align2::LEFT_CENTER, 10.0, true, th().faint, r.width() - 40.0);
+}
+
+/// The line of a group. Says whether what is inside should be shown.
+fn group(app: &mut App, ui: &mut Ui, name: &'static str, count: usize, searching: bool) -> bool {
+    if searching { return true }
+    let open = app.browser.groups.contains(name);
+    let x = line(ui, 0, name, None, Some(open), false);
+    label(ui.painter(), count.to_string(), x.rect.right_center() - vec2(18.0, 0.0), Align2::RIGHT_CENTER, 11.0, false, th().faint, 30.0);
+    if x.clicked() && !app.browser.groups.remove(name) { app.browser.groups.insert(name); }
+    open
+}
+
+fn plugins(app: &mut App, ui: &mut Ui, all: &[Found], want: impl Fn(&Found) -> bool, hit: &impl Fn(&str) -> bool, searching: bool, s: &Shown) {
+    let mut names: Vec<&'static str> = all.iter().filter(|x| want(x)).map(|x| x.group).collect();
+    // The groups without a clear purpose come last.
+    names.sort_by_key(|g| (g.starts_with("Other") || g.starts_with("Not"), *g));
+    names.dedup();
+    for g in names {
+        let inside: Vec<&Found> = all.iter().filter(|x| x.group == g && want(x)).collect();
+        if !group(app, ui, g, inside.len(), searching) { continue; }
+        // Searching for "reverb" also finds those that only their group calls one.
+        for x in inside.into_iter().filter(|x| hit(&format!("{} {g}", x.name))) {
+            let gift = if x.instrument == Some(false) { Gift::Effect(x.name.clone(), EffectKind::Plugin(sound::plugin_ref(&x.name, &x.path))) } else { Gift::New(x.name.clone(), sound::plugin(&x.name, &x.path)) };
+            offer(app, ui, if searching { 0 } else { 1 }, &x.name, Color32::from_rgb(104, 168, 232), gift, s);
+        }
+    }
+}
+
+/// A line that can be dragged into the song, or double-clicked.
+fn offer(app: &mut App, ui: &mut Ui, depth: usize, name: &str, mark: Color32, gift: Gift, s: &Shown) {
+    let strip = app.view(s).strip;
+    let on = s.p.mixer_track(strip).map_or("Master", |m| m.name.as_str());
+    let x = line(ui, depth, name, Some(mark), None, false);
+    let x = x.on_hover_text(match &gift {
+        Gift::Effect(..) => format!("Changes a sound. Drag it onto a track, or double-click to put it on {on}"),
+        _ => "Plays notes. Drag it onto a track, or double-click to add it".into(),
+    });
+    x.dnd_set_drag_payload(gift.clone());
+    let mut add = x.double_clicked();
+    let mut other = None;
+    x.context_menu(|ui| {
+        let (yes, no) = match &gift { Gift::Effect(..) => (format!("Put it on {on}"), "Use it as an instrument"), _ => ("Add it to the song".into(), "Use it as an effect") };
+        if ui.button(yes).clicked() { add = true; ui.close(); }
+        // In case it was sorted wrongly.
+        if let Gift::Effect(n, EffectKind::Plugin(r)) | Gift::New(n, Instrument::Plugin(r)) = &gift
+            && ui.button(no).clicked() {
+                other = Some(if matches!(gift, Gift::Effect(..)) { Gift::New(n.clone(), Instrument::Plugin(r.clone())) } else { Gift::Effect(n.clone(), EffectKind::Plugin(r.clone())) });
+                ui.close();
+            }
+    });
+    match if add { Some(gift) } else { other } {
+        Some(Gift::Effect(n, k)) => mixer::add_effect(app, s, strip, &n, k),
+        Some(Gift::New(n, i)) => sound::add(app, s, &n, i),
+        _ => {}
+    }
 }
 
 fn arrow(p: &Painter, c: Pos2, open: bool, color: Color32) {
@@ -168,6 +233,7 @@ fn folder(app: &mut App, ui: &mut Ui, f: &Path, depth: usize, s: &Shown, root: b
     let open = app.browser.open.contains(f);
     let x = line(ui, depth, &f.file_name().unwrap_or_default().to_string_lossy(), None, Some(open), false);
     if x.clicked() && !app.browser.open.remove(f) { app.browser.open.insert(f.to_owned()); }
+    x.dnd_set_drag_payload(Gift::Folder(f.to_owned()));
     x.context_menu(|ui| {
         if ui.button("Make an instrument of these recordings").on_hover_text("Reads the notes from the file names").clicked() { sound::add_folder(app, s, f.to_owned()); ui.close(); }
         if ui.button("Read again").clicked() { app.browser.lists.retain(|k, _| !k.starts_with(f)); ui.close(); }
@@ -185,13 +251,15 @@ fn file(app: &mut App, ui: &mut Ui, f: &Path, depth: usize, s: &Shown) {
     let on = app.preview.as_ref().is_some_and(|v| v.path == f);
     let x = line(ui, depth, &f.file_stem().unwrap_or_default().to_string_lossy(), Some(if font { WARM } else { Color32::from_rgb(126, 196, 128) }), None, on);
     if font {
-        if x.on_hover_text("Double-click to add").double_clicked() { sound::add_font(app, s, f.to_owned()) }
+        x.dnd_set_drag_payload(Gift::New(f.file_stem().unwrap_or_default().to_string_lossy().into_owned(), Instrument::SoundFont { path: f.to_owned(), bank: 0, program: 0 }));
+        if x.on_hover_text("Holds many instruments. Drag it onto a track, or double-click to add it").double_clicked() { sound::add_font(app, s, f.to_owned()) }
         return;
     }
-    x.dnd_set_drag_payload(f.to_owned());
+    x.dnd_set_drag_payload(Gift::Sound(f.to_owned()));
     if x.clicked() { app.listen_to(f.to_owned()) }
     x.context_menu(|ui| {
         if ui.button("Place at the playhead").clicked() { crate::timeline::place_recording(app, s, f.to_owned(), s.status.beat, usize::MAX); ui.close(); }
+        if ui.button("Play it on the keyboard").on_hover_text("Makes an instrument of this one sound. Kanade finds its note, and higher keys play it higher").clicked() { sound::add_sound(app, f.to_owned()); ui.close(); }
         if ui.button("Make a drum of it").clicked() {
             let name = f.file_stem().unwrap_or_default().to_string_lossy().into_owned();
             sound::add(app, s, &name, Instrument::Sampler { zones: mapping::drums(&[f.to_owned()], 36), envelope: Default::default() });
