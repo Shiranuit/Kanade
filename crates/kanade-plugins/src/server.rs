@@ -1,0 +1,237 @@
+//! The plugin's process.
+
+use std::fs::File;
+use std::io::{BufRead, Write};
+use std::os::windows::io::FromRawHandle;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
+
+use kanade_core::PluginBlob;
+use kanade_engine::{BLOCK, Event};
+use kanade_vst3::{Module, Plugin, PluginState, Processor, Transport, editor};
+use serde_json::{Value, json};
+use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
+use windows_sys::Win32::System::Console::{GetStdHandle, STD_OUTPUT_HANDLE, SetStdHandle};
+use windows_sys::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode};
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL, TerminateProcess};
+use windows_sys::Win32::UI::WindowsAndMessaging::{MsgWaitForMultipleObjects, PostThreadMessageW, QS_ALLINPUT, WM_NULL};
+
+use crate::protocol::{Ask, Opened, ParamInfo, Request, Say, hex};
+use crate::shared::Link;
+
+/// Ends at once. Some plugins crash while cleaning up, and nothing here needs cleaning.
+fn end() -> ! {
+    unsafe { TerminateProcess(GetCurrentProcess(), 0) };
+    std::process::exit(0)
+}
+
+struct Running {
+    editor: Option<editor::Editor>,
+    plugin: Plugin,
+    sound: Arc<Mutex<Option<Processor>>>,
+    rate: u32,
+    offline: bool,
+}
+
+pub fn run(name: &str) -> ! {
+    let Some(link) = Link::open(name) else { end() };
+    // Plugins like to print. Their text must not mix with ours, so they get another output.
+    let mut out = unsafe {
+        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+        let real = GetStdHandle(STD_OUTPUT_HANDLE);
+        if real.is_null() || real == INVALID_HANDLE_VALUE {
+            end()
+        }
+        if let Ok(nowhere) = File::options().write(true).open("NUL") {
+            use std::os::windows::io::IntoRawHandle;
+            SetStdHandle(STD_OUTPUT_HANDLE, nowhere.into_raw_handle());
+        }
+        File::from_raw_handle(real)
+    };
+    let mut say = move |s: Say| {
+        let mut line = serde_json::to_string(&s).unwrap_or_default();
+        line.push('\n');
+        if out.write_all(line.as_bytes()).is_err() {
+            end()
+        }
+    };
+
+    editor::prepare_thread();
+    let main = unsafe { GetCurrentThreadId() };
+    let (send, asks) = mpsc::channel::<Request>();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            if let Ok(r) = serde_json::from_str(&line) {
+                let _ = send.send(r);
+                unsafe { PostThreadMessageW(main, WM_NULL, 0, 0) };
+            }
+        }
+        // Kanade is gone, or has let go of us.
+        std::thread::sleep(Duration::from_secs(2));
+        end()
+    });
+
+    let link = Arc::new(link);
+    let mut running: Option<Running> = None;
+    loop {
+        while let Ok(Request { n, ask }) = asks.try_recv() {
+            if matches!(ask, Ask::Quit) {
+                if let Some(mut r) = running.take() {
+                    drop(r.editor.take());
+                    // Taking the processor away stops the sound before the plugin is switched off.
+                    drop(r.sound.lock().map(|mut s| s.take()));
+                    r.plugin.deactivate();
+                }
+                end()
+            }
+            say(match answer(&mut running, ask, &link) {
+                Ok(value) => Say::Reply { n, value },
+                Err(error) => Say::Failed { n, error },
+            });
+        }
+        if !editor::pump() {
+            end()
+        }
+        if let Some(r) = &mut running {
+            if r.editor.as_ref().is_some_and(|e| e.is_closed()) {
+                r.editor = None;
+                say(Say::WindowClosed);
+            }
+            let feedback = std::mem::take(&mut *r.plugin.handler.feedback.lock().unwrap_or_else(|e| e.into_inner()));
+            if !feedback.edits.is_empty() {
+                if let Ok(mut s) = r.sound.lock() {
+                    // The window only moves knobs; the sound follows when told.
+                    feedback.edits.iter().for_each(|(id, v)| { if let Some(s) = s.as_mut() { s.set_param(0, *id, *v) } });
+                }
+                let mut last = std::collections::BTreeMap::new();
+                feedback.edits.iter().for_each(|(id, v)| { last.insert(*id, *v); });
+                last.into_iter().for_each(|(id, value)| say(Say::Moved { id, value }));
+            }
+            if feedback.dirty || feedback.restart_flags != 0 || !feedback.edits.is_empty() {
+                say(Say::Changed);
+            }
+            // The plugin asks to be reloaded, or its layout or delay is different now.
+            if feedback.restart_flags & (1 | 2 | 8) != 0 {
+                let mut s = r.sound.lock().unwrap_or_else(|e| e.into_inner());
+                *s = None;
+                r.plugin.deactivate();
+                *s = r.plugin.activate(r.rate as f64, BLOCK, r.offline).ok();
+                say(Say::Latency { samples: r.plugin.latency() });
+            }
+        }
+        unsafe { MsgWaitForMultipleObjects(0, std::ptr::null(), 0, 20, QS_ALLINPUT) };
+    }
+}
+
+fn answer(running: &mut Option<Running>, ask: Ask, link: &Arc<Link>) -> Result<Value, String> {
+    if let Ask::Open { path, class, rate, offline, state } = ask {
+        let module = Module::load(&path).map_err(|e| e.0)?;
+        let classes = module.classes();
+        let info = classes.iter().find(|c| hex(&c.id) == class).or(classes.first().filter(|_| class.is_empty())).ok_or("This file does not contain that plugin")?;
+        let mut plugin = Plugin::new(&module, info).map_err(|e| e.0)?;
+        let mut processor = plugin.activate(rate as f64, BLOCK, offline).map_err(|e| e.0)?;
+        let blob = PluginBlob::from(state);
+        if !blob.component.is_empty() {
+            plugin.set_state(&PluginState { component: blob.component, controller: blob.controller }).map_err(|e| e.0)?;
+        }
+        // Many plugins finish loading only once they are asked for sound.
+        let still = Transport { playing: false, tempo: 120.0, beat: 0.0, sample: 0, beats_per_bar: 4 };
+        for _ in 0..8 {
+            processor.process(&mut [0.0; BLOCK], &mut [0.0; BLOCK], &still);
+            editor::pump();
+        }
+        let opened = Opened { name: info.name.clone(), vendor: info.vendor.clone(), version: info.version.clone(), class: hex(&info.id), instrument: info.instrument, latency: plugin.latency() };
+        let sound = Arc::new(Mutex::new(Some(processor)));
+        let (shared, link) = (sound.clone(), link.clone());
+        std::thread::spawn(move || {
+            if !offline {
+                unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
+            }
+            make_sound(&link, &shared)
+        });
+        plugin.handler.feedback.lock().map(|mut f| *f = Default::default()).ok();
+        *running = Some(Running { editor: None, plugin, sound, rate, offline });
+        return Ok(json!(opened));
+    }
+    let r = running.as_mut().ok_or("No plugin is open")?;
+    match ask {
+        Ask::State => {
+            let s = r.plugin.state();
+            Ok(json!(crate::protocol::Blob::from(&PluginBlob { component: s.component, controller: s.controller })))
+        }
+        Ask::Restore { state } => {
+            let b = PluginBlob::from(state);
+            r.plugin.set_state(&PluginState { component: b.component, controller: b.controller }).map_err(|e| e.0)?;
+            Ok(Value::Null)
+        }
+        Ask::Params => {
+            let list: Vec<ParamInfo> = r
+                .plugin
+                .params()
+                .into_iter()
+                .filter(|p| !p.read_only)
+                .filter_map(|p| {
+                    let (value, text) = r.plugin.param(p.id)?;
+                    let text = if p.units.is_empty() || text.ends_with(&p.units) { text } else { format!("{text} {}", p.units) };
+                    Some(ParamInfo { id: p.id, name: p.name, value, text, automatable: p.automatable })
+                })
+                .collect();
+            Ok(json!(list))
+        }
+        Ask::Set { id, value } => {
+            r.plugin.set_param(id, value);
+            if let Some(s) = r.sound.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+                s.set_param(0, id, value);
+            }
+            Ok(json!(r.plugin.param(id).map(|p| p.1)))
+        }
+        Ask::Show { title } => {
+            match &r.editor {
+                Some(e) => e.focus(),
+                None => r.editor = Some(editor::Editor::open(&r.plugin, &title).map_err(|e| e.0)?),
+            }
+            Ok(json!(r.editor.as_ref().map(|e| e.window())))
+        }
+        Ask::Hide => {
+            r.editor = None;
+            Ok(Value::Null)
+        }
+        Ask::Open { .. } | Ask::Quit => Ok(Value::Null),
+    }
+}
+
+fn make_sound(link: &Link, processor: &Mutex<Option<Processor>>) {
+    kanade_engine::fast_floats();
+    let mut held: Vec<(u8, u32)> = Vec::with_capacity(256);
+    loop {
+        let Some(n) = link.next() else { continue };
+        // Ours until `finish`.
+        let x = unsafe { &mut *link.view() };
+        let frames = (x.frames as usize).min(BLOCK);
+        if let Some(p) = processor.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            for w in &x.events[..(x.count as usize).min(x.events.len())] {
+                let (offset, event) = w.read();
+                match event {
+                    Some(Event::On { pitch, velocity, id }) => {
+                        p.note_on(offset, pitch, velocity, id as i32);
+                        if held.len() < held.capacity() {
+                            held.push((pitch, id));
+                        }
+                    }
+                    Some(Event::Off { pitch, id }) => {
+                        p.note_off(offset, pitch, id as i32);
+                        held.retain(|h| h.1 != id);
+                    }
+                    Some(Event::Param { id, value }) => p.set_param(offset, id, value as f64),
+                    Some(Event::AllOff) => held.drain(..).for_each(|(pitch, id)| p.note_off(offset, pitch, id as i32)),
+                    None => {}
+                }
+            }
+            let t = Transport { playing: x.playing != 0, tempo: x.bpm, beat: x.beat, sample: x.sample, beats_per_bar: x.beats_per_bar as i32 };
+            let [l, r] = &mut x.sound;
+            p.process(&mut l[..frames], &mut r[..frames], &t);
+        }
+        link.finish(n);
+    }
+}
