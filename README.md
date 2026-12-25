@@ -34,7 +34,7 @@ Kanade speaks MCP. For Claude Code:
 claude mcp add --scope user kanade -- "C:/path/to/kanade.exe" mcp
 ```
 
-`kanade mcp` joins the assistant to the running Kanade and starts it when needed. With `kanade mcp --no-window` it starts without a window. Agents connect through a private channel on your computer, never over the network. Every tool names the song it is for, and every change can be undone.
+`kanade mcp` joins the assistant to the running Kanade. When none is running, the first tool the assistant uses opens it; starting or resuming a session does not. With `kanade mcp --no-window` it starts without a window. Agents connect through a private channel on your computer, never over the network. Every tool names the song it is for, and every change can be undone.
 
 ## Parts
 

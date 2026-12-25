@@ -3,7 +3,7 @@
 use std::fmt::Write;
 use std::marker::Send;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use base64::Engine;
 use kanade_core::theory::{self, Key};
@@ -632,6 +632,8 @@ pub struct SoundsFind {
 #[derive(Clone)]
 pub struct Server {
     studio: Arc<Studio>,
+    /// The agent's name, once it has said it.
+    pub who: Arc<OnceLock<String>>,
     #[allow(dead_code)]
     tool_router: ToolRouter<Self>,
 }
@@ -641,12 +643,20 @@ type Call = RequestContext<RoleServer>;
 
 impl Server {
     pub fn new(studio: Arc<Studio>) -> Self {
-        Self { studio, tool_router: Self::tool_router() }
+        Self { studio, who: Arc::default(), tool_router: Self::tool_router() }
+    }
+
+    /// Older agents say their name once at the start, newer ones with each request.
+    fn meet(&self, call: &Call) {
+        if let Some(c) = call.client_info() {
+            let _ = self.who.set(c.title.unwrap_or(c.name));
+        }
     }
 
     /// Does the work away from the connection, so a slow tool never holds up others.
     async fn run(&self, call: Call, work: impl FnOnce(&Arc<Studio>, &Author) -> Result<Reply> + Send + 'static) -> Out {
-        let name = call.client_info().map_or("Agent".into(), |c| c.title.unwrap_or(c.name));
+        self.meet(&call);
+        let name = self.who.get().cloned().unwrap_or("Agent".into());
         let (studio, author) = (self.studio.clone(), Author::Agent(name.into()));
         let done = tokio::task::spawn_blocking(move || work(&studio, &author)).await;
         Ok(match done {
@@ -1659,16 +1669,39 @@ fn remote(s: &Studio, song: SongId, of: Id) -> Result<Arc<kanade_plugins::Remote
     live.plugins.get(of).ok_or_else(|| Error(format!("[{of}] is not a running plugin. {}", problems.join("; "))))
 }
 
+pub use handler::Front;
+
 mod handler {
-    use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
-    use rmcp::{ServerHandler, tool_handler};
+    use rmcp::model::{DiscoverResult, Implementation, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig};
+    use rmcp::service::RequestContext;
+    use rmcp::{ErrorData, RoleServer, ServerHandler, tool_handler};
 
     use super::{GUIDE, Server};
+
+    fn info() -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(GUIDE).with_server_info(Implementation::new("kanade", env!("CARGO_PKG_VERSION")))
+    }
 
     #[tool_handler]
     impl ServerHandler for Server {
         fn get_info(&self) -> ServerConfig {
-            ServerConfig::new(ServerCapabilities::builder().enable_tools().build()).with_instructions(GUIDE).with_server_info(Implementation::new("kanade", env!("CARGO_PKG_VERSION")))
+            info()
+        }
+        async fn discover(&self, call: RequestContext<RoleServer>) -> Result<DiscoverResult, ErrorData> {
+            self.meet(&call);
+            Ok(DiscoverResult::from_server_info(self.supported_protocol_versions().into_owned(), info()))
+        }
+    }
+
+    /// Says what Kanade can do while Kanade itself is not running.
+    pub struct Front;
+
+    impl ServerHandler for Front {
+        fn get_info(&self) -> ServerConfig {
+            info()
+        }
+        async fn list_tools(&self, _: Option<PaginatedRequestParams>, _: RequestContext<RoleServer>) -> Result<ListToolsResult, ErrorData> {
+            Ok(ListToolsResult::with_all_items(Server::tool_router().list_all()))
         }
     }
 }

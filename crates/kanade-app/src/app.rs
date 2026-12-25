@@ -187,12 +187,12 @@ impl App {
         // Redraws when an agent changes something, and otherwise lets the computer rest.
         let (watched, paint, there) = (Arc::downgrade(&studio), ctx.clone(), agents.as_ref().ok().cloned());
         std::thread::spawn(move || {
-            let mut last = (0, 0, 0);
+            let mut last = (0, 0, vec![]);
             loop {
                 std::thread::sleep(Duration::from_millis(60));
                 let Some(s) = watched.upgrade() else { break };
                 let songs = s.workspace.songs();
-                let now = (songs.len(), songs.iter().map(|x| x.lock().revision()).sum::<u64>(), there.as_ref().map_or(0, |a| a.names().len()));
+                let now = (songs.len(), songs.iter().map(|x| x.lock().revision()).sum::<u64>(), there.as_ref().map_or(vec![], |a| a.names()));
                 if now != last {
                     last = now;
                     paint.request_repaint();
@@ -510,6 +510,8 @@ impl App {
             dot(&p, pill.left_center() + vec2(15.0, 0.0), 3.5, c);
             label(&p, text, pill.left_center() + vec2(26.0, 0.0), Align2::LEFT_CENTER, 12.0, false, mix(c, t.text, 0.6), w - 34.0);
             Popup::menu(&r).width(330.0).show(|ui| {
+                // Menus stretch lines to their width, which pulls the letters of a path apart.
+                ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
                 if names.is_empty() {
                     ui.label("Any assistant that speaks MCP can work here, each on its own song or together with you.");
                 } else {
@@ -523,6 +525,7 @@ impl App {
                     ui.ctx().copy_text(format!("claude mcp add --scope user kanade -- \"{exe}\" mcp"));
                     ui.close();
                 }
+                });
             });
         }
     }
