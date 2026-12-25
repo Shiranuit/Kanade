@@ -76,7 +76,7 @@ pub fn overview(p: &Project) -> String {
             Source::Bus => String::new(),
         };
         let to = t.output.map_or(String::new(), |o| format!(" -> {}", name(o)));
-        let layer = t.layer.and_then(|l| p.layer(l).ok()).map_or(String::new(), |l| format!(" in layer {}", l.name));
+        let layer = t.layer.and_then(|l| p.layer(l).ok()).map_or(String::new(), |l| format!(" in layer {}", l.name)) + if t.frozen { " FROZEN" } else { "" };
         let _ = writeln!(s, "  [{}] {}{kind}{layer} {}{to}{}", t.id, t.name, level(t.gain_db, t.pan), flags(t.mute, t.solo));
         for x in &t.sends {
             let _ = writeln!(s, "      send {} dB -> {}", num(x.gain_db as f64), name(x.to));

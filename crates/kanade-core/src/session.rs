@@ -12,6 +12,12 @@ pub enum Author {
     Agent(Arc<str>),
 }
 
+impl std::fmt::Display for Author {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self { Self::User => write!(f, "the user"), Self::Agent(a) => write!(f, "{a}") }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct Step {
     pub label: String,

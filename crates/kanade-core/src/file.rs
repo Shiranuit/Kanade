@@ -35,7 +35,7 @@ pub fn set_plugin_state(p: &mut Project, owner: Id, state: Arc<PluginBlob>) -> b
 }
 
 /// Runs `f` on every file the song needs.
-fn each_path(p: &mut Project, mut f: impl FnMut(&mut PathBuf)) {
+pub fn each_path(p: &mut Project, mut f: impl FnMut(&mut PathBuf)) {
     for t in &mut p.tracks {
         let Source::Instrument(i) = &mut t.source else { continue };
         if matches!(&**i, Instrument::Sampler { .. } | Instrument::SoundFont { .. }) {

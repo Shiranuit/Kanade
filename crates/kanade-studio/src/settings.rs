@@ -27,17 +27,28 @@ pub struct Settings {
     pub block: Option<u32>,
     /// Processor cores for exports and other heavy work. Chosen by Kanade when `None`.
     pub cores: Option<usize>,
+    /// Memory in GB above which heavy work waits for its turn. Chosen by Kanade when `None`.
+    pub memory: Option<u32>,
+    /// Space on disk in GB for kept sounds.
+    pub kept: Option<u32>,
     /// How the parts of the window are arranged.
     pub layout: Option<serde_json::Value>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: 0, folders: vec![], plugin_folders: vec![], follow: true, recent: vec![], output: None, input: None, block: None, cores: None, layout: None }
+        Self { theme: 0, folders: vec![], plugin_folders: vec![], follow: true, recent: vec![], output: None, input: None, block: None, cores: None, memory: None, kept: None, layout: None }
     }
 }
 
 impl Settings {
+    /// GB of memory beyond which heavy work no longer runs side by side.
+    pub fn memory_gb(&self) -> u32 {
+        self.memory.unwrap_or((crate::cores::memory() / 2.0) as u32).max(1)
+    }
+    pub fn kept_gb(&self) -> u32 {
+        self.kept.unwrap_or(5)
+    }
     pub fn cores(&self) -> usize {
         let all = crate::cores::all();
         self.cores.unwrap_or((all / 2).min(4)).clamp(1, all)

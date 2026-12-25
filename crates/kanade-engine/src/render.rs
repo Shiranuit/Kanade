@@ -6,21 +6,24 @@ use crate::mixer::Mixer;
 use crate::plan::{Builder, Host};
 use crate::unit::BLOCK;
 
+#[derive(Debug, Clone)]
 pub struct Request {
     pub rate: u32,
     /// In beats. The whole song when empty.
     pub range: Option<(f64, f64)>,
-    /// Where the whole song ends, if that is later than its last clip.
+    /// Where the whole song ends, if that is not where its last clip does.
     pub end: Option<f64>,
     /// The most seconds to wait for echoes to fade after the end.
     pub tail: f64,
+    /// What is quieter than this counts as silence at the end.
+    pub floor: f32,
     /// Also keep each of these mixer tracks on its own.
     pub stems: Vec<Id>,
 }
 
 impl Default for Request {
     fn default() -> Self {
-        Self { rate: 48000, range: None, end: None, tail: 10.0, stems: vec![] }
+        Self { rate: 48000, range: None, end: None, tail: 10.0, floor: 1e-4, stems: vec![] }
     }
 }
 
@@ -39,7 +42,7 @@ pub fn render(project: &Project, host: Box<dyn Host>, request: &Request, mut pro
     let mut p = project.clone();
     p.loop_range = None;
     let clock = p.clock();
-    let (from, to) = request.range.unwrap_or((0.0, request.end.unwrap_or(0.0).max(p.end())));
+    let (from, to) = request.range.unwrap_or((0.0, request.end.unwrap_or(p.end())));
     if !(to > from) {
         return fail("There is nothing to export: the song has no clips");
     }
@@ -56,7 +59,8 @@ pub fn render(project: &Project, host: Box<dyn Host>, request: &Request, mut pro
 
     let body = ((clock.seconds(to) - clock.seconds(from)) * rate).round() as usize;
     let most = body + (request.tail.max(0.0) * rate) as usize;
-    let quiet = (rate * 0.4) as usize;
+    // Echoes may be far apart, so silence has to last. Only a little of it is kept.
+    let (patience, quiet) = ((rate * 2.0) as usize, (rate * 0.4) as usize);
     let mut sound: Stereo = [vec![], vec![]];
     let mut stems: Vec<(Id, Stereo)> = request.stems.iter().map(|id| (*id, [vec![], vec![]])).collect();
     let (mut done, mut silent) = (0usize, 0usize);
@@ -85,13 +89,15 @@ pub fn render(project: &Project, host: Box<dyn Host>, request: &Request, mut pro
             }
         }
         done += n;
-        silent = if peak < 1e-4 { silent + n } else { 0 };
-        if done > body && silent > quiet {
+        silent = if peak < request.floor { silent + n } else { 0 };
+        if done > body && silent > patience {
+            let end = (done - silent + quiet).max(body);
+            sound.iter_mut().chain(stems.iter_mut().flat_map(|s| &mut s.1)).for_each(|x| x.truncate(end));
             break;
         }
         // The song ends where asked when only a part of it is wanted.
-        if done >= body && request.range.is_some() && mixer.is_playing() {
-            mixer.stop();
+        if done >= body && request.range.is_some() {
+            mixer.finish();
         }
         if !progress(done as f32 / most as f32) {
             return fail("Export was stopped");

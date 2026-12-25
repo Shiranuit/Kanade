@@ -361,6 +361,13 @@ pub fn plugin_panel(app: &mut App, ui: &mut Ui, r: Rect, owner: Id, name: &str, 
     let c = r.center();
     let remote = s.live.plugins.get(owner);
     let alive = remote.as_ref().is_some_and(|x| x.is_alive());
+    let of = s.p.tracks.iter().find(|t| t.id == owner || t.effects.iter().any(|e| e.id == owner)).or_else(|| s.p.clips.iter().find(|c| c.effects().iter().any(|e| e.id == owner)).and_then(|c| s.p.track(c.track).ok()));
+    if let Some(k) = of.filter(|t| remote.is_none() && s.status.resting.contains(&t.id)) {
+        label(ui.painter(), format!("{name} is resting"), c - vec2(0.0, 34.0), Align2::CENTER_CENTER, 17.0, true, t.text, r.width());
+        label(ui.painter(), "The kept sound of this frozen track plays instead", c - vec2(0.0, 13.0), Align2::CENTER_CENTER, 11.5, false, t.dim, r.width());
+        if button(ui, Rect::from_center_size(c + vec2(0.0, 18.0), vec2(150.0, 32.0)), ("wake", owner), "Load it to change it", Kind::Accent, 13.0).clicked() { s.live.wake(k.id) }
+        return;
+    }
     let p = ui.painter().clone();
     if let Some(x) = remote.as_ref().filter(|x| inside && alive && !x.window_open() && r.height() > 120.0) { return embed(app, ui, r, owner, name, x, s) }
     label(&p, name, c - vec2(0.0, 34.0), Align2::CENTER_CENTER, 17.0, true, t.text, r.width());

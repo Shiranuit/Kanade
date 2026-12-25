@@ -128,10 +128,13 @@ pub fn export(s: &Studio, song: SongId, r: &Recipe, path: &Path, overwrite: bool
     let tell = |step: usize, x: f32| {
         let (f, parts) = &mut *lock(&state);
         parts[step] = x;
-        f(parts.iter().sum::<f32>() / steps as f32)
+        let all = parts.iter().sum::<f32>() / steps as f32;
+        f(all) && crate::jobs::tell(all)
     };
+    // Slow and frozen tracks are played once and kept, so that the next export has only the rest to do.
+    let q = s.prepared(&p, rate, range, false, |x| tell(0, x * 0.5))?;
     let ids: Vec<Id> = single.iter().map(|t| t.0).collect();
-    let mut whole = s.cores.share(&[()], |_| s.play_out(&p, &Request { rate, range, stems: ids.clone(), ..Default::default() }, |x| tell(0, x))).remove(0)?;
+    let mut whole = s.cores.share(&[()], |_| s.play_out(&q, &Request { rate, range, end: Some(p.end()), stems: ids.clone(), ..Default::default() }, |x| tell(0, 0.5 + x * 0.5))).remove(0)?;
     tell(0, 1.0);
     let mut t = String::new();
     // Sound after the end is laid over the start, cut off, or kept.
@@ -196,7 +199,7 @@ pub fn export(s: &Studio, song: SongId, r: &Recipe, path: &Path, overwrite: bool
     let mut problems = whole.problems;
     let numbered: Vec<(usize, &(String, Vec<Id>, bool, PathBuf))> = groups.iter().enumerate().collect();
     let done = s.cores.share(&numbered, |(i, (name, rows, needed, path))| -> Result<(Vec<Described>, Vec<String>)> {
-        let mut own = s.play_out(&p.only(rows, r.master), &Request { rate, range, end: Some(to), ..Default::default() }, |x| tell(i + 1, x))?;
+        let mut own = s.play_out(&q.only(rows, r.master), &Request { rate, range, end: Some(to), ..Default::default() }, |x| tell(i + 1, x))?;
         let mut echo = shape(&mut own.sound, long);
         louder(&mut own.sound);
         if let Some(e) = &mut echo { louder(e) }

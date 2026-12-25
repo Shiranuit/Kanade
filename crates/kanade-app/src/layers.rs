@@ -18,8 +18,13 @@ fn make(app: &mut App, s: &Shown, with: Option<Id>) {
     if let Some((id, name)) = made { app.dialogs.rename = Some(Rename::Layer(id, name)) }
 }
 
-/// The layers to choose from in the menu of a track.
+/// What the menu of a track offers besides the usual: freezing it, and the layers to choose from.
 pub fn menu(app: &mut App, ui: &mut Ui, s: &Shown, track: &Track) {
+    let mut frozen = track.frozen;
+    if ui.checkbox(&mut frozen, "Freeze").on_hover_text("Keeps its sound ready, so that playing it costs nothing. Good for heavy plugins. You can still change it: its sound is kept anew by itself").changed() {
+        app.edit(s, if frozen { "Freeze a track" } else { "Unfreeze a track" }, |p| { p.track_mut(track.id)?.frozen = frozen; Ok(()) });
+        ui.close();
+    }
     ui.menu_button("Layer", |ui| {
         for (id, name) in std::iter::once((None, "None")).chain(s.p.layers.iter().map(|l| (Some(l.id), l.name.as_str()))) {
             if ui.selectable_label(track.layer == id, name).clicked() {
@@ -33,6 +38,17 @@ pub fn menu(app: &mut App, ui: &mut Ui, s: &Shown, track: &Track) {
             ui.close();
         }
     }).response.on_hover_text("Tracks that belong together, to hear and export as one");
+}
+
+/// A small snowflake, bright when the kept sound plays and dim while it is being made.
+pub fn flake(ui: &Ui, c: Pos2, track: Id, s: &Shown) {
+    let rests = s.status.resting.contains(&track);
+    let ink = Stroke::new(1.3, if rests { Color32::from_rgb(140, 200, 240) } else { th().faint });
+    for i in 0..3 {
+        let d = Vec2::angled(std::f32::consts::FRAC_PI_3 * i as f32 + std::f32::consts::FRAC_PI_2) * 5.5;
+        ui.painter().line_segment([c - d, c + d], ink);
+    }
+    ui.interact(Rect::from_center_size(c, Vec2::splat(16.0)), ui.scope_id().with(("flake", track)), Sense::hover()).on_hover_text(if rests { "Frozen: its kept sound plays, which costs nothing" } else { "Frozen. Its sound is kept as soon as nothing changes for a moment" });
 }
 
 pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {

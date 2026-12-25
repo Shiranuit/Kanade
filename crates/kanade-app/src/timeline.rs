@@ -560,7 +560,7 @@ fn draw_heads(app: &mut App, ui: &mut Ui, heads: Rect, rect: Rect, s: &Shown, to
         let y = if small { r.center().y } else { r.top() + row * 0.29 };
         let kind = match &k.source { Source::Instrument(i) => match &**i { kanade_core::Instrument::Plugin(x) => x.name.clone(), i => i.kind().to_string() }, _ => "recordings".into() };
         let name = label(&p, &k.name, pos2(r.left() + 16.0, y), Align2::LEFT_CENTER, 13.0, true, if s.p.is_muted(k) { t.faint } else { t.text }, if small { HEAD - 78.0 } else { HEAD - 60.0 });
-        let room = r.right() - name.right() - 16.0;
+        let room = r.right() - name.right() - if k.frozen { 34.0 } else { 16.0 };
         match k.layer.and_then(|l| s.p.layer(l).ok()) {
             Some(l) if !small && room > 24.0 => { label(&p, &l.name, pos2(r.right() - 8.0, y), Align2::RIGHT_CENTER, 10.0, true, mix(col(l.color), t.panel, 0.1), room); }
             None if !small && room > 34.0 && !kind.eq_ignore_ascii_case(&k.name) => { label(&p, &kind, pos2(r.right() - 8.0, y), Align2::RIGHT_CENTER, 10.0, false, t.faint, room); }
@@ -573,6 +573,7 @@ fn draw_heads(app: &mut App, ui: &mut Ui, heads: Rect, rect: Rect, s: &Shown, to
         if switch(&ui, Rect::from_min_size(base + vec2(26.0, 0.0), vec2(22.0, 18.0)), ("s", k.id), "S", k.solo, WARM).on_hover_text("Hear this track alone").clicked() {
             app.edit(s, "Solo a track", |p| { let x = p.track_mut(k.id)?; x.solo = !x.solo; Ok(()) });
         }
+        if k.frozen { crate::layers::flake(&ui, if small { base - vec2(12.0, -9.0) } else { pos2(name.right() + 11.0, y) }, k.id, s) }
         if !small {
             let mut db = k.gain_db;
             let level = app.levels.get(&k.id).map_or(0.0, |l| l.now[0].max(l.now[1]));

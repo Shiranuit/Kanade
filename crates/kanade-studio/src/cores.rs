@@ -25,6 +25,42 @@ pub fn all() -> usize {
     std::thread::available_parallelism().map_or(1, |n| n.get())
 }
 
+/// GB of memory in this computer.
+pub fn memory() -> f64 {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::SystemInformation::*;
+        let mut m: MEMORYSTATUSEX = std::mem::zeroed();
+        m.dwLength = size_of::<MEMORYSTATUSEX>() as u32;
+        if GlobalMemoryStatusEx(&mut m) != 0 { return m.ullTotalPhys as f64 / 1e9 }
+    }
+    8.0
+}
+
+/// GB of memory that Kanade uses now, with the plugins it runs.
+pub fn memory_used() -> f64 {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::Foundation::CloseHandle;
+        use windows_sys::Win32::System::ProcessStatus::*;
+        use windows_sys::Win32::System::Threading::*;
+        let of = |h| {
+            let mut m: PROCESS_MEMORY_COUNTERS = std::mem::zeroed();
+            if K32GetProcessMemoryInfo(h, &mut m, size_of::<PROCESS_MEMORY_COUNTERS>() as u32) != 0 { m.PagefileUsage as f64 } else { 0.0 }
+        };
+        let plugins: f64 = kanade_plugins::processes().into_iter().map(|p| {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, p);
+            if h.is_null() { return 0.0 }
+            let x = of(h);
+            CloseHandle(h);
+            x
+        }).sum();
+        (of(GetCurrentProcess()) + plugins) / 1e9
+    }
+    #[cfg(not(windows))]
+    0.0
+}
+
 impl Cores {
     pub(crate) fn new(settings: Arc<Shelf>) -> Self {
         Self { settings, used: Mutex::new(0), freed: Condvar::new() }
@@ -32,10 +68,14 @@ impl Cores {
     pub fn limit(&self) -> usize {
         self.settings.get().cores()
     }
-    /// Waits for a free core.
+    fn is_full(&self) -> bool {
+        memory_used() > self.settings.get().memory_gb() as f64
+    }
+    /// Waits for a free core, and for memory.
     pub fn take(&self) -> Core<'_> {
         let mut used = lock(&self.used);
-        while *used >= self.limit() {
+        // The first may always work, or nothing would ever end.
+        while *used >= self.limit() || *used > 0 && self.is_full() {
             // The limit may be raised meanwhile, which nothing announces.
             used = self.freed.wait_timeout(used, std::time::Duration::from_secs(1)).unwrap_or_else(|e| e.into_inner()).0;
         }
@@ -45,7 +85,7 @@ impl Cores {
     }
     fn spare(&self) -> Option<Core<'_>> {
         let mut used = lock(&self.used);
-        if *used >= self.limit() { return None }
+        if *used >= self.limit() || *used > 0 && self.is_full() { return None }
         *used += 1;
         drop(used);
         Some(Core::new(self))
@@ -58,9 +98,12 @@ impl Cores {
             lock(&done)[i] = Some(r);
         };
         let _mine = self.take();
+        let job = crate::jobs::here();
         std::thread::scope(|s| {
             for _ in 1..self.limit().min(list.len()) {
-                s.spawn(|| if let Some(_core) = self.spare() { run() });
+                let job = job.clone();
+                let run = &run;
+                s.spawn(move || if let Some(_core) = self.spare() { let _on = crate::jobs::work_for(job); run() });
             }
             run();
         });

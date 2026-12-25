@@ -244,6 +244,9 @@ pub struct Track {
     /// The group it belongs to. Shared tracks and the master belong to none.
     #[serde(default)]
     pub layer: Option<Id>,
+    /// Its sound is kept ready, so that playing it costs nothing. Kept anew by itself after every change.
+    #[serde(default)]
+    pub frozen: bool,
 }
 
 /// Tracks that belong together, to be heard, levelled and exported as one.
@@ -306,6 +309,13 @@ pub struct Clip {
     pub offset: f64,
     pub mute: bool,
     pub content: Content,
+}
+
+impl Content {
+    /// A recording as it is. Its length in seconds is only needed for drawing.
+    pub fn audio(path: PathBuf) -> Self {
+        Self::Audio { path, seconds: 0.0, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, semitones: 0.0, reverse: false, effects: vec![] }
+    }
 }
 
 impl Clip {
@@ -516,7 +526,7 @@ pub const FORMAT: u32 = 2;
 
 impl Default for Project {
     fn default() -> Self {
-        let master = Track { id: MASTER, name: "Master".into(), color: Color(200, 200, 204), source: Source::Bus, gain_db: 0.0, pan: 0.0, mute: false, solo: false, effects: vec![], sends: vec![], output: None, layer: None };
+        let master = Track { id: MASTER, name: "Master".into(), color: Color(200, 200, 204), source: Source::Bus, gain_db: 0.0, pan: 0.0, mute: false, solo: false, effects: vec![], sends: vec![], output: None, layer: None, frozen: false };
         Self {
             format: FORMAT,
             name: "Untitled".into(),
@@ -625,7 +635,7 @@ impl Project {
     pub fn add_track(&mut self, name: &str, source: Source) -> Id {
         let (id, color) = (self.new_id(), self.color(self.tracks.len() - 1));
         let at = if source == Source::Bus { self.tracks.len() } else { self.tracks.iter().rposition(|t| !t.is_bus()).unwrap_or(0) + 1 };
-        self.tracks.insert(at, Track { id, name: name.into(), color, source, gain_db: 0.0, pan: 0.0, mute: false, solo: false, effects: vec![], sends: vec![], output: Some(MASTER), layer: None });
+        self.tracks.insert(at, Track { id, name: name.into(), color, source, gain_db: 0.0, pan: 0.0, mute: false, solo: false, effects: vec![], sends: vec![], output: Some(MASTER), layer: None, frozen: false });
         id
     }
     pub fn add_instrument(&mut self, name: &str, instrument: Instrument) -> Id {

@@ -59,13 +59,15 @@ pub fn check(s: &Studio, song: SongId, w: &Wish, progress: impl FnMut(f32) -> bo
     let tell = |i: usize, x: f32| {
         let (f, parts) = &mut *lock(&state);
         parts[i] = x;
-        f(parts.iter().sum::<f32>() / steps as f32 * 0.9)
+        let all = parts.iter().sum::<f32>() / steps as f32 * 0.9;
+        f(all) && crate::jobs::tell(all)
     };
+    let q = s.prepared(&p, RATE, range, false, |x| tell(0, x * 0.5))?;
     let rows: Vec<Id> = p.rows().map(|t| t.id).collect();
     let jobs: Vec<usize> = (0..steps).collect();
     let mut made = s.cores.share(&jobs, |&i| match i {
-        0 => s.play_out(&p, &Request { rate: RATE, range, stems: rows.clone(), ..Default::default() }, |x| tell(0, x)),
-        i => s.play_out(&p.only(&layers[i - 1].1, false), &Request { rate: RATE, range, end: Some(to), ..Default::default() }, |x| tell(i, x)),
+        0 => s.play_out(&q, &Request { rate: RATE, range, end: Some(p.end()), stems: rows.clone(), ..Default::default() }, |x| tell(0, 0.5 + x * 0.5)),
+        i => s.play_out(&q.only(&layers[i - 1].1, false), &Request { rate: RATE, range, end: Some(to), ..Default::default() }, |x| tell(i, x)),
     }).into_iter().collect::<Result<Vec<_>>>()?;
     let mut whole = made.remove(0);
     for x in &whole.problems { say(true, x.clone(), vec![], from, to) }

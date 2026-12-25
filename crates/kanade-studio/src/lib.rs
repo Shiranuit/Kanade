@@ -3,6 +3,8 @@
 pub mod check;
 pub mod cores;
 pub mod export;
+pub mod jobs;
+pub mod kept;
 pub mod live;
 pub mod mapping;
 pub mod serve;
@@ -35,8 +37,10 @@ pub struct Studio {
     pub recordings: PathBuf,
     live: Mutex<HashMap<SongId, Arc<Live>>>,
     pub cores: cores::Cores,
+    pub jobs: jobs::Jobs,
+    pub kept: Arc<kept::Kept>,
     recovery: PathBuf,
-    kept: Mutex<HashMap<SongId, u64>>,
+    copied: Mutex<HashMap<SongId, u64>>,
 }
 
 #[derive(Debug, Clone)]
@@ -71,7 +75,16 @@ pub fn home() -> PathBuf {
 impl Studio {
     pub fn new(home: &Path) -> Arc<Self> {
         let settings = Arc::new(Shelf::open(home.join("settings.json")));
-        let studio = Arc::new(Self { workspace: Workspace::new(home.join("samples")), cores: cores::Cores::new(settings.clone()), settings, view: Mutex::default(), recordings: home.join("recordings"), live: Mutex::default(), recovery: home.join("recovery"), kept: Mutex::default() });
+        let studio = Arc::new(Self { workspace: Workspace::new(home.join("samples")), cores: cores::Cores::new(settings.clone()), jobs: Default::default(), kept: Arc::new(kept::Kept::new(home.join("kept"), settings.clone())), settings, view: Mutex::default(), recordings: home.join("recordings"), live: Mutex::default(), recovery: home.join("recovery"), copied: Mutex::default() });
+        let weak = Arc::downgrade(&studio);
+        std::thread::spawn(move || {
+            let (mut seen, mut failed) = Default::default();
+            loop {
+                std::thread::sleep(Duration::from_millis(400));
+                let Some(s) = weak.upgrade() else { break };
+                s.refreeze(&mut seen, &mut failed);
+            }
+        });
         let weak = Arc::downgrade(&studio);
         std::thread::spawn(move || {
             loop {
@@ -90,8 +103,8 @@ impl Studio {
                 let s = song.lock();
                 (s.is_dirty(), s.revision(), s.project().clone())
             };
-            if dirty && lock(&self.kept).get(&song.id) != Some(&revision) && std::fs::create_dir_all(&self.recovery).is_ok() && file::save(&project, &self.copy_of(song.id), false).is_ok() {
-                lock(&self.kept).insert(song.id, revision);
+            if dirty && lock(&self.copied).get(&song.id) != Some(&revision) && std::fs::create_dir_all(&self.recovery).is_ok() && file::save(&project, &self.copy_of(song.id), false).is_ok() {
+                lock(&self.copied).insert(song.id, revision);
             }
         }
     }
@@ -101,7 +114,7 @@ impl Studio {
     }
 
     fn drop_copy(&self, id: SongId) {
-        if lock(&self.kept).remove(&id).is_some() {
+        if lock(&self.copied).remove(&id).is_some() {
             let _ = std::fs::remove_file(self.copy_of(id));
         }
     }
@@ -116,7 +129,7 @@ impl Studio {
     /// The song's live sound, started when first needed.
     pub fn live(&self, id: SongId) -> Result<Arc<Live>> {
         let song = self.workspace.song(id)?;
-        Ok(lock(&self.live).entry(id).or_insert_with(|| Live::start(song, self.settings.clone())).clone())
+        Ok(lock(&self.live).entry(id).or_insert_with(|| Live::start(song, self.settings.clone(), self.kept.clone())).clone())
     }
 
     /// The live sound, only if it is already running.
@@ -151,16 +164,21 @@ impl Studio {
     }
 
     /// Plays the song into memory with plugins of its own, so live playback goes on undisturbed.
-    pub fn render(&self, id: SongId, request: &Request, change: impl FnOnce(&mut Project), progress: impl FnMut(f32) -> bool) -> Result<Rendered> {
+    pub fn render(&self, id: SongId, request: &Request, change: impl FnOnce(&mut Project)) -> Result<Rendered> {
         let mut project = (*self.current(id)?).clone();
         change(&mut project);
+        let end = project.end();
+        // For a short part it is not worth playing whole tracks.
+        let short = request.range.is_some_and(|(a, b)| b - a < end * 0.5);
+        let project = self.prepared(&project, request.rate, request.range, short, |x| jobs::tell(x * 0.5))?;
         let _core = self.cores.take();
-        self.play_out(&project, request, progress)
+        let request = &Request { end: request.end.or(Some(end)), ..request.clone() };
+        self.play_out(&project, request, |x| jobs::tell(0.5 + x * 0.5))
     }
     /// The same for a song as it is given, without asking for a processor core.
-    pub(crate) fn play_out(&self, project: &Project, request: &Request, progress: impl FnMut(f32) -> bool) -> Result<Rendered> {
+    pub(crate) fn play_out(&self, project: &Project, request: &Request, mut progress: impl FnMut(f32) -> bool) -> Result<Rendered> {
         let plugins = Plugins::default();
-        let result = render(project, Box::new(plugins.clone()), request, progress);
+        let result = render(project, Box::new(plugins.clone()), request, |x| progress(x) && jobs::go_on());
         plugins.clear();
         result
     }

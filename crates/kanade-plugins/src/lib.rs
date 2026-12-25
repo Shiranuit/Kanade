@@ -10,7 +10,7 @@ pub mod server;
 #[cfg(windows)]
 mod shared;
 
-pub use client::{Plugins, Remote};
+pub use client::{Plugins, Remote, processes};
 pub use protocol::ParamInfo;
 
 mod sorts;

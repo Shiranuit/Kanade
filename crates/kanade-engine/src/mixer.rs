@@ -78,6 +78,8 @@ pub struct Mixer {
     buffers: Vec<[[f32; BLOCK]; 2]>,
     scratch: [[f32; BLOCK]; 2],
     dry: [[f32; BLOCK]; 2],
+    /// The song has ended here, and only rings on.
+    finished: Option<i64>,
     /// Stop some time after the last clip. Off when writing files.
     pub stop_at_end: bool,
     pub shared: Arc<Shared>,
@@ -97,6 +99,7 @@ impl Mixer {
             buffers: vec![[[0.0; BLOCK]; 2]; SLOTS / 2],
             scratch: [[0.0; BLOCK]; 2],
             dry: [[0.0; BLOCK]; 2],
+            finished: None,
             stop_at_end: true,
             shared: Arc::default(),
         }
@@ -165,6 +168,14 @@ impl Mixer {
         self.playing = false;
         self.catch_up = true;
         self.release(0);
+    }
+
+    /// Ends every note and starts nothing new. Kept sounds hold their own ending, so they go on.
+    pub(crate) fn finish(&mut self) {
+        if self.finished.is_none() {
+            self.finished = Some(self.position);
+            self.release(0);
+        }
     }
 
     pub fn is_playing(&self) -> bool {
@@ -245,18 +256,21 @@ impl Mixer {
             return;
         };
         let end = self.position + n as i64;
-        let beat = plan.clock.beat(self.position as f64 / self.rate as f64);
-        let context = Context { rate: self.rate, playing: self.playing, bpm: plan.clock.bpm_at(beat), beat, sample: self.position, beats_per_bar: plan.beats_per_bar };
+        // After the end, time stands still for everything that follows it.
+        let place = self.finished.unwrap_or(self.position);
+        let going = self.playing && self.finished.is_none();
+        let beat = plan.clock.beat(place as f64 / self.rate as f64);
+        let context = Context { rate: self.rate, playing: going, bpm: plan.clock.bpm_at(beat), beat, sample: place, beats_per_bar: plan.beats_per_bar };
         let tracks = plan.tracks.len().min(self.buffers.len());
         for b in &mut self.buffers[..tracks] {
             b[0][..n].fill(0.0);
             b[1][..n].fill(0.0);
         }
-        if self.playing {
+        if going {
             self.notes(&plan, end);
         }
         // Levels glide towards their value at the end of the block, so they are always on time.
-        self.automate(&mut plan, if self.playing { end } else { self.position });
+        self.automate(&mut plan, if going { end } else { place });
 
         for c in &mut plan.channels {
             let Some(Some(unit)) = self.units.get_mut(c.unit) else { continue };
@@ -267,7 +281,7 @@ impl Mixer {
             }
         }
         if self.playing {
-            for a in plan.audio.iter().filter(|a| a.start < end && a.end > self.position) {
+            for a in plan.audio.iter().filter(|a| a.start < end && a.end > self.position && (going || a.kept)) {
                 if let Some(out) = self.buffers.get_mut(a.track) {
                     recording(a, out, self.position, n);
                 }

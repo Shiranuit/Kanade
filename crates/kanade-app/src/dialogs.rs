@@ -194,6 +194,19 @@ fn performance_page(ui: &mut Ui, x: &mut Prefs) {
             if ui.checkbox(&mut own, "Choose myself").changed() || slide.changed() { x.cores = own.then_some(n) }
         });
     });
+    let whole = kanade_studio::cores::memory().round() as u32;
+    setting(ui, "Memory", &format!("When Kanade and its plugins use more than this, heavy work waits for its turn instead of running side by side. In use now: {:.1} GB.", kanade_studio::cores::memory_used()), |ui| {
+        ui.horizontal(|ui| {
+            let mut own = x.memory.is_some();
+            let mut n = x.memory_gb();
+            let slide = ui.add_enabled(own, Slider::new(&mut n, 1..=whole.max(2)).suffix(" GB"));
+            if ui.checkbox(&mut own, "Choose myself").changed() || slide.changed() { x.memory = own.then_some(n) }
+        });
+    });
+    setting(ui, "Kept sounds", "The sound of frozen tracks, and of tracks with plugins after an export, is kept on disk so that it need not be played again. The oldest go first when there is no room.", |ui| {
+        let mut n = x.kept_gb();
+        if ui.add(Slider::new(&mut n, 1..=100).logarithmic(true).suffix(" GB")).changed() { x.kept = Some(n) }
+    });
     const SPEEDS: [(Option<u32>, &str); 4] = [(None, "Chosen by Windows"), (Some(256), "Quick (needs a fast computer)"), (Some(1024), "Balanced"), (Some(4096), "Safe (if the sound crackles)")];
     setting(ui, "Response", "How soon a key sounds after you press it. If the sound crackles while a song plays, choose a safer one.", |ui| {
         let now = SPEEDS.iter().find(|b| b.0 == x.block).map_or_else(|| format!("{} samples", x.block.unwrap_or(0)), |b| b.1.into());

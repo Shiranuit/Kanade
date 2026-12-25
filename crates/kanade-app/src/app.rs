@@ -299,8 +299,12 @@ impl App {
         self.jobs += 1;
         let (n, send, ctx) = (self.jobs, self.send.clone(), self.ctx.clone());
         self.busy.push((n, what.into()));
+        // Listed with everybody's work, so that it can be seen and stopped there too.
+        let listed = self.studio.jobs.begin(what, Author::User, None);
         std::thread::spawn(move || {
-            let result = job();
+            let mut result = kanade_core::fail("");
+            let ended = listed.run(|| { result = job(); result.as_ref().map(|_| "".into()).map_err(Clone::clone) });
+            if ended.is_err_and(|e| !e.0.is_empty() && result.as_ref().is_err_and(|x| x.0.is_empty() || listed.is_stopped())) { result = kanade_core::fail(if listed.is_stopped() { "" } else { "Kanade failed while doing this" }) }
             let _ = send.send(Box::new(move |app: &mut App| {
                 app.busy.retain(|b| b.0 != n);
                 match result {
@@ -991,13 +995,29 @@ impl App {
             dot(&p, pos2(r.left() + 14.0, r.center().y), 3.5, c);
             p.galley(r.min + vec2(24.0, 9.0), g, t.text);
             y = r.top() - 8.0;
+            r
         };
-        for (text, bad, _) in self.toasts.iter().rev().take(4) { show(text, if *bad { BAD } else { GOOD }) }
-        for (_, text) in &self.busy { show(&format!("{text}..."), t.accent) }
-        if let Some(s) = s {
-            for x in s.status.problems.iter().take(3) { show(x, WARM) }
+        for (text, bad, _) in self.toasts.iter().rev().take(4) { show(text, if *bad { BAD } else { GOOD }); }
+        let jobs = self.studio.jobs.running();
+        for j in &jobs {
+            let by = match &j.by { Author::User => String::new(), Author::Agent(a) => format!("  for {a}") };
+            let r = show(&format!("{}{by}{}", j.what, if j.is_stopped() { "  stopping..." } else { "...      " }), t.accent);
+            let x = j.progress();
+            if x > 0.0 { flat(&p, Rect::from_min_size(pos2(r.left() + 10.0, r.bottom() - 4.0), vec2((r.width() - 20.0) * x, 2.0)), 1.0, t.accent) }
+            if j.is_stopped() { continue }
+            let c = Rect::from_center_size(pos2(r.right() - 15.0, r.center().y), Vec2::splat(20.0));
+            let above = Ui::new(ui.ctx().clone(), egui::Id::unique(("job", j.id)), UiBuilder::new().layer_id(LayerId::new(Order::Tooltip, egui::Id::unique("toasts"))).max_rect(c));
+            let hit = above.interact(c, egui::Id::unique(("stop job", j.id)), Sense::click()).on_hover_text("Stop it");
+            let ink = Stroke::new(1.4, if hit.hovered() { t.text } else { t.faint });
+            let q = c.shrink(6.0);
+            p.line_segment([q.left_top(), q.right_bottom()], ink);
+            p.line_segment([q.right_top(), q.left_bottom()], ink);
+            if hit.clicked() { j.stop() }
         }
-        if !self.toasts.is_empty() || !self.busy.is_empty() { self.ctx.request_repaint_after(Duration::from_millis(200)) }
+        if let Some(s) = s {
+            for x in s.status.problems.iter().take(3) { show(x, WARM); }
+        }
+        if !self.toasts.is_empty() || !self.busy.is_empty() || !jobs.is_empty() { self.ctx.request_repaint_after(Duration::from_millis(200)) }
     }
 
     fn take_shot(&mut self) {

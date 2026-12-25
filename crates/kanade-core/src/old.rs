@@ -109,7 +109,7 @@ pub fn upgrade(mut o: Song) -> Project {
                 // Two levels can become one unless something in between reacts to how loud it is.
                 && (quiet || (!moves(m.id, true) && (c.pan == 0.0 || m.pan == 0.0 && m.effects.is_empty()) && m.effects.iter().all(|e| matches!(*e.kind, EffectKind::Eq { .. } | EffectKind::Reverb { .. } | EffectKind::Delay { .. } | EffectKind::Chorus { .. } | EffectKind::Stereo { .. }))))
         });
-        let mut t = Track { id: c.id, name: c.name.clone(), color: c.color, source: Source::Instrument(c.instrument.clone()), gain_db: c.gain_db, pan: c.pan, mute: c.mute, solo: c.solo, effects: vec![], sends: vec![], output: Some(strip.map_or(MASTER, |m| m.id)), layer: None };
+        let mut t = Track { id: c.id, name: c.name.clone(), color: c.color, source: Source::Instrument(c.instrument.clone()), gain_db: c.gain_db, pan: c.pan, mute: c.mute, solo: c.solo, effects: vec![], sends: vec![], output: Some(strip.map_or(MASTER, |m| m.id)), layer: None, frozen: false };
         if let Some(m) = own {
             merged.insert(m.id, c.id);
             (t.gain_db, t.pan, t.mute, t.solo) = (t.gain_db + m.gain_db, t.pan + m.pan, t.mute || m.mute, t.solo || m.solo);
@@ -138,7 +138,7 @@ pub fn upgrade(mut o: Song) -> Project {
                 OldContent::Audio { path, seconds, gain_db, fade_in, fade_out, output, semitones } => {
                     let track = *sounds.entry(*output).or_insert_with(|| {
                         let free = *output != MASTER && !feeds(*output) && played_by(*output) == 0 && rows_into(*output).len() == 1;
-                        let mut t = Track { id: *output, name: row.name.clone(), color: row.color, source: Source::Recordings, gain_db: 0.0, pan: 0.0, mute: false, solo: false, effects: vec![], sends: vec![], output: Some(*output), layer: None };
+                        let mut t = Track { id: *output, name: row.name.clone(), color: row.color, source: Source::Recordings, gain_db: 0.0, pan: 0.0, mute: false, solo: false, effects: vec![], sends: vec![], output: Some(*output), layer: None, frozen: false };
                         match o.mixer.iter().find(|m| free && m.id == *output) {
                             Some(m) => {
                                 merged.insert(m.id, m.id);
@@ -177,7 +177,7 @@ pub fn upgrade(mut o: Song) -> Project {
         },
         points: a.points,
     }).collect();
-    let bus = |m: Strip| Track { id: m.id, name: m.name, color: m.color, source: Source::Bus, gain_db: m.gain_db, pan: m.pan, mute: m.mute, solo: m.solo, effects: m.effects, sends: m.sends, output: m.output, layer: None };
+    let bus = |m: Strip| Track { id: m.id, name: m.name, color: m.color, source: Source::Bus, gain_db: m.gain_db, pan: m.pan, mute: m.mute, solo: m.solo, effects: m.effects, sends: m.sends, output: m.output, layer: None, frozen: false };
     let (master, buses): (Vec<Track>, Vec<Track>) = o.mixer.into_iter().filter(|m| !merged.contains_key(&m.id)).map(bus).partition(|t| t.id == MASTER);
     let mut all: Vec<Track> = master.into_iter().chain(order.iter().filter_map(|t| tracks.remove(t))).chain(buses).collect();
     // Names tell tracks apart, and a strip often had the name of its instrument.

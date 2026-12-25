@@ -1,5 +1,6 @@
 //! One song's sound. A thread of its own follows every change to the song.
 
+use std::collections::HashMap;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -8,6 +9,7 @@ use kanade_core::{Author, Content, Error, Id, Project, Result, Song, TempoPoint,
 use kanade_engine::{Player, Recorder, Sample, Shared};
 use kanade_plugins::Plugins;
 
+use crate::kept::Kept;
 use crate::settings::Shelf;
 use crate::lock;
 
@@ -30,6 +32,8 @@ pub struct Status {
     /// Which level display belongs to which track, and which unit to which effect.
     pub meters: Vec<(Id, usize)>,
     pub units: Vec<(Id, usize)>,
+    /// Frozen tracks whose kept sound is played now, so their instruments and effects are not loaded.
+    pub resting: Vec<Id>,
 }
 
 #[derive(Debug, Clone)]
@@ -60,6 +64,10 @@ enum Message {
     Seek(f64),
     Key(Id, u8, Option<f32>),
     Reopen(Id),
+    /// Loads the instrument and effects of a frozen track, for a while.
+    Wake(Id),
+    /// Kept sounds have changed.
+    LookAgain,
     /// Answers once the newest version of the song is playing.
     Ready(mpsc::Sender<Vec<String>>),
 }
@@ -72,11 +80,11 @@ pub struct Live {
 }
 
 impl Live {
-    pub(crate) fn start(song: Arc<Song>, shelf: Arc<Shelf>) -> Arc<Self> {
+    pub(crate) fn start(song: Arc<Song>, shelf: Arc<Shelf>, kept: Arc<Kept>) -> Arc<Self> {
         let (send, inbox) = mpsc::channel();
         let live = Arc::new(Self { send: Mutex::new(send), plugins: Plugins::default(), status: Arc::default(), shared: Arc::default() });
         let (plugins, status, shared) = (live.plugins.clone(), live.status.clone(), live.shared.clone());
-        std::thread::spawn(move || run(&song, &inbox, &plugins, &status, &shared, &shelf));
+        std::thread::spawn(move || run(&song, &inbox, &plugins, &status, &shared, &shelf, &kept));
         live
     }
 
@@ -104,6 +112,13 @@ impl Live {
     /// Starts a crashed plugin again.
     pub fn reopen(&self, owner: Id) {
         self.tell(Message::Reopen(owner));
+    }
+    /// Loads what belongs to a frozen track again, for a while: to change it, or to play it by hand.
+    pub fn wake(&self, owner: Id) {
+        self.tell(Message::Wake(owner));
+    }
+    pub(crate) fn look_again(&self) {
+        self.tell(Message::LookAgain);
     }
     /// Waits until the newest version of the song is loaded. Returns what went wrong.
     pub fn ready(&self) -> Vec<String> {
@@ -177,7 +192,7 @@ fn alone(p: &Project, only: Alone) -> Option<Project> {
     Some(p)
 }
 
-fn run(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status: &Mutex<Status>, shared: &Mutex<Option<Arc<Shared>>>, shelf: &Shelf) {
+fn run(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status: &Mutex<Status>, shared: &Mutex<Option<Arc<Shared>>>, shelf: &Shelf, kept: &Kept) {
     let mut beat = 0.0;
     loop {
         let wanted = shelf.sound();
@@ -189,7 +204,7 @@ fn run(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status: 
                     (s.device, s.rate) = (player.device.clone(), player.rate);
                 }
                 // Ends when another sound output is chosen, or for good.
-                match play(song, inbox, plugins, status, player, beat, || shelf.sound() != wanted) {
+                match play(song, inbox, plugins, status, player, beat, kept, || shelf.sound() != wanted) {
                     Some(b) => beat = b,
                     None => break,
                 }
@@ -213,11 +228,13 @@ fn run(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status: 
 }
 
 /// Follows the song until it is closed, or until `leave`. Then returns the place it stands at.
-fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status: &Mutex<Status>, mut player: Player, beat: f64, leave: impl Fn() -> bool) -> Option<f64> {
+fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status: &Mutex<Status>, mut player: Player, beat: f64, kept: &Kept, leave: impl Fn() -> bool) -> Option<f64> {
     player.seek(song.lock().project(), beat);
     let mut take: Option<Take> = None;
     let (mut seen, mut waiting, mut looked) = (0, vec![], Instant::now());
     let mut again = false;
+    // Frozen tracks that are loaded all the same, and until when.
+    let mut awake: HashMap<Id, Instant> = HashMap::new();
     // The pattern played alone, if any.
     let mut only: Option<Alone> = None;
     loop {
@@ -242,6 +259,11 @@ fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status:
             player.builder.reopen(*owner);
             again = true;
         }
+        let owner = |id: Id| project.track(id).ok().or_else(|| project.tracks.iter().find(|t| t.effects.iter().any(|e| e.id == id))).or_else(|| project.clips.iter().find(|c| c.effects().iter().any(|e| e.id == id)).and_then(|c| project.track(c.track).ok())).filter(|t| t.frozen).map(|t| t.id);
+        if let Some(Message::Wake(id) | Message::Key(id, ..)) = &next && let Some(t) = owner(*id) {
+            again |= awake.insert(t, Instant::now() + Duration::from_secs(60)).is_none();
+        }
+        again |= matches!(next, Some(Message::LookAgain));
         let was = only;
         // Only a song that runs straight on can be recorded to.
         let straight = take.as_ref().is_some_and(|t| t.from.is_some());
@@ -260,6 +282,11 @@ fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status:
             again |= !straight;
         }
         if revision != seen || again || was.map(|w| (w.pattern, w.track)) != only.map(|o| (o.pattern, o.track)) {
+            let resting = if heard.tracks.iter().any(|t| t.frozen) {
+                let (p, list) = kept.rest(&heard, player.rate, |t| awake.contains_key(&t));
+                heard = Arc::new(p);
+                list
+            } else { vec![] };
             player.update(&heard);
             if let (Some(w), None) = (was, only) {
                 player.seek(&project, w.back);
@@ -267,6 +294,7 @@ fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status:
             (seen, again) = (revision, false);
             let mut s = lock(status);
             s.problems = player.builder.problems.clone();
+            s.resting = resting;
             s.meters = project.tracks.iter().filter_map(|t| Some((t.id, player.builder.meter(t.id)?))).collect();
             s.units = project.effects().filter_map(|e| Some((e.id, player.builder.slot(e.id)?))).collect();
         }
@@ -288,7 +316,7 @@ fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status:
             Some(Message::Seek(b)) => player.seek(&project, b),
             Some(Message::Key(channel, pitch, velocity)) => player.key(channel, pitch, velocity),
             Some(Message::Ready(answer)) => waiting.push(answer),
-            Some(Message::Reopen(_)) => {}
+            Some(Message::Reopen(_) | Message::Wake(_) | Message::LookAgain) => {}
             Some(Message::Record(input, from, answer)) => {
                 let _ = answer.send(if take.is_some() { fail("A recording is running already") } else {
                     Recorder::start(input.as_deref()).map(|recorder| {
@@ -344,6 +372,12 @@ fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status:
         if looked.elapsed() > Duration::from_millis(700) {
             looked = Instant::now();
             collect(song, plugins, &Author::User);
+            let n = awake.len();
+            awake.retain(|t, until| {
+                let open = |id: Id| plugins.get(id).is_some_and(|r| r.window_open());
+                *until > looked || open(*t) || project.track(*t).is_ok_and(|t| t.effects.iter().any(|e| open(e.id)))
+            });
+            again |= awake.len() != n;
             for (owner, remote) in plugins.all() {
                 if !remote.is_alive() {
                     let text = format!("{} has crashed. The song goes on without it until it is reopened", remote.name);

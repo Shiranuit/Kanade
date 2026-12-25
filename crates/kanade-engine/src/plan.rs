@@ -113,6 +113,8 @@ pub(crate) struct AudioPlan {
     pub fade_in: f32,
     pub fade_out: f32,
     pub track: usize,
+    /// The finished sound of a track, with its own ending.
+    pub kept: bool,
 }
 
 pub(crate) enum AutoTarget {
@@ -423,7 +425,7 @@ impl Builder {
                     let offset = (clock.seconds(c.start + c.offset) - clock.seconds(c.start)) * rate * step;
                     let shift = arrival[track] as i64;
                     let fade = |from: f64, beats: f64| ((clock.seconds(from + beats) - clock.seconds(from)) * rate) as f32;
-                    plan.audio.push(AudioPlan { start: start + shift, end: end + shift, sample, offset, step, gain: gain(*gain_db), fade_in: fade(c.start, *fade_in).max(if offset > 0.0 && !goes_on(p, c, true) { 96.0 } else { 1.0 }), fade_out: fade(c.end() - fade_out, *fade_out).max(if goes_on(p, c, false) { 1.0 } else { 96.0 }), track });
+                    plan.audio.push(AudioPlan { start: start + shift, end: end + shift, sample, offset, step, gain: gain(*gain_db), fade_in: fade(c.start, *fade_in).max(if offset > 0.0 && !goes_on(p, c, true) { 96.0 } else { 1.0 }), fade_out: fade(c.end() - fade_out, *fade_out).max(if goes_on(p, c, false) { 1.0 } else { 96.0 }), track, kept: path.extension().is_some_and(|e| e == "sound") });
                 }
                 Err(e) => self.problems.push(e.0),
             }
@@ -464,7 +466,7 @@ fn unfold(p: &Project) -> Project {
     for c in p.clips.iter_mut().filter(|c| !c.mute && !c.effects().is_empty()) {
         let effects = std::mem::take(c.effects_mut().expect("only recordings have effects"));
         let onto = std::mem::replace(&mut c.track, c.id);
-        p.tracks.push(Track { id: c.id, name: String::new(), color: kanade_core::PALETTE[0], source: Source::Recordings, gain_db: 0.0, pan: 0.0, mute: false, solo: false, effects, sends: vec![], output: Some(onto), layer: None });
+        p.tracks.push(Track { id: c.id, name: String::new(), color: kanade_core::PALETTE[0], source: Source::Recordings, gain_db: 0.0, pan: 0.0, mute: false, solo: false, effects, sends: vec![], output: Some(onto), layer: None, frozen: false });
     }
     p
 }

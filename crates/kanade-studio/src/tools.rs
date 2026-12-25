@@ -4,14 +4,16 @@ use std::fmt::Write;
 use std::marker::Send;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use base64::Engine;
 use kanade_core::theory::{self, Key};
 use kanade_core::*;
 use kanade_engine::{Request, Sample};
 use kanade_export as sound;
+use rmcp::handler::server::common::{AsRequestContext, FromContextPart};
 use rmcp::handler::server::{router::tool::ToolRouter, wrapper::Parameters};
-use rmcp::model::{CallToolResult, ContentBlock};
+use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock};
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, tool, tool_router};
 use schemars::JsonSchema;
@@ -21,6 +23,7 @@ use serde_json::{Map, Value};
 use crate::export::describe;
 use crate::text::{self, num};
 use crate::mapping::font_sounds;
+use crate::jobs::Reply;
 use crate::settings::THEMES;
 use crate::{Studio, View, mapping};
 
@@ -36,6 +39,7 @@ Drum text: `X..x o...`, one character per step: X accent, x normal, o soft, `.` 
 
 GOOD HABITS
 Read the song with song_read before changing it. Check harmony with `harmony`, and find faults with `check`. Look closer with `listen`: it measures loudness and tone balance and returns a picture of the sound. Every change is one undoable step. Real instruments need varied strength, breathing space and small timing differences (pattern_shape humanize). Give each instrument its own register, and place it near or far with level, EQ and a send to a shared reverb. The user can leave comments on parts of the song: song_read lists the open ones, comments_read shows the notes they are about. Do what they ask, answer with comment_write what you changed, and leave closing them to the user. You can also leave comments yourself, to ask or to point something out. Save with song_save; unsaved work is only kept as a recovery copy.
+Long work, such as an export: give any tool `background`: true and it answers at once with a job number for `jobs`, so other work can go on.
 Plugins may take a while to load. If one waits for the user, open its window with plugin_window and tell the user.";
 
 /// A number, or the exact name.
@@ -87,17 +91,6 @@ fn notes_of(p: &Project, w: &Option<Which>) -> Result<(Vec<(Id, Note)>, f64)> {
         }
         None => (midi::song_notes(p).into_iter().filter(|n| p.track(n.0).is_ok_and(|t| !t.mute)).collect(), p.end()),
     })
-}
-
-pub struct Reply {
-    text: String,
-    pictures: Vec<Vec<u8>>,
-}
-
-impl<T: Into<String>> From<T> for Reply {
-    fn from(text: T) -> Self {
-        Self { text: text.into(), pictures: vec![] }
-    }
 }
 
 /// Lays `changes` over the settings something has now. Unknown names are refused.
@@ -294,6 +287,8 @@ pub struct TrackChange {
     pub position: Option<usize>,
     /// Layer to put it in, made when none has this name. "" takes it out.
     pub layer: Option<String>,
+    /// Keep its sound ready, so that playing it costs nothing. Good for heavy plugins. It can still be changed; its sound is then kept anew by itself.
+    pub freeze: Option<bool>,
     /// Shared track it plays into, or "Master".
     pub output: Option<Which>,
     /// Sends to change; others stay.
@@ -686,6 +681,10 @@ pub struct Preferences {
     pub remove_plugin_folder: Option<PathBuf>,
     /// How many processor cores exports and other heavy work may use together. 0 leaves it to Kanade.
     pub cores: Option<usize>,
+    /// GB of memory beyond which heavy work waits for its turn instead of running side by side. 0 leaves it to Kanade.
+    pub memory_gb: Option<u32>,
+    /// GB on disk for kept sounds of frozen tracks and of tracks with plugins.
+    pub kept_gb: Option<u32>,
     pub theme: Option<String>,
     /// Scroll along while playing.
     pub follow: Option<bool>,
@@ -755,6 +754,16 @@ pub struct Listen {
     /// Leave out the picture.
     #[serde(default)]
     pub no_picture: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct Jobs {
+    /// Number of a job. Without it, all are listed.
+    pub job: Option<u64>,
+    /// Seconds to wait for it to end, at most 45.
+    pub wait: Option<f64>,
+    #[serde(default)]
+    pub stop: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -877,7 +886,40 @@ pub struct Server {
 }
 
 type Out = std::result::Result<CallToolResult, ErrorData>;
-type Call = RequestContext<RoleServer>;
+
+/// Who calls a tool, and how.
+#[derive(Clone)]
+pub struct Call {
+    by: Author,
+    /// The tool, and the song it is about.
+    what: String,
+    song: Option<SongId>,
+    /// Answer at once with the number of a job.
+    background: bool,
+    /// Works on the thread that calls, as part of what is going on there.
+    direct: bool,
+}
+
+/// Longer than this and the answer is a job number, as many assistants give up waiting after a minute.
+const PATIENCE: Duration = Duration::from_secs(50);
+
+impl<C: AsRequestContext> FromContextPart<C> for Call {
+    fn from_context_part(c: &mut C) -> std::result::Result<Self, ErrorData> {
+        c.as_request_context().extensions.get::<Self>().cloned().ok_or_else(|| ErrorData::internal_error("Unknown caller", None))
+    }
+}
+
+fn answer(r: Result<Reply>) -> CallToolResult {
+    match r {
+        Ok(r) => {
+            let mut out = vec![ContentBlock::text(r.text)];
+            out.extend(r.pictures.iter().map(|p| ContentBlock::image(base64::prelude::BASE64_STANDARD.encode(p), "image/png")));
+            CallToolResult::success(out)
+        }
+        Err(e) => CallToolResult::error(vec![ContentBlock::text(e.0)]),
+    }
+}
+
 
 impl Server {
     pub fn new(studio: Arc<Studio>) -> Self {
@@ -885,7 +927,7 @@ impl Server {
     }
 
     /// Older agents say their name once at the start, newer ones with each request.
-    fn meet(&self, call: &Call) {
+    fn meet(&self, call: &RequestContext<RoleServer>) {
         if let Some(c) = call.client_info() {
             let _ = self.who.set(c.title.unwrap_or(c.name));
         }
@@ -893,20 +935,42 @@ impl Server {
 
     /// Does the work away from the connection, so a slow tool never holds up others.
     async fn run(&self, call: Call, work: impl FnOnce(&Arc<Studio>, &Author) -> Result<Reply> + Send + 'static) -> Out {
-        self.meet(&call);
-        let name = self.who.get().cloned().unwrap_or("Agent".into());
-        let (studio, author) = (self.studio.clone(), Author::Agent(name.into()));
-        let done = tokio::task::spawn_blocking(move || work(&studio, &author)).await;
-        Ok(match done {
-            Ok(Ok(r)) => {
-                let mut out = vec![ContentBlock::text(r.text)];
-                out.extend(r.pictures.iter().map(|p| ContentBlock::image(base64::prelude::BASE64_STANDARD.encode(p), "image/png")));
-                CallToolResult::success(out)
-            }
-            Ok(Err(e)) => CallToolResult::error(vec![ContentBlock::text(e.0)]),
-            Err(_) => CallToolResult::error(vec![ContentBlock::text("Kanade failed while doing this. The song was not changed")]),
-        })
+        let studio = self.studio.clone();
+        if call.direct { return Ok(answer(work(&studio, &call.by))) }
+        let job = studio.jobs.begin(call.what, call.by.clone(), call.song);
+        let same = job.clone();
+        let done = tokio::task::spawn_blocking(move || same.run(|| work(&studio, &call.by)));
+        let long = |why: &str| Ok(CallToolResult::success(vec![ContentBlock::text(format!("Job {} {why}. Ask `jobs` with `job`: {} and `wait` for its result; meanwhile other work can go on", job.id, job.id))]));
+        if call.background { return long("has begun") }
+        match tokio::time::timeout(PATIENCE, done).await {
+            Ok(r) => Ok(answer(r.unwrap_or_else(|_| fail("Kanade failed while doing this")))),
+            Err(_) => long("takes longer and goes on"),
+        }
     }
+
+    /// Notes who calls and how, for the tools to find.
+    fn prepare(&self, request: &mut CallToolRequestParams, context: &mut RequestContext<RoleServer>) {
+        self.meet(context);
+        let mut background = false;
+        let mut song = None;
+        if let Some(a) = &mut request.arguments {
+            background = a.remove("background").is_some_and(|b| b == true);
+            song = a.get("song").and_then(|s| serde_json::from_value(s.clone()).ok());
+        }
+        let by = Author::Agent(self.who.get().cloned().unwrap_or("Agent".into()).into());
+        context.extensions.insert(Call { by, what: request.name.to_string(), song, background, direct: false });
+    }
+}
+
+fn job_line(s: &Studio, j: &crate::jobs::Job) -> String {
+    let song = j.song.and_then(|i| s.workspace.song(i).ok()).map_or(String::new(), |x| format!(" of \"{}\"", x.project().name));
+    let state = match j.result() {
+        None if j.is_stopped() => "is stopping".into(),
+        None => format!("{:.0}%", j.progress() * 100.0),
+        Some(Ok(_)) => "done".into(),
+        Some(Err(e)) => format!("ended: {e}"),
+    };
+    format!("Job {}: {}{song} for {}, {:.0} s, {state}", j.id, j.what, j.by, j.time().as_secs_f64())
 }
 
 /// After a sound was added or changed: loads it now, so that trouble shows up here and not later.
@@ -1219,6 +1283,10 @@ impl Server {
                 }
                 if let Some(l) = &a.layer { join(p, id, l)? }
                 let t = p.track_mut(id)?;
+                if let Some(x) = a.freeze {
+                    if x && t.is_bus() { return fail("Shared tracks cannot be frozen: what they play depends on others") }
+                    t.frozen = x;
+                }
                 if let Some(x) = a.rename { t.name = x }
                 if let Some(x) = a.gain_db { t.gain_db = x.min(24.0) }
                 if let Some(x) = a.pan { t.pan = x.clamp(-1.0, 1.0) }
@@ -1886,6 +1954,8 @@ impl Server {
                 if let Some(i) = input { x.input = i }
                 if let Some(b) = a.block { x.block = (b > 0).then_some(b.clamp(32, 8192)) }
                 if let Some(n) = a.cores { x.cores = (n > 0).then_some(n.min(crate::cores::all())) }
+                if let Some(n) = a.memory_gb { x.memory = (n > 0).then_some(n) }
+                if let Some(n) = a.kept_gb { x.kept = Some(n) }
                 if let Some(t) = theme { x.theme = t }
                 if let Some(f) = a.follow { x.follow = f }
                 for (list, add, take) in [(&mut x.folders, a.add_sound_folder, a.remove_sound_folder), (&mut x.plugin_folders, a.add_plugin_folder, a.remove_plugin_folder)] {
@@ -1895,8 +1965,8 @@ impl Server {
             });
             let x = s.settings.get();
             let all = |f: &[PathBuf]| if f.is_empty() { "none".into() } else { f.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join("; ") };
-            Ok(format!("output: {} (there are: {})\ninput: {} (there are: {})\nblock: {}\nprocessor cores for exports: {} of {}\nsound folders: {}\nplugin folders besides the usual: {}\ntheme: {} (there are: {})\nfollow: {}\nrecent songs: {}\nrecordings are kept in {}",
-                x.output.as_deref().unwrap_or("system"), outs.join(", "), x.input.as_deref().unwrap_or("system"), ins.join(", "), x.block.map_or("system".into(), |b| b.to_string()), x.cores(), crate::cores::all(), all(&x.folders), all(&x.plugin_folders), THEMES[x.theme.min(THEMES.len() - 1)], THEMES.join(", "), x.follow, all(&x.recent), s.recordings.display()).into())
+            Ok(format!("output: {} (there are: {})\ninput: {} (there are: {})\nblock: {}\nprocessor cores for exports: {} of {}\nmemory: at most {} of {:.0} GB before heavy work waits, {:.1} in use\nkept sounds: {:.1} of {} GB\nsound folders: {}\nplugin folders besides the usual: {}\ntheme: {} (there are: {})\nfollow: {}\nrecent songs: {}\nrecordings are kept in {}",
+                x.output.as_deref().unwrap_or("system"), outs.join(", "), x.input.as_deref().unwrap_or("system"), ins.join(", "), x.block.map_or("system".into(), |b| b.to_string()), x.cores(), crate::cores::all(), x.memory_gb(), crate::cores::memory(), crate::cores::memory_used(), s.kept.size() as f64 / 1e9, x.kept_gb(), all(&x.folders), all(&x.plugin_folders), THEMES[x.theme.min(THEMES.len() - 1)], THEMES.join(", "), x.follow, all(&x.recent), s.recordings.display()).into())
         })
         .await
     }
@@ -1997,7 +2067,7 @@ impl Server {
             let range = part(&p, a.from, a.to)?;
             let solo = a.solo.iter().map(|w| track(&p, w)).collect::<Result<Vec<_>>>()?;
             let ids: Vec<Id> = p.tracks.iter().map(|t| t.id).filter(|i| *i != MASTER).collect();
-            let r = s.render(a.song, &Request { range, tail: if range.is_some() { 0.5 } else { 6.0 }, stems: ids, ..Default::default() }, |p| p.tracks.iter_mut().filter(|t| solo.contains(&t.id)).for_each(|t| t.solo = true), |_| true)?;
+            let r = s.render(a.song, &Request { range, tail: if range.is_some() { 0.5 } else { 6.0 }, stems: ids, ..Default::default() }, |p| p.tracks.iter_mut().filter(|t| solo.contains(&t.id)).for_each(|t| t.solo = true))?;
             let mut t = format!("{} s heard\n{}\nTracks, loudness in LUFS / peak in dB:", num(r.sound[0].len() as f64 / r.rate as f64), describe(&r.sound, r.rate)?);
             let levels = s.cores.share(&r.stems, |x| sound::loudness(&x.1, r.rate));
             for ((id, _), l) in r.stems.iter().zip(levels) {
@@ -2022,6 +2092,28 @@ impl Server {
             let p = s.song(song)?.project();
             let list = crate::check::check(s, song, &crate::check::Wish { range: part(&p, a.from, a.to)?, looped: a.looped }, |_| true)?;
             Ok(crate::check::words(Some(&p), &list).into())
+        })
+        .await
+    }
+
+    #[tool(description = "Work that is going on or lately ended. Any tool can be started with `background`: true; then it answers at once with a job number. Give `job` for its result or progress, `wait` to wait for it, `stop` to end it", annotations(read_only_hint = true))]
+    async fn jobs(&self, Parameters(a): Parameters<Jobs>, mut call: Call) -> Out {
+        call.background = false;
+        self.run(call, move |s, _| {
+            let Some(id) = a.job else {
+                let me = crate::jobs::here().map(|j| j.id);
+                let t: String = s.jobs.list().iter().filter(|j| Some(j.id) != me).map(|j| format!("{}\n", job_line(s, j))).collect();
+                return Ok(if t.is_empty() { "Nothing is going on".into() } else { t.into() });
+            };
+            let j = s.jobs.get(id)?;
+            if a.stop { j.stop() }
+            let most = Duration::from_secs_f64(a.wait.unwrap_or(if a.stop { 5.0 } else { 0.0 }).clamp(0.0, 45.0));
+            match j.wait(most) {
+                Some(Ok(r)) => Ok(Reply { text: format!("{}\n{}", job_line(s, &j), r.text), pictures: r.pictures }),
+                Some(Err(e)) if a.stop => Ok(format!("{}: {e}", job_line(s, &j)).into()),
+                Some(Err(e)) => Err(e),
+                None => Ok(job_line(s, &j).into()),
+            }
         })
         .await
     }
@@ -2133,6 +2225,7 @@ fn part(p: &Project, from: Option<f64>, to: Option<f64>) -> Result<Option<(f64, 
 
 fn remote(s: &Studio, song: SongId, of: Id) -> Result<Arc<kanade_plugins::Remote>> {
     let live = s.live(song)?;
+    live.wake(of);
     let problems = live.ready();
     live.plugins.get(of).ok_or_else(|| Error(format!("[{of}] is not a running plugin. {}", problems.join("; "))))
 }
@@ -2140,7 +2233,8 @@ fn remote(s: &Studio, song: SongId, of: Id) -> Result<Arc<kanade_plugins::Remote
 pub use handler::Front;
 
 mod handler {
-    use rmcp::model::{DiscoverResult, Implementation, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig};
+    use rmcp::handler::server::tool::ToolCallContext;
+    use rmcp::model::{CallToolRequestParams, CallToolResponse, DiscoverResult, Implementation, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig};
     use rmcp::service::RequestContext;
     use rmcp::{ErrorData, RoleServer, ServerHandler, tool_handler};
 
@@ -2152,6 +2246,10 @@ mod handler {
 
     #[tool_handler]
     impl ServerHandler for Server {
+        async fn call_tool(&self, mut request: CallToolRequestParams, mut context: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
+            self.prepare(&mut request, &mut context);
+            Self::tool_router().call(ToolCallContext::new(self, request, context)).await
+        }
         fn get_info(&self) -> ServerConfig {
             info()
         }

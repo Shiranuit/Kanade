@@ -47,6 +47,13 @@ pub struct Remote {
     known: Mutex<Arc<PluginBlob>>,
 }
 
+/// Programs that hold a plugin now, by their process number.
+static PROCESSES: Mutex<Vec<u32>> = Mutex::new(vec![]);
+
+pub fn processes() -> Vec<u32> {
+    lock(&PROCESSES).clone()
+}
+
 /// The program that holds a plugin sits beside the running one.
 fn program() -> Result<PathBuf> {
     if let Some(p) = std::env::var_os("KANADE_PLUGIN") {
@@ -156,6 +163,8 @@ impl Remote {
 
 impl Drop for Remote {
     fn drop(&mut self) {
+        let own = lock(&self.child).id();
+        lock(&PROCESSES).retain(|p| *p != own);
         // Asked first, and stopped if it does not listen.
         if let Some(mut i) = lock(&self.input).take() {
             let _ = i.write_all(b"{\"n\":0,\"do\":\"quit\"}\n");
@@ -208,6 +217,7 @@ impl Host for Plugins {
         let name = format!("Local\\kanade-{}-{}-{salt:x}", std::process::id(), COUNT.fetch_add(1, Relaxed));
         let link = Link::create(&name).ok_or_else(|| Error("No memory could be shared with the plugin".into()))?;
         let mut child = Command::new(program()?).arg(&name).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW).spawn()?;
+        lock(&PROCESSES).push(child.id());
         let output = child.stdout.take().ok_or_else(|| Error("The plugin's process has no output".into()))?;
         let process = child.as_raw_handle() as usize;
         let status = Arc::new(Status::default());
