@@ -6,7 +6,7 @@ use std::time::Duration;
 use eframe::egui::*;
 use kanade_core::compose::{self, Advice};
 use kanade_core::theory::{self, Chord, Key};
-use kanade_core::{Id, Note};
+use kanade_core::{Content, Id, Instrument, Note, Synth};
 
 use crate::app::{App, Shown, Tab};
 use crate::look::*;
@@ -21,16 +21,16 @@ pub struct Helper {
 }
 
 /// Sounds chords one after another, without holding up the window.
-fn hear(s: &Shown, channel: Id, chords: Vec<Chord>, seconds: f64) {
+fn hear(s: &Shown, track: Id, chords: Vec<Chord>, seconds: f64) {
     let live = s.live.clone();
     if live.status().playing { live.stop() }
     std::thread::spawn(move || {
-        let Ok(notes) = compose::play_chords(&chords, channel, "held", 1.0, 60, 84) else { return };
+        let Ok(notes) = compose::play_chords(&chords, "held", 1.0, 60, 84) else { return };
         for i in 0..chords.len() {
             let now: Vec<u8> = notes.iter().filter(|n| n.start as usize == i).map(|n| n.pitch).collect();
-            now.iter().for_each(|p| live.key(channel, *p, Some(0.66)));
+            now.iter().for_each(|p| live.key(track, *p, Some(0.66)));
             std::thread::sleep(Duration::from_secs_f64(seconds * 0.94));
-            now.iter().for_each(|p| live.key(channel, *p, None));
+            now.iter().for_each(|p| live.key(track, *p, None));
             std::thread::sleep(Duration::from_secs_f64(seconds * 0.06));
         }
     });
@@ -48,12 +48,11 @@ fn chip(ui: &mut Ui, text: &str, strong: bool) -> Response {
 
 pub fn show(app: &mut App, ui: &mut Ui, r: Rect, s: &Shown) {
     ui.painter().rect_filled(r, 0.0, th().panel);
-    let v = app.view(s);
-    let channel = v.channel.filter(|c| s.p.channel(*c).is_ok());
-    let pattern = v.pattern.and_then(|q| s.p.pattern(q).ok()).cloned();
+    let channel = app.player(s);
+    let pattern = app.view(s).pattern.and_then(|q| s.p.pattern(q).ok()).cloned();
     let bar = s.p.beats_per_bar as f64;
     let notes: Vec<Note> = pattern.as_ref().map_or(vec![], |q| q.notes.clone());
-    let guessed = || theory::guess_keys(&if notes.is_empty() { kanade_core::midi::song_notes(&s.p) } else { notes.clone() }).first().map(|k| k.0);
+    let guessed = || theory::guess_keys(&if notes.is_empty() { kanade_core::midi::heard(&s.p) } else { notes.clone() }).first().map(|k| k.0);
     let key: Key = s.p.key.or_else(guessed).unwrap_or(Key { root: 0, scale: theory::Scale::Major });
     let flats = key.flats();
     let names = |c: &[Chord]| c.iter().map(|c| c.name(flats)).collect::<Vec<_>>().join("  ");
@@ -113,10 +112,11 @@ pub fn show(app: &mut App, ui: &mut Ui, r: Rect, s: &Shown) {
             });
             ComboBox::from_id_salt("style").width(ui.available_width() - 12.0).selected_text(compose::STYLES[app.helper.style].1).show_ui(ui, |ui| for (i, x) in compose::STYLES.iter().enumerate() { ui.selectable_value(&mut app.helper.style, i, x.1); });
             if let Some(c) = channel {
-                let name = s.p.channel(c).map_or("", |c| c.name.as_str());
+                let name = s.p.track(c).map_or("", |c| c.name.as_str());
                 let b = Button::new(RichText::new(format!("Write it for {name}")).color(th().on_accent).family(bold())).fill(th().accent).min_size(vec2(ui.available_width(), 28.0)).truncate();
-                if ui.add(b).on_hover_text("Puts the chords into the pattern in the piano roll, one for each bar. Your notes stay").clicked() { write(app, s, c, bar) }
+                if ui.add(b).on_hover_text("Puts the chords into the pattern in the piano roll, one for each bar. Your notes stay").clicked() { write(app, s, false, bar) }
             }
+            if ui.add(Button::new("On a track of its own").min_size(vec2(ui.available_width(), 26.0))).on_hover_text("Adds a track that plays the chords with the Kanade synth").clicked() { write(app, s, true, bar) }
         }
 
         // --- a look over the notes
@@ -126,8 +126,14 @@ pub fn show(app: &mut App, ui: &mut Ui, r: Rect, s: &Shown) {
             return;
         };
         let version = s.song.lock().revision();
+        let mine = channel.unwrap_or(0);
         if app.helper.advice.as_ref().is_none_or(|a| (a.0, a.1) != (q.id, version)) {
-            app.helper.advice = Some((q.id, version, Arc::new(compose::look_over(&q.notes, s.p.key, q.length, bar, s.p.bpm()))));
+            // Together with what the other tracks play meanwhile, but only what concerns this one.
+            let mut all: Vec<(Id, Note)> = q.notes.iter().map(|n| (mine, *n)).collect();
+            all.extend(crate::roll::others(app, s, &q));
+            let mut list = compose::look_over(&all, s.p.key, q.length, bar, s.p.bpm());
+            list.retain(|a| a.notes.is_empty() || a.notes.iter().any(|n| n.0 == mine));
+            app.helper.advice = Some((q.id, version, Arc::new(list)));
         }
         let list = app.helper.advice.as_ref().map(|a| a.2.clone()).unwrap_or_default();
         if list.is_empty() { ui.label(RichText::new("Nothing stands out.").color(GOOD).size(12.0)); }
@@ -136,37 +142,46 @@ pub fn show(app: &mut App, ui: &mut Ui, r: Rect, s: &Shown) {
             let x = ui.add(Label::new(RichText::new(if a.notes.is_empty() { a.text.clone() } else { format!("Bar {}: {}", (a.beat / bar) as u32 + 1, a.text) }).color(ink).size(12.0)).wrap().sense(Sense::click()));
             if !a.notes.is_empty() && x.on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Click to choose these notes in the piano roll").clicked() {
                 let v = app.view(s);
-                (v.channel, v.tab) = (Some(a.notes[0].channel), Some(Tab::Roll));
+                v.tab = Some(Tab::Roll);
                 v.roll.left = (a.beat - bar).max(0.0);
-                v.roll.chosen = a.notes.iter().filter(|n| n.channel == a.notes[0].channel).copied().collect();
+                v.roll.chosen = a.notes.iter().filter(|n| n.0 == mine).map(|n| n.1).collect();
             }
         }
         ui.add_space(16.0);
     });
 }
 
-fn write(app: &mut App, s: &Shown, channel: Id, bar: f64) {
+fn write(app: &mut App, s: &Shown, own: bool, bar: f64) {
     let (row, style) = (app.helper.row.clone(), compose::STYLES[app.helper.style].0);
-    let now = app.view(s).pattern.filter(|q| s.p.pattern(*q).is_ok());
-    let Some(pattern) = now else {
-        app.toast("Double-click a track first, so there is a place to write", true);
-        return;
-    };
+    let now = app.view(s).pattern.filter(|q| !own && s.p.pattern(*q).is_ok());
+    let on = app.player(s).filter(|_| !own);
+    // Beside what one is working on.
+    let start = app.view(s).pattern.and_then(|q| s.p.clips.iter().find(|c| c.pattern() == Some(q))).map_or(0.0, |c| c.start);
     let done = app.edit(s, "Write chords", |p| {
-        let notes = compose::play_chords(&row, channel, style, bar, 60, 80)?;
+        let notes = compose::play_chords(&row, style, bar, 60, 80)?;
         let length = row.len() as f64 * bar;
+        let track = match on { Some(t) => t, None => p.add_instrument("Chords", Instrument::Synth(Synth::default())) };
+        let pattern = match now {
+            Some(q) => q,
+            None => {
+                let name = p.free_name(&p.track(track)?.name.clone());
+                let q = p.add_pattern(&name, length);
+                p.add_clip(track, start, length, Content::Pattern { pattern: q })?;
+                q
+            }
+        };
         let q = p.pattern_mut(pattern)?;
         let whole = q.length;
         q.notes.extend(notes);
         q.sort();
         if length > whole {
             q.length = length;
-            p.clips.iter_mut().filter(|c| c.length == whole && matches!(c.content, kanade_core::Content::Pattern { pattern: x } if x == pattern)).for_each(|c| c.length = length);
+            p.clips.iter_mut().filter(|c| c.length == whole && c.pattern() == Some(pattern)).for_each(|c| c.length = length);
         }
-        Ok(())
+        Ok((track, pattern))
     });
-    if done.is_some() {
+    if let Some((track, pattern)) = done {
         let v = app.view(s);
-        (v.tab, v.roll.fitted) = (Some(Tab::Roll), false);
+        (v.track, v.pattern, v.tab, v.roll.fitted) = (track, Some(pattern), Some(Tab::Roll), false);
     }
 }

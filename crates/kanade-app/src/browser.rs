@@ -194,18 +194,18 @@ fn plugins(app: &mut App, ui: &mut Ui, all: &[Found], want: impl Fn(&Found) -> b
 
 /// A line that can be dragged into the song, or double-clicked.
 fn offer(app: &mut App, ui: &mut Ui, depth: usize, name: &str, mark: Color32, gift: Gift, s: &Shown) {
-    let strip = app.view(s).strip;
-    let on = s.p.mixer_track(strip).map_or("Master", |m| m.name.as_str());
+    let strip = app.view(s).track;
+    let on = s.p.track(strip).map_or("Master", |m| m.name.as_str());
     let x = line(ui, depth, name, Some(mark), None, false);
     let x = x.on_hover_text(match &gift {
-        Gift::Effect(..) => format!("Changes a sound. Drag it onto a track, or double-click to put it on {on}"),
-        _ => "Plays notes. Drag it onto a track, or double-click to add it".into(),
+        Gift::Effect(..) => format!("Changes a sound. Drag it onto a track or onto one recording, or double-click to put it on {on}"),
+        _ => "Plays notes. Double-click to add a track with it. Dropped on a track, it takes the place of that track's sound".into(),
     });
     x.dnd_set_drag_payload(gift.clone());
     let mut add = x.double_clicked();
     let mut other = None;
     x.context_menu(|ui| {
-        let (yes, no) = match &gift { Gift::Effect(..) => (format!("Put it on {on}"), "Use it as an instrument"), _ => ("Add it to the song".into(), "Use it as an effect") };
+        let (yes, no) = match &gift { Gift::Effect(..) => (format!("Put it on {on}"), "Use it as an instrument"), _ => ("Add a track with it".into(), "Use it as an effect") };
         if ui.button(yes).clicked() { add = true; ui.close(); }
         // In case it was sorted wrongly.
         if let Gift::Effect(n, EffectKind::Plugin(r)) | Gift::New(n, Instrument::Plugin(r)) = &gift
@@ -262,7 +262,7 @@ fn file(app: &mut App, ui: &mut Ui, f: &Path, depth: usize, s: &Shown) {
     let x = line(ui, depth, &f.file_stem().unwrap_or_default().to_string_lossy(), Some(if font { WARM } else { Color32::from_rgb(126, 196, 128) }), None, on);
     if font {
         x.dnd_set_drag_payload(Gift::New(f.file_stem().unwrap_or_default().to_string_lossy().into_owned(), Instrument::SoundFont { path: f.to_owned(), bank: 0, program: 0 }));
-        if x.on_hover_text("Holds many instruments. Drag it onto a track, or double-click to add it").double_clicked() { sound::add_font(app, s, f.to_owned()) }
+        if x.on_hover_text("Holds many instruments. Drag it into the song, or double-click to add a track with it").double_clicked() { sound::add_font(app, s, f.to_owned()) }
         return;
     }
     x.dnd_set_drag_payload(Gift::Sound(f.to_owned()));

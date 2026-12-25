@@ -9,14 +9,16 @@ A music studio that people and AI assistants can use together. *Kanade* (奏で)
 ## What it does
 
 - **Several songs at once.** Each has its own tab, sound and history. Different agents can work on different songs, or on the same one as you.
-- **Patterns and a playlist.** Write notes in the piano roll, place patterns and recordings on tracks, mute, solo and rearrange.
+- **One track, one instrument.** Add a track, choose its sound, write its notes in the piano roll, press Space. A new song shows the way.
+- **Samples.** Put several on one track. Cut, trim, turn round, retune and rearrange them, and give a single piece effects of its own.
+- **Comments.** Choose part of a track, or some notes, and say what should change. Your assistant reads it, answers in the thread and does the work.
 - **Sounds.** A built-in synth, SoundFonts, folders of recordings, drum kits and VST3 plugins. Plugins are sorted by kind and show their interface inside Kanade. Each runs in a process of its own, so a crash does not take your song with it. Any single sound can become an instrument: its note is recognized.
 - **Recording.** From a microphone or from what the computer plays, alone or in time with the song.
 - **Help with composing.** Chord rows by mood, what could come next, chords for a melody, and a look over your notes.
 - **Your arrangement.** Drag the parts of the window where you like, or give them windows of their own.
 - **Harmony.** Chord names above the notes, scale shading, key guessing, clash checks. Japanese scales are included.
 - **Mixing and mastering.** EQ, compressor, limiter, reverb, delay, saturator, chorus, stereo width, sends, automation, loudness targets.
-- **Export.** WAV, FLAC, OGG, MP3 and M4A, seamless loops for games, one file per mixer track, MIDI.
+- **Export.** WAV, FLAC, OGG, MP3 and M4A, seamless loops for games, one file per track, MIDI. You decide how many processor cores this may use.
 
 ## Build
 

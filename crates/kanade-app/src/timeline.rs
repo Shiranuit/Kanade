@@ -3,16 +3,16 @@
 use std::path::PathBuf;
 
 use eframe::egui::{self, *};
-use kanade_core::{Clip, Color, Content, Id, Marker, Note, PALETTE, Project, midi};
+use kanade_core::{Clip, Color, Content, Id, Marker, Note, PALETTE, Project, Source, Spot, Track, midi};
 use kanade_engine::Sample;
 
 use crate::files::FileDialog;
 use crate::app::{App, Gift, Focus, Shown, Tab};
 use crate::dialogs::Rename;
 use crate::look::*;
-use crate::{mixer, sound};
+use crate::{comments, mixer, sound};
 
-const HEAD: f32 = 168.0;
+const HEAD: f32 = 190.0;
 const RULER: f32 = 50.0;
 
 #[derive(Default)]
@@ -20,7 +20,8 @@ pub enum Drag {
     #[default]
     None,
     Move { clips: Vec<(Id, f64, usize)>, from: Pos2, last: (f64, i64) },
-    Trim { clips: Vec<(Id, f64)>, from: Pos2, last: f64 },
+    /// The clips as they were, and whether their beginnings move.
+    Trim { clips: Vec<Clip>, head: bool, from: Pos2, last: f64 },
     Frame { from: Pos2 },
     Loop { from: f64 },
 }
@@ -98,8 +99,14 @@ pub fn travel(ui: &Ui, area: Rect, left: &mut f64, scale: &mut f32, limits: (f32
 }
 
 pub fn keys(app: &mut App, s: &Shown) {
-    let (del, all, copy, mute) = app.ctx.input_mut(|i| (i.consume_key(Modifiers::NONE, egui::Key::Delete) || i.consume_key(Modifiers::NONE, egui::Key::Backspace), i.consume_key(Modifiers::COMMAND, egui::Key::A), i.consume_key(Modifiers::COMMAND, egui::Key::D), i.consume_key(Modifiers::NONE, egui::Key::M)));
+    let (del, all, copy, mute, knife) = app.ctx.input_mut(|i| (i.consume_key(Modifiers::NONE, egui::Key::Delete) || i.consume_key(Modifiers::NONE, egui::Key::Backspace), i.consume_key(Modifiers::COMMAND, egui::Key::A), i.consume_key(Modifiers::COMMAND, egui::Key::D), i.consume_key(Modifiers::NONE, egui::Key::M), i.consume_key(Modifiers::NONE, egui::Key::C)));
     let chosen = app.view(s).clips.clone();
+    if let (true, Some((id, beat))) = (knife, app.view(s).under) {
+        // One of several chosen clips stands for all of them.
+        let ids: Vec<Id> = if chosen.contains(&id) { chosen.iter().copied().collect() } else { vec![id] };
+        cut(app, s, &ids, beat);
+        return;
+    }
     if all {
         app.view(s).clips = s.p.clips.iter().map(|c| c.id).collect();
     }
@@ -107,7 +114,7 @@ pub fn keys(app: &mut App, s: &Shown) {
         return;
     }
     if del {
-        app.edit(s, "Remove clips", |p| { p.clips.retain(|c| !chosen.contains(&c.id)); Ok(()) });
+        app.edit(s, "Remove clips", |p| { p.remove_clips(&chosen.iter().copied().collect::<Vec<_>>()); Ok(()) });
         app.view(s).clips.clear();
     }
     if copy {
@@ -135,13 +142,38 @@ fn duplicate(app: &mut App, s: &Shown) {
 
 fn copy_clips(p: &mut Project, ids: &[Id], by: f64) -> kanade_core::Result<Vec<Id>> {
     ids.iter().map(|i| {
-        let mut c = p.clip(*i)?.clone();
-        c.id = p.new_id();
-        c.start += by;
-        let id = c.id;
-        p.clips.push(c);
+        let id = p.copy_clip(*i)?;
+        p.clip_mut(id)?.start += by;
         Ok(id)
     }).collect()
+}
+
+/// Cuts those of the clips that have the beat inside them, and chooses the pieces after it.
+pub fn cut(app: &mut App, s: &Shown, ids: &[Id], beat: f64) {
+    let over: Vec<Id> = ids.iter().copied().filter(|i| s.p.clip(*i).is_ok_and(|c| c.start < beat - 1e-6 && c.end() > beat + 1e-6)).collect();
+    if over.is_empty() { return }
+    if let Some(new) = app.edit(s, "Cut", |p| over.iter().map(|i| p.cut_clip(*i, beat)).collect::<kanade_core::Result<Vec<_>>>()) {
+        app.view(s).clips = new.into_iter().collect();
+    }
+}
+
+/// Plays recordings from their end, or from their beginning again. The same stretch of sound stays in place.
+pub fn turn(app: &mut App, s: &Shown, ids: &[Id]) {
+    app.edit(s, "Play a recording backwards", |p| {
+        for i in ids {
+            let clock = p.clock();
+            let c = p.clip_mut(*i)?;
+            let (start, offset, end) = (c.start, c.offset, c.end());
+            if let Content::Audio { reverse, seconds, semitones, .. } = &mut c.content {
+                *reverse = !*reverse;
+                // What was skipped at one end of the file is now skipped at the other.
+                let whole = *seconds / 2f64.powf(*semitones as f64 / 12.0);
+                let rest = whole - (clock.seconds(end) - clock.seconds(start - offset));
+                c.offset = (start - clock.beat(clock.seconds(start) - rest.max(0.0))).max(0.0);
+            }
+        }
+        Ok(())
+    });
 }
 
 fn clip_color(p: &Project, c: &Clip) -> Color {
@@ -154,14 +186,15 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
     let ruler = Rect::from_min_max(rect.min + vec2(HEAD, 0.0), pos2(rect.right(), rect.top() + RULER));
     let lanes = Rect::from_min_max(pos2(ruler.left(), ruler.bottom()), rect.max);
     let heads = Rect::from_min_max(pos2(rect.left(), ruler.bottom()), pos2(ruler.left(), rect.bottom()));
-    let all = s.p.tracks.len() as f32;
+    let rows: Vec<&Track> = s.p.rows().collect();
+    let all = rows.len() as f32;
 
     let end = s.p.end().max(bar * 16.0);
     let v = app.view(s);
     if !v.fitted {
         v.fitted = true;
         v.scale = (lanes.width() / (end + bar) as f32).clamp(1.2, 40.0);
-        v.row = ((lanes.height() - 34.0) / all.max(1.0)).clamp(38.0, 69.0);
+        v.row = ((lanes.height() - 34.0) / all.max(1.0)).clamp(46.0, 69.0);
     }
     let fits = all * v.row + 34.0 <= lanes.height();
     let was = v.left;
@@ -187,14 +220,15 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
     let y_of = |i: usize| lanes.top() + i as f32 * row - top;
     let row_at = |y: f32| ((y - lanes.top() + top) / row).floor() as i64;
     let place = |c: &Clip| {
-        let i = s.p.tracks.iter().position(|t| t.id == c.track).unwrap_or(0);
+        let i = rows.iter().position(|t| t.id == c.track).unwrap_or(0);
         Rect::from_min_max(pos2(x_of(c.start) + 0.5, y_of(i) + 3.0), pos2(x_of(c.end()) - 0.5, y_of(i) + row - 5.0))
     };
 
     let p = ui.painter().with_clip_rect(lanes);
-    for i in 0..s.p.tracks.len() {
+    let track = app.view(s).track;
+    for (i, k) in rows.iter().enumerate() {
         let y = y_of(i);
-        p.rect_filled(Rect::from_min_max(pos2(lanes.left(), y), pos2(lanes.right(), y + row - 1.0)), 0.0, lift(t.bg, if i % 2 == 0 { 2 } else { 4 }));
+        p.rect_filled(Rect::from_min_max(pos2(lanes.left(), y), pos2(lanes.right(), y + row - 1.0)), 0.0, lift(t.bg, if k.id == track { 9 } else if i % 2 == 0 { 2 } else { 4 }));
     }
 
     // --- ruler
@@ -207,7 +241,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
         p.rect_filled(Rect::from_x_y_ranges(x_of(a)..=x_of(b), lanes.y_range()), 0.0, alpha(t.accent, 9));
     }
     lines(&rp, ruler, Rect::from_min_max(pos2(lanes.left(), ruler.bottom() - 5.0), ruler.max), left, scale, bar);
-    lines(&p, Rect::from_min_size(pos2(lanes.left(), -100.0), vec2(1.0, 1.0)), Rect::from_min_max(lanes.min, pos2(lanes.right(), (y_of(s.p.tracks.len())).min(lanes.bottom()))), left, scale, bar);
+    lines(&p, Rect::from_min_size(pos2(lanes.left(), -100.0), vec2(1.0, 1.0)), Rect::from_min_max(lanes.min, pos2(lanes.right(), (y_of(rows.len())).min(lanes.bottom()))), left, scale, bar);
     let flats = s.p.key.is_some_and(|k| k.flats());
     for c in s.chords.iter() {
         let (a, b) = (x_of(c.start), x_of(c.end));
@@ -273,15 +307,18 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
     }
 
     let r = ui.interact(lanes, ui.scope_id().with("lanes"), Sense::click_and_drag());
-    let hit = |at: Pos2| hits.iter().rev().find(|h| h.0.contains(at)).map(|(r, c)| (c.id, at.x > r.right() - 7.0_f32.min(r.width() / 3.0)));
+    let hit = |at: Pos2| hits.iter().rev().find(|h| h.0.contains(at)).map(|(r, c)| { let e = 7.0_f32.min(r.width() / 4.0); (c.id, if at.x > r.right() - e { 1 } else if at.x < r.left() + e { -1 } else { 0i8 }) });
     if let Some(at) = r.hover_pos()
-        && hit(at).is_some_and(|h| h.1) && matches!(app.timeline_drag, Drag::None) { ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal) }
+        && hit(at).is_some_and(|h| h.1 != 0) && matches!(app.timeline_drag, Drag::None) { ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal) }
     if matches!(app.timeline_drag, Drag::Trim { .. }) { ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal) }
+    app.view(s).under = r.hover_pos().and_then(|at| Some((hit(at)?.0, snap(ui, beat_at(at.x), scale, bar))));
     let (keep, copying) = ui.input(|i| (i.modifiers.shift || i.modifiers.command, i.modifiers.command));
     if r.clicked() || r.drag_started() || r.secondary_clicked() { app.focus = Focus::Timeline }
     if r.drag_started_by(PointerButton::Primary) {
         let from = ui.input(|i| i.pointer.press_origin()).unwrap_or(lanes.min);
-        match hit(from) {
+        // Shift chooses a stretch of time, also over clips.
+        let free = ui.input(|i| i.modifiers.shift);
+        match hit(from).filter(|_| !free) {
             Some((id, edge)) => {
                 if !chosen.contains(&id) {
                     let v = app.view(s);
@@ -289,8 +326,11 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
                     v.clips.insert(id);
                 }
                 let mut ids: Vec<Id> = app.view(s).clips.iter().copied().collect();
-                if edge {
-                    app.timeline_drag = Drag::Trim { clips: ids.iter().filter_map(|i| Some((*i, s.p.clip(*i).ok()?.length))).collect(), from, last: 0.0 };
+                if let Some(k) = s.p.clip(id).ok().map(|c| c.track) { app.choose(s, k) }
+                if edge != 0 {
+                    // The grabbed clip comes first: its edge lands on the grid.
+                    ids.sort_by_key(|i| *i != id);
+                    app.timeline_drag = Drag::Trim { clips: ids.iter().filter_map(|i| s.p.clip(*i).ok().cloned()).collect(), head: edge < 0, from, last: 0.0 };
                 } else {
                     if copying
                         && let Some(new) = app.drag(s, "clips", "Copy clips", |p| copy_clips(p, &ids, 0.0)) {
@@ -298,11 +338,11 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
                             app.view(s).clips = ids.iter().copied().collect();
                         }
                     let p = s.song.project();
-                    let clips = ids.iter().filter_map(|i| { let c = p.clip(*i).ok()?; Some((*i, c.start, p.tracks.iter().position(|t| t.id == c.track)?)) }).collect();
+                    let clips = ids.iter().filter_map(|i| { let c = p.clip(*i).ok()?; Some((*i, c.start, p.rows().position(|t| t.id == c.track)?)) }).collect();
                     app.timeline_drag = Drag::Move { clips, from, last: (0.0, 0) };
                 }
             }
-            None => app.timeline_drag = Drag::Frame { from },
+            None => { app.view(s).area = None; app.timeline_drag = Drag::Frame { from } }
         }
     }
     if let (true, Some(at)) = (r.dragged_by(PointerButton::Primary), r.interact_pointer_pos()) {
@@ -312,37 +352,52 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
                 // The first clip lands on the grid, the others keep their distance.
                 let by = snap(ui, first + ((at.x - from.x) / scale) as f64, scale, bar).max(0.0) - first;
                 let (lowest, highest) = clips.iter().fold((usize::MAX, 0), |m, c| (m.0.min(c.2), m.1.max(c.2)));
-                let down = (row_at(at.y) - row_at(from.y)).clamp(-(lowest as i64), s.p.tracks.len() as i64 - 1 - highest as i64);
+                let down = (row_at(at.y) - row_at(from.y)).clamp(-(lowest as i64), rows.len() as i64 - 1 - highest as i64);
+                // Notes stay on instruments, and recordings on tracks for recordings.
+                let fits = clips.iter().all(|(id, _, k)| s.p.clip(*id).is_ok_and(|c| rows.get((*k as i64 + down) as usize).is_some_and(|t| t.takes(&c.content))));
+                let down = if fits { down } else { last.1 };
                 if (by, down) != last {
                     app.drag(s, "clips", "Move clips", |p| {
                         for (id, start, track) in &clips {
-                            let to = p.tracks[(*track as i64 + down) as usize].id;
-                            if let Ok(c) = p.clip_mut(*id) { (c.start, c.track) = (start + by, to) }
+                            let to = p.rows().nth((*track as i64 + down) as usize).map(|t| t.id);
+                            if let (Some(to), Ok(c)) = (to, p.clip_mut(*id)) { (c.start, c.track) = (start + by, to) }
                         }
                         Ok(())
                     });
                 }
                 app.timeline_drag = Drag::Move { clips, from, last: (by, down) };
             }
-            Drag::Trim { clips, from, last } => {
-                let head = clips.first().and_then(|c| s.p.clip(c.0).ok()).map_or(0.0, |c| c.start);
-                let first = clips.first().map_or(1.0, |c| c.1);
-                let by = snap(ui, head + first + ((at.x - from.x) / scale) as f64, scale, bar) - head - first;
+            Drag::Trim { clips, head, from, last } => {
+                let edge = clips.first().map_or(0.0, |c| if head { c.start } else { c.end() });
+                let by = snap(ui, edge + ((at.x - from.x) / scale) as f64, scale, bar) - edge;
                 if by != last {
                     let least = grid(scale, bar).min(0.25);
                     app.drag(s, "clips", "Trim clips", |p| {
-                        for (id, length) in &clips {
-                            if let Ok(c) = p.clip_mut(*id) { c.length = (length + by).max(least) }
+                        for old in &clips {
+                            let whole = old.pattern().and_then(|q| p.pattern(q).ok()).map(|q| q.length);
+                            let Ok(c) = p.clip_mut(old.id) else { continue };
+                            if head {
+                                // A recording has nothing before its beginning; a pattern repeats.
+                                let low = if whole.is_some() { -old.start } else { -old.start.min(old.offset) };
+                                let by = by.clamp(low, (old.length - least).max(low));
+                                (c.start, c.length) = (old.start + by, old.length - by);
+                                c.offset = match whole { Some(w) => (old.offset + by).rem_euclid(w.max(0.01)), None => (old.offset + by).max(0.0) };
+                            } else {
+                                c.length = (old.length + by).max(least.min(old.length));
+                            }
                         }
                         Ok(())
                     });
                 }
-                app.timeline_drag = Drag::Trim { clips, from, last: by };
+                app.timeline_drag = Drag::Trim { clips, head, from, last: by };
             }
             Drag::Frame { from } => {
                 let f = Rect::from_two_pos(from, at);
                 p.rect(f, 3.0, alpha(t.accent, 26), Stroke::new(1.0, t.accent), StrokeKind::Inside);
                 app.view(s).clips = hits.iter().filter(|h| h.0.intersects(f)).map(|h| h.1.id).chain(if keep { chosen.iter().copied().collect() } else { vec![] }).collect();
+                let (a, b) = (snap(ui, beat_at(f.left()).max(0.0), scale, bar), snap(ui, beat_at(f.right()).max(0.0), scale, bar));
+                let on: Vec<Id> = rows.iter().enumerate().filter(|(i, _)| y_of(*i) < f.bottom() && y_of(*i) + row > f.top()).map(|x| x.1.id).collect();
+                app.view(s).area = (b > a && f.width() > 6.0 && !on.is_empty()).then_some((a, b, on));
                 app.timeline_drag = Drag::Frame { from };
             }
             other => app.timeline_drag = other,
@@ -354,19 +409,26 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
         match hit(at) {
             Some((id, _)) => open_clip(app, s, id),
             None => {
-                if let Some(track) = usize::try_from(row_at(at.y)).ok().and_then(|i| s.p.tracks.get(i)) {
+                if let Some(track) = usize::try_from(row_at(at.y)).ok().and_then(|i| rows.get(i)) {
                     let start = (beat_at(at.x) / bar).floor() * bar;
-                    new_pattern(app, s, track.id, start);
+                    if track.instrument().is_some() { new_pattern(app, s, track.id, start) } else { ask_recording(app, track.id, start) }
                 }
             }
         }
     } else if let (true, Some(at)) = (r.clicked(), here) {
+        app.view(s).area = None;
+        let on = hit(at).and_then(|h| s.p.clip(h.0).ok()).map(|c| c.track).or_else(|| usize::try_from(row_at(at.y)).ok().and_then(|i| rows.get(i)).map(|t| t.id));
+        if let Some(k) = on { app.choose(s, k) }
         let v = app.view(s);
         match hit(at) {
             Some((id, _)) => {
                 if !keep { v.clips.clear() }
                 if !v.clips.insert(id) { v.clips.remove(&id); }
-                if let Ok(Content::Pattern { pattern }) = s.p.clip(id).map(|c| &c.content) { v.pattern = Some(*pattern) }
+                match s.p.clip(id).map(|c| c.pattern()) {
+                    Ok(Some(q)) => { if v.pattern != Some(q) { (v.pattern, v.roll.fitted) = (Some(q), false) } }
+                    Ok(None) => v.piece = Some(id),
+                    Err(_) => {}
+                }
             }
             None => v.clips.clear(),
         }
@@ -380,22 +442,26 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
     }
     r.context_menu(|ui| {
         let (clip, beat, row) = ui.data(|d| d.get_temp::<(Option<Id>, f64, i64)>(spot)).unwrap_or((None, 0.0, 0));
-        menu(app, ui, s, clip, beat, usize::try_from(row).ok().and_then(|i| s.p.tracks.get(i)).map(|t| t.id));
+        menu(app, ui, s, clip, beat, usize::try_from(row).ok().and_then(|i| rows.get(i)).map(|t| t.id), snap(ui, beat, scale, bar));
     });
 
     // --- things dropped from the browser, the instruments or other programs
-    let row_of = |y: f32| row_at(y).clamp(0, s.p.tracks.len() as i64) as usize;
+    let row_of = |y: f32| row_at(y).clamp(0, rows.len() as i64) as usize;
     if let Some(gift) = r.dnd_hover_payload::<Gift>()
         && let Some(at) = ui.input(|i| i.pointer.hover_pos()) {
             let i = row_of(at.y);
             let lane = Rect::from_min_size(pos2(lanes.left(), y_of(i)), vec2(lanes.width(), row - 1.0));
             p.rect_filled(lane, 0.0, alpha(t.accent, 18));
+            let over = hit(at).and_then(|h| s.p.clip(h.0).ok()).filter(|c| c.pattern().is_none());
             let (from, length, text) = match &*gift {
-                Gift::Sound(_) => (snap(ui, beat_at(at.x), scale, bar), 8.0 * bar as f32 / 4.0, "Place this sound here".to_string()),
-                Gift::Effect(n, _) => (left, 0.0, s.p.tracks.get(i).map_or("Drop it on a track".into(), |k| format!("{n} changes the sound of {}", k.name))),
-                g => match hit(at).and_then(|h| s.p.clip(h.0).ok()) {
-                    Some(c) if matches!(c.content, Content::Pattern { .. }) => (c.start, c.length as f32, format!("Write notes for {} in this part", g.name())),
-                    _ => ((beat_at(at.x) / bar).floor() * bar, bar as f32 * 4.0, format!("New part for {}", g.name())),
+                Gift::Sound(_) => (snap(ui, beat_at(at.x), scale, bar), 8.0 * bar as f32 / 4.0, if rows.get(i).is_some_and(|k| k.source == Source::Recordings) { "Place this sound here".to_string() } else { "Place this sound on a track of its own".to_string() }),
+                Gift::Effect(n, _) => match over {
+                    Some(c) => (c.start, c.length as f32, format!("{n} for this recording only")),
+                    None => (left, 0.0, rows.get(i).map_or("Drop it on a track".into(), |k| format!("{n} changes the sound of {}", k.name))),
+                },
+                g => match rows.get(i).filter(|k| k.instrument().is_some()) {
+                    Some(k) => (left, 0.0, format!("{} takes the place of the sound of {}", g.name(), k.name)),
+                    None => ((beat_at(at.x) / bar).floor() * bar, bar as f32 * 4.0, format!("New track with {}", g.name())),
                 },
             };
             let x = x_of(from.max(0.0)).max(lanes.left());
@@ -411,21 +477,59 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
         match g {
             Gift::Sound(f) if f.extension().is_some_and(|e| e.eq_ignore_ascii_case("kanade")) => app.open(f),
             Gift::Sound(f) => place_recording(app, s, f, snap(ui, start, scale, bar), i),
-            Gift::Effect(name, kind) => match s.p.tracks.get(i).and_then(|k| strip_of(&s.p, k)) {
-                Some(strip) => mixer::add_effect(app, s, strip, &name, kind),
-                None => app.toast("This track has no sound yet. Give it an instrument first", true),
+            Gift::Effect(name, kind) => match hit(at).and_then(|h| s.p.clip(h.0).ok()).filter(|c| c.pattern().is_none()).map(|c| c.id).or(rows.get(i).map(|k| k.id)) {
+                Some(owner) => mixer::add_effect(app, s, owner, &name, kind),
+                None => app.toast("Drop effects on a track, or on one recording", true),
             },
-            g => {
-                let onto = hit(at).map(|h| h.0);
-                sound::take(app, s, g, i, (start / bar).floor() * bar, onto);
+            g => sound::take(app, s, g, rows.get(i).copied(), (start / bar).floor() * bar),
+        }
+    }
+
+    // --- the chosen stretch of time, and comments
+    if let Some((a, b, on)) = app.view(s).area.clone() {
+        let ys: Vec<f32> = rows.iter().enumerate().filter(|(_, k)| on.contains(&k.id)).map(|(i, _)| y_of(i)).collect();
+        if let (Some(top), Some(bottom)) = (ys.first(), ys.last()) {
+            let f = Rect::from_min_max(pos2(x_of(a), *top), pos2(x_of(b), bottom + row - 1.0));
+            p.rect(f, 3.0, alpha(t.accent, 16), Stroke::new(1.0, mix(t.accent, t.bg, 0.2)), StrokeKind::Inside);
+            if matches!(app.timeline_drag, Drag::None) {
+                let y = if f.top() - 26.0 > lanes.top() { f.top() - 26.0 } else { (f.bottom() + 3.0).min(lanes.bottom() - 26.0) };
+                let x = f.left().clamp(lanes.left() + 4.0, (lanes.right() - 170.0).max(lanes.left() + 4.0));
+                let mut c = ui.new_child(UiBuilder::new().max_rect(lanes).id_salt("area"));
+                c.set_clip_rect(lanes);
+                if button(&c, Rect::from_min_size(pos2(x, y), vec2(84.0, 23.0)), "area comment", "Comment", Kind::Accent, 11.5).on_hover_text("Leave a remark on this part, for yourself or your assistant").clicked() {
+                    comments::start(app, s, Spot { tracks: on.clone(), pattern: None, from: a, to: b, keys: None });
+                }
+                let inside: Vec<Id> = s.p.clips.iter().filter(|c| on.contains(&c.track) && [a, b].iter().any(|x| c.start < x - 1e-6 && c.end() > x + 1e-6)).map(|c| c.id).collect();
+                if !inside.is_empty() && button(&c, Rect::from_min_size(pos2(x + 88.0, y), vec2(76.0, 23.0)), "area cut", "Cut out", Kind::Plain, 11.5).on_hover_text("Cuts at both edges, so that this part can be moved or removed on its own").clicked() { cut_out(app, s, (a, b), &on) }
             }
         }
     }
-    if s.p.clips.is_empty() && !DragAndDrop::has_payload_of_type::<Gift>(ui.ctx()) {
-        let c = pos2(lanes.center().x, y_of(s.p.tracks.len()).clamp(lanes.top(), lanes.bottom() - 90.0) + 50.0);
-        label(&p, "Your song is empty", c, Align2::CENTER_CENTER, 16.0, true, t.dim, lanes.width());
-        label(&p, "Drag an instrument from the left onto a track, or double-click a track to write notes", c + vec2(0.0, 24.0), Align2::CENTER_CENTER, 12.5, false, t.faint, lanes.width());
+    let mut taken = vec![];
+    for c in s.p.comments.iter().filter(|c| !c.done) {
+        let on = &c.spot;
+        // A remark on notes shows on the first clip that plays them.
+        let (from, to, tracks) = match on.pattern {
+            Some(q) => match s.p.clips.iter().filter(|c| c.pattern() == Some(q)).min_by(|a, b| a.start.total_cmp(&b.start)) {
+                Some(k) => { let zero = k.start - k.offset; ((zero + on.from).clamp(k.start, k.end()), (zero + on.to).clamp(k.start, k.end()), vec![k.track]) }
+                None => continue,
+            },
+            None => (on.from, on.to, on.tracks.clone()),
+        };
+        let ys: Vec<f32> = rows.iter().enumerate().filter(|(_, k)| tracks.contains(&k.id)).map(|(i, _)| y_of(i)).collect();
+        let hovered = match ys.first() {
+            Some(y) => comments::mark(app, ui, &p, pos2(x_of(from) + 11.0, y + row - 14.0), c, &mut taken, s),
+            // One on the whole song, or on shared tracks, stands in the ruler.
+            None => comments::mark(app, ui, &rp, pos2(x_of(from).max(ruler.left()) + 11.0, ruler.top() + 10.0), c, &mut taken, s),
+        };
+        if hovered {
+            let whole = [lanes.top()];
+            for y in if ys.is_empty() { &whole[..] } else { &ys[..] } {
+                let h = if ys.is_empty() { lanes.height() } else { row - 1.0 };
+                p.rect(Rect::from_min_size(pos2(x_of(from), *y), vec2(((to - from) * scale as f64) as f32, h)), 3.0, alpha(t.accent, 34), Stroke::new(1.0, t.accent), StrokeKind::Inside);
+            }
+        }
     }
+    if rows.is_empty() && !DragAndDrop::has_payload_of_type::<Gift>(ui.ctx()) { begin(app, ui, lanes, s) }
 
     let x = x_of(s.status.beat);
     if x >= lanes.left() - 1.0 {
@@ -442,16 +546,22 @@ fn draw_heads(app: &mut App, ui: &mut Ui, heads: Rect, rect: Rect, s: &Shown, to
     ui.set_clip_rect(heads);
     let p = ui.painter().clone();
     p.rect_filled(heads, 0.0, t.panel);
-    for (i, k) in s.p.tracks.iter().enumerate() {
+    let rows: Vec<&Track> = s.p.rows().collect();
+    let chosen = app.view(s).track;
+    for (i, k) in rows.iter().enumerate() {
         let r = Rect::from_min_size(pos2(heads.left(), heads.top() + i as f32 * row - top), vec2(HEAD, row - 1.0));
         if !r.intersects(heads) { continue; }
         let c = col(k.color);
+        let here = k.id == chosen;
         let whole = ui.interact(r, ui.scope_id().with(("head", k.id)), Sense::click());
-        p.rect_filled(r, 0.0, if whole.hovered() { lift(t.panel, 7) } else { lift(t.panel, 2) });
-        p.rect_filled(Rect::from_min_size(r.min, vec2(4.0, r.height())), 0.0, c);
-        let small = row < 46.0;
+        p.rect_filled(r, 0.0, if here { mix(c, t.panel, 0.8) } else if whole.hovered() { lift(t.panel, 7) } else { lift(t.panel, 2) });
+        p.rect_filled(Rect::from_min_size(r.min, vec2(if here { 6.0 } else { 4.0 }, r.height())), 0.0, c);
+        let small = row < 42.0;
         let y = if small { r.center().y } else { r.top() + row * 0.29 };
-        label(&p, &k.name, pos2(r.left() + 16.0, y), Align2::LEFT_CENTER, 13.0, true, if k.mute { t.faint } else { t.text }, if small { HEAD - 78.0 } else { HEAD - 26.0 });
+        let kind = match &k.source { Source::Instrument(i) => match &**i { kanade_core::Instrument::Plugin(x) => x.name.clone(), i => i.kind().to_string() }, _ => "recordings".into() };
+        let name = label(&p, &k.name, pos2(r.left() + 16.0, y), Align2::LEFT_CENTER, 13.0, true, if k.mute { t.faint } else { t.text }, if small { HEAD - 78.0 } else { HEAD - 60.0 });
+        let room = r.right() - name.right() - 16.0;
+        if !small && room > 34.0 && !kind.eq_ignore_ascii_case(&k.name) { label(&p, &kind, pos2(r.right() - 8.0, y), Align2::RIGHT_CENTER, 10.0, false, t.faint, room); }
         let base = if small { pos2(r.right() - 56.0, r.center().y - 9.0) } else { pos2(r.left() + 16.0, r.top() + row * 0.52) };
         if switch(&ui, Rect::from_min_size(base, vec2(22.0, 18.0)), ("m", k.id), "M", k.mute, t.accent).on_hover_text("Mute").clicked() {
             app.edit(s, "Mute a track", |p| { let x = p.track_mut(k.id)?; x.mute = !x.mute; Ok(()) });
@@ -459,9 +569,19 @@ fn draw_heads(app: &mut App, ui: &mut Ui, heads: Rect, rect: Rect, s: &Shown, to
         if switch(&ui, Rect::from_min_size(base + vec2(26.0, 0.0), vec2(22.0, 18.0)), ("s", k.id), "S", k.solo, WARM).on_hover_text("Hear this track alone").clicked() {
             app.edit(s, "Solo a track", |p| { let x = p.track_mut(k.id)?; x.solo = !x.solo; Ok(()) });
         }
-        if whole.double_clicked() { app.dialogs.rename = Some(Rename::Track(k.id, k.name.clone())) }
+        if !small {
+            let mut db = k.gain_db;
+            let level = app.levels.get(&k.id).map_or(0.0, |l| l.now[0].max(l.now[1]));
+            if slider(&ui, ("level", k.id), Rect::from_min_max(base + vec2(54.0, 0.0), pos2(r.right() - 6.0, base.y + 18.0)), &mut db, level, c).changed() {
+                app.drag(s, &format!("gain {}", k.id), &format!("Set the level of {}", k.name), |p| { p.track_mut(k.id)?.gain_db = db; Ok(()) });
+            }
+        }
+        if whole.clicked() || whole.secondary_clicked() { app.choose(s, k.id) }
+        if whole.double_clicked() { app.view(s).tab = Some(Tab::Sound) }
         whole.context_menu(|ui| {
             if ui.button("Rename...").clicked() { app.dialogs.rename = Some(Rename::Track(k.id, k.name.clone())); ui.close(); }
+            if k.instrument().is_some() { ui.menu_button("Change sound", |ui| sound::choices(app, ui, s, Some(k.id))); }
+            if ui.button("Effects...").clicked() { app.view(s).tab = Some(Tab::Mixer); ui.close(); }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;
                 for x in PALETTE {
@@ -470,16 +590,60 @@ fn draw_heads(app: &mut App, ui: &mut Ui, heads: Rect, rect: Rect, s: &Shown, to
                     if q.clicked() { app.edit(s, "Colour a track", |p| { p.track_mut(k.id)?.color = x; Ok(()) }); ui.close(); }
                 }
             });
-            if i > 0 && ui.button("Move up").clicked() { app.edit(s, "Move a track", |p| { p.tracks.swap(i, i - 1); Ok(()) }); ui.close(); }
-            if i + 1 < s.p.tracks.len() && ui.button("Move down").clicked() { app.edit(s, "Move a track", |p| { p.tracks.swap(i, i + 1); Ok(()) }); ui.close(); }
+            if i > 0 && ui.button("Move up").clicked() { app.edit(s, "Move a track", |p| p.move_track(k.id, i - 1)); ui.close(); }
+            if i + 1 < rows.len() && ui.button("Move down").clicked() { app.edit(s, "Move a track", |p| p.move_track(k.id, i + 1)); ui.close(); }
             if ui.button("Remove").clicked() { app.edit(s, "Remove a track", |p| p.remove_track(k.id)); ui.close(); }
         });
+        whole.on_hover_text("Double-click to change how it sounds");
     }
-    let y = heads.top() + s.p.tracks.len() as f32 * row - top;
-    if button(&ui, Rect::from_min_size(pos2(heads.left() + 10.0, y + 5.0), vec2(HEAD - 20.0, 24.0)), "add", "+ Track", Kind::Ghost, 12.0).clicked() {
-        app.edit(s, "Add a track", |p| { let n = p.tracks.len() + 1; p.add_track(&format!("Track {n}")); Ok(()) });
-    }
+    let y = heads.top() + rows.len() as f32 * row - top;
+    let plus = button(&ui, Rect::from_min_size(pos2(heads.left() + 10.0, y + 5.0), vec2(HEAD - 20.0, 24.0)), "add", "+ Track", Kind::Ghost, 12.0);
+    Popup::menu(&plus).width(220.0).show(|ui| sound::choices(app, ui, s, None));
     p.vline(heads.right() - 0.5, heads.y_range(), Stroke::new(1.0, lift(t.bg, -8)));
+}
+
+/// What a new song shows: the three steps, and sounds to begin with.
+fn begin(app: &mut App, ui: &mut Ui, area: Rect, s: &Shown) {
+    let t = th();
+    let p = ui.painter().clone();
+    let c = area.center() - vec2(0.0, 26.0);
+    label(&p, "Begin with a sound", c - vec2(0.0, 56.0), Align2::CENTER_CENTER, 18.0, true, t.text, area.width());
+    label(&p, "1  Choose a sound      2  Write notes      3  Press Space to hear it", c - vec2(0.0, 28.0), Align2::CENTER_CENTER, 12.5, false, t.dim, area.width());
+    let cards = [("Kanade synth", "Ready at once"), ("Plugin", "Your VST3 instruments"), ("SoundFont", "A file of instruments"), ("Drums", "From sound files"), ("Sound file", "Cut and arrange it"), ("Record", "From your microphone")];
+    let across = ((area.width() - 20.0) / 158.0).floor().clamp(1.0, 6.0) as usize;
+    let across = if across < 6 { across.min(3) } else { 6 };
+    for (i, (name, about)) in cards.into_iter().enumerate() {
+        let (x, y) = ((i % across) as f32 - (across as f32 - 1.0) / 2.0, (i / across) as f32);
+        let r = Rect::from_center_size(c + vec2(x * 158.0, 26.0 + y * 66.0), vec2(150.0, 58.0));
+        if !area.contains_rect(r) { continue; }
+        let b = ui.interact(r, ui.scope_id().with(("begin", i)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        let hot = if b.hovered() { 12 } else { 0 };
+        plate(&p, r, 9.0, lift(t.raised, 6 + hot), lift(t.raised, hot), Some(if b.hovered() || i == 0 { mix(t.accent, t.bg, 0.3) } else { t.line }));
+        label(&p, name, r.center() - vec2(0.0, 9.0), Align2::CENTER_CENTER, 13.5, true, t.text, 140.0);
+        label(&p, about, r.center() + vec2(0.0, 11.0), Align2::CENTER_CENTER, 11.0, false, t.dim, 140.0);
+        if i == 1 { Popup::menu(&b).width(240.0).show(|ui| sound::plugins(app, ui, s, None)); }
+        if !b.clicked() { continue; }
+        match i {
+            0 => sound::add(app, s, "Synth", kanade_core::Instrument::Synth(Default::default())),
+            2 => sound::ask_font(app, None),
+            3 => sound::ask_drums(app, None),
+            4 => ask_recording(app, 0, 0.0),
+            5 => app.record(s, Some(0.0)),
+            _ => {}
+        }
+    }
+}
+
+/// Cuts clips on some tracks at both edges of a stretch of time, and chooses what lies inside.
+fn cut_out(app: &mut App, s: &Shown, (a, b): (f64, f64), on: &[Id]) {
+    let inside = app.edit(s, "Cut out", |p| {
+        for x in [a, b] {
+            let over: Vec<Id> = p.clips.iter().filter(|c| on.contains(&c.track) && c.start < x - 1e-6 && c.end() > x + 1e-6).map(|c| c.id).collect();
+            for i in over { p.cut_clip(i, x)?; }
+        }
+        Ok(p.clips.iter().filter(|c| on.contains(&c.track) && c.start >= a - 1e-6 && c.end() <= b + 1e-6).map(|c| c.id).collect())
+    });
+    if let Some(ids) = inside { let v = app.view(s); (v.clips, v.area) = (ids, None) }
 }
 
 fn draw_clip(app: &App, p: &Painter, s: &Shown, c: &Clip, r: Rect, silent: bool, chosen: bool, scale: f32) {
@@ -491,7 +655,7 @@ fn draw_clip(app: &App, p: &Painter, s: &Shown, c: &Clip, r: Rect, silent: bool,
     let title = if r.height() > 40.0 { 16.0 } else { 0.0 };
     let name = match &c.content {
         Content::Pattern { pattern } => s.p.pattern(*pattern).map_or(String::new(), |q| q.name.clone()),
-        Content::Audio { path, .. } => path.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
+        Content::Audio { path, reverse, effects, .. } => format!("{}{}{}", path.file_stem().unwrap_or_default().to_string_lossy(), if *reverse { "  \u{25c0}" } else { "" }, if effects.is_empty() { "" } else { "  +fx" }),
     };
     if title > 0.0 && r.width() > 8.0 {
         plate(p, Rect::from_min_size(r.min + Vec2::splat(1.0), vec2(r.width() - 2.0, title)), 5.0, mix(color, t.bg, 0.16), mix(color, t.bg, 0.24), None);
@@ -525,7 +689,7 @@ fn draw_clip(app: &App, p: &Painter, s: &Shown, c: &Clip, r: Rect, silent: bool,
                 b += pat.length;
             }
         }
-        Content::Audio { path, seconds, gain_db, fade_in, fade_out, semitones, .. } => {
+        Content::Audio { path, seconds, gain_db, fade_in, fade_out, semitones, reverse, .. } => {
             let mid = inside.center().y;
             let Some(peaks) = app.wave(path) else {
                 q.hline(inside.x_range(), mid, Stroke::new(1.0, ink));
@@ -543,7 +707,7 @@ fn draw_clip(app: &App, p: &Painter, s: &Shown, c: &Clip, r: Rect, silent: bool,
                 let beat = (x - r.left()) as f64 / scale as f64;
                 let i = (((s.clock.seconds(c.start + beat) - begin) * speed / seconds) * peaks.len() as f64).max(0.0) as usize;
                 if i >= peaks.len() { break; }
-                let (lo, hi) = peaks[last.min(i).max(if x == a.floor() { i } else { 0 })..=i].iter().fold((0f32, 0f32), |m, v| (m.0.min(v.0), m.1.max(v.1)));
+                let (lo, hi) = { let from = last.min(i).max(if x == a.floor() { i } else { 0 }); let n = peaks.len(); if *reverse { &peaks[n - 1 - i..=n - 1 - from] } else { &peaks[from..=i] } }.iter().fold((0f32, 0f32), |m, v| (m.0.min(v.0), m.1.max(v.1)));
                 last = i;
                 let fade = if *fade_in > 0.0 { (beat / fade_in).min(1.0) } else { 1.0 } * if *fade_out > 0.0 { ((c.length - beat) / fade_out).clamp(0.0, 1.0) } else { 1.0 };
                 let n = mesh.vertices.len() as u32;
@@ -557,78 +721,83 @@ fn draw_clip(app: &App, p: &Painter, s: &Shown, c: &Clip, r: Rect, silent: bool,
     }
 }
 
-/// Where the sound of a playlist track goes: the mixer track of what was placed on it last.
-fn strip_of(p: &Project, track: &kanade_core::Track) -> Option<Id> {
-    p.clips.iter().rev().filter(|c| c.track == track.id).find_map(|c| match &c.content {
-        Content::Audio { output, .. } => Some(*output),
-        Content::Pattern { pattern } => p.pattern(*pattern).ok()?.notes.first().and_then(|n| p.channel(n.channel).ok()).map(|c| c.output),
-    }).or_else(|| p.channels.iter().find(|c| c.name == track.name).map(|c| c.output))
-}
-
 pub fn open_clip(app: &mut App, s: &Shown, id: Id) {
     let Ok(c) = s.p.clip(id) else { return };
-    if let Content::Pattern { pattern } = c.content {
-        let channel = s.p.pattern(pattern).ok().and_then(|q| q.notes.first().map(|n| n.channel));
-        let v = app.view(s);
-        v.pattern = Some(pattern);
-        v.channel = channel.or(v.channel);
-        v.tab = Some(Tab::Roll);
-        v.roll.fitted = false;
+    app.choose(s, c.track);
+    let v = app.view(s);
+    v.clips = [id].into();
+    match c.pattern() {
+        Some(q) => (v.pattern, v.tab, v.roll.fitted) = (Some(q), Some(Tab::Roll), false),
+        None => (v.piece, v.tab) = (Some(id), Some(Tab::Sound)),
     }
 }
 
 pub fn new_pattern(app: &mut App, s: &Shown, track: Id, start: f64) {
-    let made = app.edit(s, "Add a pattern", |p| {
-        let name = p.track(track)?.name.clone();
-        let same = p.patterns.iter().filter(|q| q.name.starts_with(&name)).count();
+    let made = app.edit(s, "Add a part", |p| {
+        let name = p.free_name(&p.track(track)?.name.clone());
         let length = p.beats_per_bar as f64 * 4.0;
-        let id = p.add_pattern(&if same == 0 { name } else { format!("{name} {}", same + 1) }, length);
+        let id = p.add_pattern(&name, length);
         Ok((id, p.add_clip(track, start, length, Content::Pattern { pattern: id })?))
     });
     if let Some((pattern, clip)) = made {
-        // A track goes on with the instrument it has.
-        let channel = s.p.track(track).ok().and_then(|k| strip_of(&s.p, k)).and_then(|m| s.p.channels.iter().find(|c| c.output == m)).map(|c| c.id);
+        app.choose(s, track);
         let v = app.view(s);
-        v.channel = channel.or(v.channel);
-        v.pattern = Some(pattern);
-        v.clips = [clip].into();
-        v.tab = Some(Tab::Roll);
-        v.roll.fitted = false;
+        (v.pattern, v.clips, v.tab, v.roll.fitted) = (Some(pattern), [clip].into(), Some(Tab::Roll), false);
     }
 }
 
-/// Puts a sound file on the playlist, on a new track when `row` lies below the last one.
+/// Asks for a sound file and places it on a track, or on a new one.
+pub fn ask_recording(app: &mut App, track: Id, start: f64) {
+    app.work("Choosing", || FileDialog::new().add_filter("Sound", &kanade_studio::mapping::ENDINGS).pick_file().ok_or(kanade_core::Error(String::new())), move |app, f| if let Some(s) = app.shown() {
+        let row = s.p.rows().position(|t| t.id == track).unwrap_or(usize::MAX);
+        place_recording(app, &s, f, start, row)
+    });
+}
+
+/// Places a sound file. When the row plays notes or there is none, it gets a new track, below that row.
 pub fn place_recording(app: &mut App, s: &Shown, path: PathBuf, start: f64, row: usize) {
     let song = s.song.clone();
     app.work("Loading", move || {
         let seconds = Sample::read(&path)?.seconds();
         song.lock().edit(kanade_core::Author::User, "Place a recording", |p| {
             let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-            let track = match p.tracks.get(row) { Some(t) => t.id, None => p.add_track(&name) };
-            let name = p.track(track)?.name.clone();
-            let output = match p.mixer.iter().find(|m| m.name == name) { Some(m) => m.id, None => p.add_mixer_track(&name) };
+            let there = p.rows().nth(row).map(|t| (t.id, t.source == Source::Recordings));
+            let track = match there {
+                Some((t, true)) => t,
+                _ => {
+                    let t = p.add_track(&name, Source::Recordings);
+                    if there.is_some() { p.move_track(t, row + 1)? }
+                    t
+                }
+            };
             let clock = p.clock();
             let length = clock.beat(clock.seconds(start) + seconds) - start;
-            p.add_clip(track, start, length, Content::Audio { path, seconds, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, output, semitones: 0.0 })
+            p.add_clip(track, start, length, Content::Audio { path, seconds, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, semitones: 0.0, reverse: false, effects: vec![] })
         })
-    }, |_, _| ());
+    }, |app, clip| if let Some(s) = app.shown() && let Ok(c) = s.p.clip(clip) {
+        app.choose(&s, c.track);
+        let v = app.view(&s);
+        (v.clips, v.piece, v.tab) = ([clip].into(), Some(clip), Some(Tab::Sound));
+    });
 }
 
-fn menu(app: &mut App, ui: &mut Ui, s: &Shown, clip: Option<Id>, beat: f64, track: Option<Id>) {
+fn menu(app: &mut App, ui: &mut Ui, s: &Shown, clip: Option<Id>, beat: f64, track: Option<Id>, near: f64) {
     let bar = s.p.beats_per_bar as f64;
     let Some(id) = clip.filter(|c| s.p.clip(*c).is_ok()) else {
-        let Some(track) = track else { ui.label("Drop sounds here to add a track"); return };
+        let Some(k) = track.and_then(|t| s.p.track(t).ok()) else { ui.label("Drop sounds here to add a track"); return };
+        let track = k.id;
         let start = (beat / bar).floor() * bar;
-        if ui.button("New pattern here").clicked() { new_pattern(app, s, track, start); ui.close(); }
-        ui.menu_button("Place a pattern", |ui| ScrollArea::vertical().max_height(320.0).show(ui, |ui| for q in &s.p.patterns {
-            if ui.button(&q.name).clicked() {
-                app.edit(s, "Place a pattern", |p| p.add_clip(track, start, q.length, Content::Pattern { pattern: q.id }));
-                ui.close();
-            }
-        }));
-        if ui.button("Place a recording...").clicked() {
-            let row = s.p.tracks.iter().position(|t| t.id == track).unwrap_or(0);
-            app.work("Choosing", move || FileDialog::new().add_filter("Sound", &kanade_studio::mapping::ENDINGS).pick_file().ok_or(kanade_core::Error(String::new())), move |app, f| if let Some(s) = app.shown() { place_recording(app, &s, f, start, row) });
+        if k.instrument().is_some() {
+            if ui.button("New part here").clicked() { new_pattern(app, s, track, start); ui.close(); }
+            ui.menu_button("Repeat a part here", |ui| ScrollArea::vertical().max_height(320.0).show(ui, |ui| for q in &s.p.patterns {
+                if ui.button(&q.name).clicked() {
+                    app.edit(s, "Place a part", |p| p.add_clip(track, start, q.length, Content::Pattern { pattern: q.id }));
+                    ui.close();
+                }
+            }));
+        } else if ui.button("Place a sound file...").clicked() { ask_recording(app, track, start); ui.close(); }
+        if ui.button("Comment here...").clicked() {
+            comments::start(app, s, Spot { tracks: vec![track], pattern: None, from: start, to: start + bar, keys: None });
             ui.close();
         }
         return;
@@ -639,12 +808,12 @@ fn menu(app: &mut App, ui: &mut Ui, s: &Shown, clip: Option<Id>, beat: f64, trac
         Content::Pattern { pattern } => {
             let pattern = *pattern;
             if ui.button("Open in the piano roll").clicked() { open_clip(app, s, id); ui.close(); }
-            if ui.button("Rename pattern...").clicked() { app.dialogs.rename = Some(Rename::Pattern(pattern, s.p.pattern(pattern).map_or(String::new(), |q| q.name.clone()))); ui.close(); }
+            if ui.button("Rename part...").clicked() { app.dialogs.rename = Some(Rename::Pattern(pattern, s.p.pattern(pattern).map_or(String::new(), |q| q.name.clone()))); ui.close(); }
             if ui.button("Give this clip its own copy").on_hover_text("Changes to it then leave the other places alone").clicked() {
                 app.edit(s, "Copy a pattern", |p| {
                     let mut q = (**p.pattern(pattern)?).clone();
                     q.id = p.new_id();
-                    q.name += " b";
+                    q.name = p.free_name(&q.name);
                     p.clip_mut(id)?.content = Content::Pattern { pattern: q.id };
                     p.patterns.push(q.into());
                     Ok(())
@@ -652,22 +821,19 @@ fn menu(app: &mut App, ui: &mut Ui, s: &Shown, clip: Option<Id>, beat: f64, trac
                 ui.close();
             }
         }
-        Content::Audio { gain_db, fade_in, fade_out, semitones, .. } => {
-            let (mut g, mut a, mut b, mut k) = (*gain_db, *fade_in, *fade_out, *semitones);
-            let mut changed = false;
-            Grid::new("audio").num_columns(2).show(ui, |ui| {
-                ui.label("Level"); changed |= ui.add(Slider::new(&mut g, -36.0..=12.0).suffix(" dB")).changed(); ui.end_row();
-                ui.label("Fade in"); changed |= ui.add(Slider::new(&mut a, 0.0..=c.length).suffix(" beats")).changed(); ui.end_row();
-                ui.label("Fade out"); changed |= ui.add(Slider::new(&mut b, 0.0..=c.length).suffix(" beats")).changed(); ui.end_row();
-                ui.label("Pitch"); changed |= ui.add(Slider::new(&mut k, -24.0..=24.0).step_by(1.0).suffix(" semitones")).changed(); ui.end_row();
-            });
-            if changed {
-                app.drag(s, "audio", "Change a recording", |p| {
-                    if let Content::Audio { gain_db, fade_in, fade_out, semitones, .. } = &mut p.clip_mut(id)?.content { (*gain_db, *fade_in, *fade_out, *semitones) = (g, a, b, k) }
-                    Ok(())
-                });
-            }
+        Content::Audio { reverse, .. } => {
+            if ui.button("Change its sound and effects").clicked() { open_clip(app, s, id); ui.close(); }
+            if ui.button(if *reverse { "Play it forwards" } else { "Play it backwards" }).clicked() { turn(app, s, &ids.iter().copied().collect::<Vec<_>>()); ui.close(); }
         }
+    }
+    if c.start < near && c.end() > near && ui.add(Button::new("Cut here").shortcut_text("C")).on_hover_text("Or point at the place and press C").clicked() { cut(app, s, &[id], near); ui.close(); }
+    if ui.button("Comment...").on_hover_text("On the chosen clips").clicked() {
+        let list: Vec<&Clip> = s.p.clips.iter().filter(|c| ids.contains(&c.id)).collect();
+        let mut tracks: Vec<Id> = list.iter().map(|c| c.track).collect();
+        tracks.sort();
+        tracks.dedup();
+        comments::start(app, s, Spot { tracks, pattern: None, from: list.iter().map(|c| c.start).fold(f64::INFINITY, f64::min), to: list.iter().map(|c| c.end()).fold(0.0, f64::max), keys: None });
+        ui.close();
     }
     ui.separator();
     if ui.add(Button::new("Repeat after").shortcut_text("Ctrl+D")).clicked() { duplicate(app, s); ui.close(); }
@@ -677,7 +843,7 @@ fn menu(app: &mut App, ui: &mut Ui, s: &Shown, clip: Option<Id>, beat: f64, trac
         ui.close();
     }
     if ui.add(Button::new("Remove").shortcut_text("Del")).clicked() {
-        app.edit(s, "Remove clips", |p| { p.clips.retain(|c| !ids.contains(&c.id)); Ok(()) });
+        app.edit(s, "Remove clips", |p| { p.remove_clips(&ids.iter().copied().collect::<Vec<_>>()); Ok(()) });
         ui.close();
     }
 }

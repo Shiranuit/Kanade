@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use eframe::egui::{self, *};
-use kanade_core::{Content, Id, MASTER, Project};
+use kanade_core::{Id, MASTER, Project, Source};
 use kanade_studio::{Studio, home};
 
 use crate::app::{App, Shown, Tab as Page};
@@ -88,27 +88,42 @@ fn check(p: &Project) -> kanade_core::Result<()> {
     let sane = |what: &str, ok: bool| if ok { Ok(()) } else { kanade_core::fail(what) };
     sane("tempo", p.tempo.first().is_some_and(|t| t.beat == 0.0) && p.tempo.iter().all(|t| t.bpm >= 1.0) && p.tempo.is_sorted_by(|a, b| a.beat < b.beat))?;
     sane("loop", p.loop_range.is_none_or(|l| l.0 >= 0.0 && l.1 > l.0) && p.beats_per_bar > 0)?;
-    for c in &p.channels {
-        p.mixer_track(c.output)?;
-        sane("channel level", c.gain_db.is_finite() && c.pan.abs() <= 1.0)?;
-    }
     for q in &p.patterns {
         sane("pattern length", q.length > 0.0)?;
-        for n in &q.notes {
-            p.channel(n.channel)?;
-            sane("note", n.start >= 0.0 && n.length > 0.0 && n.pitch < 128 && (1..128).contains(&n.velocity))?;
-        }
+        sane("note", q.notes.iter().all(|n| n.start >= 0.0 && n.length > 0.0 && n.pitch < 128 && (1..128).contains(&n.velocity)))?;
     }
     for c in &p.clips {
-        p.track(c.track)?;
-        sane("clip", c.start >= 0.0 && c.length > 0.0 && c.offset.is_finite())?;
-        if let Content::Pattern { pattern } = c.content { p.pattern(pattern)?; }
+        sane("clip on a track that cannot hold it", p.track(c.track)?.takes(&c.content))?;
+        sane("clip", c.start >= 0.0 && c.length > 0.0 && c.offset.is_finite() && c.offset >= 0.0)?;
+        if let Some(q) = c.pattern() { p.pattern(q)?; }
     }
-    for m in &p.mixer {
-        for to in m.sends.iter().map(|s| s.to).chain(m.output) { p.mixer_track(to)?; }
-        sane("mixer level", m.gain_db.is_finite() && m.pan.abs() <= 1.0 && m.effects.iter().all(|e| (0.0..=1.0).contains(&e.mix)))?;
+    sane("master", p.tracks.first().is_some_and(|t| t.id == MASTER))?;
+    for m in &p.tracks {
+        for to in m.sends.iter().map(|s| s.to).chain(m.output) { sane("shared track", p.track(to)?.source == Source::Bus)?; }
+        sane("level", m.gain_db.is_finite() && m.pan.abs() <= 1.0 && m.effects.iter().all(|e| (0.0..=1.0).contains(&e.mix)))?;
+    }
+    for c in &p.comments {
+        sane("comment", !c.thread.is_empty() && c.spot.to > c.spot.from)?;
     }
     Ok(())
+}
+
+/// A tone as a sound file, one channel of 16 bits.
+fn wav(seconds: f32) -> Vec<u8> {
+    let n = (seconds * 48000.0) as u32;
+    let mut b = vec![];
+    b.extend(b"RIFF");
+    b.extend((36 + n * 2).to_le_bytes());
+    b.extend(b"WAVEfmt ");
+    b.extend(16u32.to_le_bytes());
+    b.extend([1, 0, 1, 0]);
+    b.extend(48000u32.to_le_bytes());
+    b.extend(96000u32.to_le_bytes());
+    b.extend([2, 0, 16, 0]);
+    b.extend(b"data");
+    b.extend((n * 2).to_le_bytes());
+    b.extend((0..n).flat_map(|i| (((i as f32 * 0.03).sin() * 9000.0) as i16).to_le_bytes()));
+    b
 }
 
 #[test]
@@ -127,13 +142,14 @@ fn a_person_can_make_a_song_and_a_random_one_breaks_nothing() {
     h.app.create();
     h.rest();
 
-    // A new pattern by double-clicking an empty place, then notes in the piano roll.
+    // "+ Track" and its first choice: a track with a synth, and a part to write in.
     let empty = h.on(Page::Playlist, 276.0, 88.0);
-    h.click(empty);
-    h.click(empty);
+    h.click(h.on(Page::Playlist, 60.0, 73.0));
+    h.rest();
+    h.click(h.on(Page::Playlist, 60.0, 106.0));
     h.rest();
     let p = h.song();
-    assert_eq!((p.patterns.len(), p.clips.len()), (1, 1), "double-click makes a pattern and places it");
+    assert_eq!((p.rows().count(), p.patterns.len(), p.clips.len()), (1, 1, 1), "choosing a sound makes a track with a part");
     let s = h.shown();
     assert!(h.app.view(&s).pattern == Some(p.patterns[0].id) && h.app.places.contains_key(&Page::Roll), "and opens it");
     let note = |h: &Hand, i: usize| h.on(Page::Roll, 330.0 + 120.0 * i as f32, 170.0);
@@ -157,39 +173,86 @@ fn a_person_can_make_a_song_and_a_random_one_breaks_nothing() {
     h.press(PointerButton::Secondary, false);
     assert_eq!(h.song().patterns[0].notes.len(), 2, "a right click removes a note");
 
-    // Dragging the clip moves it by whole steps, as one entry in the history.
-    let clip = h.song().clips[0].clone();
-    let s = h.shown();
-    let (left, scale) = { let v = h.app.view(&s); (v.left as f32, v.scale) };
-    let x = h.app.places[&Page::Playlist].left() + 168.0 + (clip.start as f32 - left) * scale + 20.0;
-    h.rest();
-    let y = empty.y;
-    h.drag(pos2(x, y), pos2(x + 8.0 * scale, y + 70.0));
-    h.rest();
-    let p = h.song();
-    assert_eq!(p.clip(clip.id).unwrap().track, p.tracks[1].id, "the clip went to the next track");
-    assert_eq!(clip_start(&p, clip.id), clip.start + 8.0);
-    h.key(egui::Key::Z, Modifiers::COMMAND);
-    assert_eq!(clip_start(&h.song(), clip.id), clip.start, "one Ctrl+Z puts it back");
-
-    // An instrument dragged from its list onto a track gets a part there.
-    h.rest();
-    let (from, to) = (h.on(Page::Roll, 60.0, 58.0), h.on(Page::Playlist, 400.0, 160.0));
-    h.drag(from, to);
-    h.rest();
-    let p = h.song();
-    let new = p.clips.iter().find(|c| c.id != clip.id).expect("dropping an instrument makes a part");
-    assert_eq!((p.clips.len(), new.track), (2, p.tracks[1].id));
-    assert_eq!(p.tracks[1].name, "Synth", "the track takes the name of its instrument");
-    // From the browser: a new one on a new track below all others, and an effect onto the first track.
+    // From the browser: a new track below all others.
+    let first = h.song().clips[0].id;
     let synth = h.on(Page::Browser, 60.0, 89.0);
     let below = h.on(Page::Playlist, 400.0, 0.0);
     h.drag(synth, pos2(below.x, h.app.places[&Page::Playlist].bottom() - 6.0));
     h.rest();
-    assert_eq!(h.song().channels.len(), 2, "the browser's synth is added");
+    let p = h.song();
+    assert_eq!((p.rows().count(), p.clips.len()), (2, 2), "an instrument dropped below the tracks makes one");
+
+    // Dragging the clip moves it by whole steps, as one entry in the history.
+    let clip = p.clip(first).unwrap().clone();
+    let s = h.shown();
+    let (left, scale) = { let v = h.app.view(&s); (v.left as f32, v.scale) };
+    let lane = h.app.places[&Page::Playlist].left() + 190.0;
+    let x = lane + (clip.start as f32 - left) * scale + 20.0;
+    let y = empty.y;
+    h.drag(pos2(x, y), pos2(x + 32.0 * scale, y + 64.0));
+    h.rest();
+    let p = h.song();
+    assert_eq!(p.clip(clip.id).unwrap().track, p.rows().nth(1).unwrap().id, "the clip went to the next track");
+    assert_eq!(clip_start(&p, clip.id), clip.start + 32.0);
+    h.key(egui::Key::Z, Modifiers::COMMAND);
+    assert_eq!(clip_start(&h.song(), clip.id), clip.start, "one Ctrl+Z puts it back");
+
+    // C cuts it where the mouse is, and its left edge can be pulled.
+    h.rest();
+    h.go(pos2(lane + (8.0 - left) * scale, y));
+    h.key(egui::Key::C, Modifiers::NONE);
+    let p = h.song();
+    assert_eq!((p.clips.len(), p.clip(first).unwrap().length), (3, 8.0), "C cuts");
+    h.key(egui::Key::Z, Modifiers::COMMAND);
+    h.rest();
+    h.drag(pos2(lane + 2.0 - left * scale, y), pos2(lane + 2.0 + (4.0 - left) * scale, y));
+    let c = h.song().clip(first).unwrap().clone();
+    assert_eq!((c.start, c.length, c.offset), (4.0, 12.0, 4.0), "the left edge hides the beginning");
+    h.key(egui::Key::Z, Modifiers::COMMAND);
+    h.rest();
+
+    // Shift and a drag choose a part of the track, to comment on.
+    h.keys = Modifiers::SHIFT;
+    h.drag(pos2(lane + (4.0 - left) * scale, y + 20.0), pos2(lane + (12.0 - left) * scale, y - 20.0));
+    h.keys = Modifiers::NONE;
+    h.rest();
+    let s = h.shown();
+    assert_eq!(h.app.view(&s).area, Some((4.0, 12.0, vec![clip.track])));
+    // The button stands under the choice when there is no room above.
+    h.click(pos2(lane + (4.0 - left) * scale + 30.0, h.on(Page::Playlist, 0.0, 56.0).y + 64.0 + 13.0));
+    h.rest();
+    h.rest();
+    h.frame(vec![Event::Text("Softer here".into())]);
+    h.key(egui::Key::Enter, Modifiers::COMMAND);
+    let p = h.song();
+    assert_eq!(p.comments.len(), 1, "the comment is written");
+    let c = &p.comments[0];
+    assert_eq!((c.spot.from, c.spot.to, &c.spot.tracks, c.thread[0].text.as_str(), &c.thread[0].agent), (4.0, 12.0, &vec![clip.track], "Softer here", &None));
+
+    // A recording gets a track of its own, where it can be cut and turned round.
+    let sound = folder.join("tone.wav");
+    std::fs::write(&sound, wav(2.0)).unwrap();
+    let s = h.shown();
+    crate::timeline::place_recording(&mut h.app, &s, sound, 0.0, usize::MAX);
+    h.wait();
+    let p = h.song();
+    let piece = p.clips.iter().find(|c| c.pattern().is_none()).expect("the recording").clone();
+    assert!(p.track(piece.track).unwrap().source == Source::Recordings);
+    let s = h.shown();
+    crate::timeline::cut(&mut h.app, &s, &[piece.id], 1.0);
+    let s = h.shown();
+    crate::timeline::turn(&mut h.app, &s, &[piece.id]);
+    let p = h.song();
+    let c = p.clip(piece.id).unwrap();
+    // Two seconds are four beats here: the first beat, turned, skips the three after it.
+    assert!((c.length - 1.0).abs() < 1e-6 && (c.offset - 3.0).abs() < 1e-3, "{c:?}");
+    h.rest();
 
     // Space repeats the pattern while one works in the piano roll...
     let s = h.shown();
+    h.app.choose(&s, clip.track);
+    h.app.view(&s).tab = Some(Page::Roll);
+    h.rest();
     s.live.ready();
     let place = h.on(Page::Roll, 400.0, 170.0);
     h.click(place);
@@ -213,6 +276,8 @@ fn a_person_can_make_a_song_and_a_random_one_breaks_nothing() {
         assert!(h.app.places.contains_key(&t), "{t:?} comes back");
     }
     h.app.layout = Default::default();
+    let s = h.shown();
+    h.app.choose(&s, clip.track);
     h.rest();
     // The random part should reach the settings too, but not real folders.
     let empty = h.on(Page::Playlist, 700.0, 88.0);
@@ -275,7 +340,7 @@ fn a_person_can_make_a_song_and_a_random_one_breaks_nothing() {
         h.keys = Modifiers::NONE;
         if next(4) == 0 { h.rest() }
         if next(40) == 0 {
-            let tab = crate::dock::ALL[next(6) as usize];
+            let tab = crate::dock::ALL[next(crate::dock::ALL.len() as u32) as usize];
             if let Some(s) = h.app.shown() { h.app.view(&s).tab = Some(tab) }
         }
         if h.app.shown().is_none() { h.app.create() }
@@ -300,7 +365,7 @@ fn a_person_can_make_a_song_and_a_random_one_breaks_nothing() {
         while s.redo().is_some() { back -= 1 }
         assert!(back == 0 && *s.project() == end, "undo and redo return to the same song");
     }
-    assert!(h.app.studio.workspace.songs().iter().all(|s| s.project().mixer_track(MASTER).is_ok()));
+    assert!(h.app.studio.workspace.songs().iter().all(|s| s.project().track(MASTER).is_ok()));
     drop(h);
     let _ = std::fs::remove_dir_all(&folder);
 }

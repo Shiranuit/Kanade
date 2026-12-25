@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use kanade_core::{Clock, Content, EffectKind, Id, Instrument, PluginRef, Project, Result, Target, midi};
+use kanade_core::{Clip, Clock, Content, EffectKind, Id, Instrument, PluginRef, Project, Result, Source, Target, Track, midi};
 
 use crate::dsp::DelayLine;
 use crate::effects;
@@ -101,14 +101,13 @@ pub(crate) struct AudioPlan {
     pub offset: f64,
     pub step: f64,
     pub gain: f32,
+    /// Samples. At least a tiny fade where a clip cuts through a sound, so that nothing clicks.
     pub fade_in: f32,
     pub fade_out: f32,
     pub track: usize,
 }
 
 pub(crate) enum AutoTarget {
-    ChannelGain(usize),
-    ChannelPan(usize),
     TrackGain(usize),
     TrackPan(usize),
     Edge(usize, usize),
@@ -176,7 +175,7 @@ impl Builder {
         &mut *self.host
     }
 
-    /// The unit that plays a channel or effect.
+    /// The unit that plays a track's instrument or an effect.
     pub fn slot(&self, id: Id) -> Option<usize> {
         self.known.get(&id).map(|k| k.slot)
     }
@@ -297,6 +296,7 @@ impl Builder {
 
     pub fn plan(&mut self, p: &Project) -> Box<Plan> {
         self.problems.clear();
+        let p = &unfold(p);
         let rate = self.library.rate as f64;
         let clock = p.clock();
         let at = |beat: f64| (clock.seconds(beat) * rate).round() as i64;
@@ -317,38 +317,37 @@ impl Builder {
             clock: clock.clone(),
         });
 
-        // Units of removed channels and effects go first, so their places can be used again.
-        let mut used: std::collections::HashSet<Id> = p.channels.iter().map(|c| c.id).collect();
-        used.extend(p.mixer.iter().flat_map(|t| t.effects.iter().map(|e| e.id)));
+        // Units of removed instruments and effects go first, so their places can be used again.
+        let mut used: std::collections::HashSet<Id> = p.tracks.iter().filter(|t| t.instrument().is_some()).map(|t| t.id).collect();
+        used.extend(p.tracks.iter().flat_map(|t| t.effects.iter().map(|e| e.id)));
         let old: Vec<Id> = self.known.keys().copied().filter(|k| !used.contains(k)).collect();
         old.into_iter().for_each(|id| self.forget(id, &mut plan));
-        let old: Vec<Id> = self.meters.keys().copied().filter(|k| !p.mixer.iter().any(|t| t.id == *k)).collect();
+        let old: Vec<Id> = self.meters.keys().copied().filter(|k| !p.tracks.iter().any(|t| t.id == *k)).collect();
         for id in old {
             self.free_meters.extend(self.meters.remove(&id));
         }
 
         let order = order(p);
-        let index: HashMap<Id, usize> = order.iter().enumerate().map(|(i, t)| (p.mixer[*t].id, i)).collect();
+        let index: HashMap<Id, usize> = order.iter().enumerate().map(|(i, t)| (p.tracks[*t].id, i)).collect();
         let (audible, direct) = audible(p);
         let direct = |track: Id| direct.as_ref().is_none_or(|d| d.contains(&track));
 
-        // Channels.
-        let solo = p.channels.iter().any(|c| c.solo);
+        // Instruments.
         let mut arrival = vec![0usize; order.len()];
         let mut late = vec![];
-        for c in &p.channels {
-            let (unit, latency) = self.unit(c.id, Settings::Instrument(c.instrument.clone()), &mut plan);
-            let track = index.get(&c.output).copied().unwrap_or(order.len() - 1);
-            let on = !c.mute && (!solo || c.solo) && direct(c.output);
-            let target = if on { balance(gain(c.gain_db), c.pan) } else { [0.0; 2] };
+        for t in &p.tracks {
+            let Some(i) = t.instrument() else { continue };
+            let (unit, latency) = self.unit(t.id, Settings::Instrument(i.clone()), &mut plan);
+            let track = index[&t.id];
+            let target = if direct(t.id) { [1.0; 2] } else { [0.0; 2] };
             arrival[track] = arrival[track].max(latency);
             late.push(latency);
-            plan.channels.push(ChannelPlan { id: c.id, unit, track, target, now: target, delay: DelayLine::default() });
+            plan.channels.push(ChannelPlan { id: t.id, unit, track, target, now: target, delay: DelayLine::default() });
         }
 
-        // Mixer tracks, in the order sound flows through them.
+        // Tracks, in the order sound flows through them.
         for (i, &t) in order.iter().enumerate() {
-            let t = &p.mixer[t];
+            let t = &p.tracks[t];
             let mut latency = arrival[i];
             let mut fx = vec![];
             for e in &t.effects {
@@ -379,11 +378,12 @@ impl Builder {
         }
         plan.latency = *late.last().unwrap_or(&0);
 
+        let instruments = plan.channels.len();
         // Everything that meets somewhere is delayed to the slowest arrival there.
         for (c, l) in plan.channels.iter_mut().zip(&late) {
             c.delay = DelayLine::new(arrival[c.track] - l);
         }
-        for (t, l) in plan.tracks.iter_mut().zip(&late[p.channels.len()..]) {
+        for (t, l) in plan.tracks.iter_mut().zip(&late[instruments..]) {
             for e in &mut t.edges {
                 e.delay = DelayLine::new(arrival[e.to] - l);
             }
@@ -391,8 +391,8 @@ impl Builder {
 
         // Notes and recordings.
         let units: HashMap<Id, usize> = plan.channels.iter().map(|c| (c.id, c.unit)).collect();
-        for n in midi::song_notes(p) {
-            if let Some(&unit) = units.get(&n.channel) {
+        for (track, n) in midi::song_notes(p) {
+            if let Some(&unit) = units.get(&track) {
                 let start = at(n.start);
                 plan.notes.push(NotePlan { start, end: at(n.end()).max(start + 1), unit: unit as u32, pitch: n.pitch, velocity: n.velocity as f32 / 127.0, id: 0 });
             }
@@ -401,21 +401,17 @@ impl Builder {
         for (i, n) in plan.notes.iter_mut().enumerate() {
             n.id = i as u32 & 0x3fff_ffff;
         }
-        let solo = p.tracks.iter().any(|t| t.solo);
         for c in p.clips.iter().filter(|c| !c.mute) {
-            let Content::Audio { path, gain_db, fade_in, fade_out, output, semitones, .. } = &c.content else { continue };
-            if p.track(c.track).is_ok_and(|t| t.mute || (solo && !t.solo)) || !direct(*output) {
-                continue;
-            }
-            let track = index.get(output).copied().unwrap_or(order.len() - 1);
-            match self.library.sample(path) {
+            let Content::Audio { path, gain_db, fade_in, fade_out, semitones, reverse, .. } = &c.content else { continue };
+            let Some(&track) = index.get(&c.track).filter(|_| direct(c.track)) else { continue };
+            match self.library.turned(path, *reverse) {
                 Ok(sample) => {
                     let (start, end) = (at(c.start), at(c.end()));
                     let step = 2f64.powf(*semitones as f64 / 12.0);
                     let offset = (clock.seconds(c.start + c.offset) - clock.seconds(c.start)) * rate * step;
                     let shift = arrival[track] as i64;
                     let fade = |from: f64, beats: f64| ((clock.seconds(from + beats) - clock.seconds(from)) * rate) as f32;
-                    plan.audio.push(AudioPlan { start: start + shift, end: end + shift, sample, offset, step, gain: gain(*gain_db), fade_in: fade(c.start, *fade_in), fade_out: fade(c.end() - fade_out, *fade_out), track });
+                    plan.audio.push(AudioPlan { start: start + shift, end: end + shift, sample, offset, step, gain: gain(*gain_db), fade_in: fade(c.start, *fade_in).max(if offset > 0.0 && !goes_on(p, c, true) { 96.0 } else { 1.0 }), fade_out: fade(c.end() - fade_out, *fade_out).max(if goes_on(p, c, false) { 1.0 } else { 96.0 }), track });
                 }
                 Err(e) => self.problems.push(e.0),
             }
@@ -425,9 +421,7 @@ impl Builder {
         for a in &p.automation {
             let track = |id: Id| index.get(&id).copied();
             let target = match a.target {
-                Target::ChannelGain { channel } => p.channels.iter().position(|c| c.id == channel && plan_on(p, c)).map(AutoTarget::ChannelGain),
-                Target::ChannelPan { channel } => p.channels.iter().position(|c| c.id == channel).map(AutoTarget::ChannelPan),
-                Target::TrackGain { track: t } => track(t).filter(|_| p.mixer_track(t).is_ok_and(|t| !t.mute)).map(AutoTarget::TrackGain),
+                Target::TrackGain { track: t } => track(t).filter(|_| p.track(t).is_ok_and(|t| !t.mute)).map(AutoTarget::TrackGain),
                 Target::TrackPan { track: t } => track(t).map(AutoTarget::TrackPan),
                 Target::SendGain { track: t, to } => track(t).and_then(|i| plan.tracks[i].edges.iter().position(|e| e.to_id == to && e.target > 0.0).map(|e| AutoTarget::Edge(i, e))),
                 Target::EffectMix { effect } => plan.tracks.iter().enumerate().find_map(|(i, t)| t.effects.iter().position(|e| e.id == effect).map(|e| AutoTarget::Mix(i, e))),
@@ -446,36 +440,54 @@ impl Builder {
     }
 }
 
-fn plan_on(p: &Project, c: &kanade_core::Channel) -> bool {
-    !c.mute && (c.solo || !p.channels.iter().any(|c| c.solo))
+/// Recordings with effects of their own get a track of their own in front of the one they lie on.
+fn unfold(p: &Project) -> Project {
+    let mut p = p.clone();
+    for c in p.clips.iter_mut().filter(|c| !c.mute && !c.effects().is_empty()) {
+        let effects = std::mem::take(c.effects_mut().expect("only recordings have effects"));
+        let onto = std::mem::replace(&mut c.track, c.id);
+        p.tracks.push(Track { id: c.id, name: String::new(), color: kanade_core::PALETTE[0], source: Source::Recordings, gain_db: 0.0, pan: 0.0, mute: false, solo: false, effects, sends: vec![], output: Some(onto) });
+    }
+    p
+}
+
+/// Does the same recording run on without a gap before (or after) this piece of it?
+fn goes_on(p: &Project, c: &Clip, before: bool) -> bool {
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    let Content::Audio { path, gain_db, semitones, reverse, .. } = &c.content else { return false };
+    p.clips.iter().filter(|d| !d.mute && d.track == c.track).any(|d| {
+        let (a, b) = if before { (d, c) } else { (c, d) };
+        near(a.end(), b.start) && near(a.offset + a.length, b.offset)
+            && matches!(&d.content, Content::Audio { path: f, gain_db: g, semitones: s, reverse: r, .. } if (f, g, s, r) == (path, gain_db, semitones, reverse))
+    })
 }
 
 pub(crate) fn balance(g: f32, pan: f32) -> [f32; 2] {
     [g * (1.0 - pan.clamp(0.0, 1.0)), g * (1.0 + pan.clamp(-1.0, 0.0))]
 }
 
-fn outputs(t: &kanade_core::MixerTrack) -> impl Iterator<Item = Id> + '_ {
+fn outputs(t: &Track) -> impl Iterator<Item = Id> + '_ {
     t.output.into_iter().chain(t.sends.iter().map(|s| s.to))
 }
 
-/// Mixer tracks sorted so that each comes before everything it feeds; the master is last.
+/// Tracks sorted so that each comes before everything it feeds; the master is last.
 fn order(p: &Project) -> Vec<usize> {
     fn visit(p: &Project, i: usize, state: &mut [u8], out: &mut Vec<usize>) {
         if state[i] != 0 {
             return;
         }
         state[i] = 1;
-        for to in outputs(&p.mixer[i]) {
-            if let Some(k) = p.mixer.iter().position(|t| t.id == to) {
+        for to in outputs(&p.tracks[i]) {
+            if let Some(k) = p.tracks.iter().position(|t| t.id == to) {
                 visit(p, k, state, out);
             }
         }
         out.push(i);
     }
-    let (mut state, mut out) = (vec![0; p.mixer.len()], vec![]);
-    let master = p.mixer.iter().position(|t| t.id == kanade_core::MASTER).unwrap_or(0);
+    let (mut state, mut out) = (vec![0; p.tracks.len()], vec![]);
+    let master = p.tracks.iter().position(|t| t.id == kanade_core::MASTER).unwrap_or(0);
     visit(p, master, &mut state, &mut out);
-    (0..p.mixer.len()).for_each(|i| visit(p, i, &mut state, &mut out));
+    (0..p.tracks.len()).for_each(|i| visit(p, i, &mut state, &mut out));
     out.reverse();
     out
 }
@@ -485,8 +497,8 @@ type Set<T> = std::collections::HashSet<T>;
 /// The connections that carry sound, given which tracks are soloed, and the tracks whose own
 /// instruments may be heard (`None` means all).
 fn audible(p: &Project) -> (Set<(Id, Id)>, Option<Set<Id>>) {
-    let edges: Vec<(Id, Id)> = p.mixer.iter().flat_map(|t| outputs(t).map(move |o| (t.id, o))).collect();
-    let solo: Vec<Id> = p.mixer.iter().filter(|t| t.solo).map(|t| t.id).collect();
+    let edges: Vec<(Id, Id)> = p.tracks.iter().flat_map(|t| outputs(t).map(move |o| (t.id, o))).collect();
+    let solo: Vec<Id> = p.tracks.iter().filter(|t| t.solo).map(|t| t.id).collect();
     if solo.is_empty() {
         return (edges.into_iter().collect(), None);
     }

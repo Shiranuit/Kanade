@@ -94,7 +94,7 @@ impl Mixer {
             next: 0,
             active: Vec::with_capacity(ACTIVE),
             catch_up: true,
-            buffers: vec![[[0.0; BLOCK]; 2]; SLOTS / 8],
+            buffers: vec![[[0.0; BLOCK]; 2]; SLOTS / 2],
             scratch: [[0.0; BLOCK]; 2],
             dry: [[0.0; BLOCK]; 2],
             stop_at_end: true,
@@ -378,8 +378,6 @@ impl Mixer {
             let level = |t: [f32; 2]| t[0].max(t[1]);
             let pan = |t: [f32; 2]| if t[0] >= t[1] { if t[0] > 0.0 { t[1] / t[0] - 1.0 } else { 0.0 } } else { 1.0 - t[0] / t[1] };
             match a.target {
-                AutoTarget::ChannelGain(i) => plan.channels[i].target = balance(gain(value), pan(plan.channels[i].target)),
-                AutoTarget::ChannelPan(i) => plan.channels[i].target = balance(level(plan.channels[i].target), value),
                 AutoTarget::TrackGain(i) => plan.tracks[i].target = balance(gain(value), pan(plan.tracks[i].target)),
                 AutoTarget::TrackPan(i) => plan.tracks[i].target = balance(level(plan.tracks[i].target), value),
                 AutoTarget::Edge(i, e) => plan.tracks[i].edges[e].target = gain(value),
@@ -415,8 +413,7 @@ fn recording(a: &crate::plan::AudioPlan, out: &mut [[f32; BLOCK]; 2], position: 
     let s: &Sample = &a.sample;
     let first = (a.start - position).max(0) as usize;
     let last = ((a.end - position).min(n as i64)).max(0) as usize;
-    // A tiny fade at both ends avoids clicks where a clip cuts through a sound.
-    let (fade_in, fade_out) = (a.fade_in.max(if a.offset > 0.0 { 96.0 } else { 0.0 }), a.fade_out.max(96.0));
+    let (fade_in, fade_out) = (a.fade_in, a.fade_out);
     for k in first..last {
         let t = position + k as i64;
         let x = a.offset + (t - a.start) as f64 * a.step;
@@ -425,7 +422,7 @@ fn recording(a: &crate::plan::AudioPlan, out: &mut [[f32; BLOCK]; 2], position: 
             break;
         }
         let f = (x - i as f64) as f32;
-        let g = a.gain * (((t - a.start) as f32 + 1.0) / fade_in.max(1.0)).min(1.0) * ((a.end - t) as f32 / fade_out).min(1.0);
+        let g = a.gain * (((t - a.start) as f32 + 1.0) / fade_in).min(1.0) * ((a.end - t) as f32 / fade_out).min(1.0);
         for (side, data) in [&s.left, &s.right].into_iter().enumerate() {
             let v = if f == 0.0 {
                 data[i]

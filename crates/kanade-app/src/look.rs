@@ -237,7 +237,7 @@ pub fn switch(ui: &Ui, rect: Rect, id: impl AsIdSalt, text: &str, on: bool, colo
     let p = ui.painter();
     let hot = if r.hovered() { 10 } else { 0 };
     if on { plate(p, rect, 5.0, lift(color, 6 + hot), lift(color, -10 + hot), Some(lift(color, 20))) } else { plate(p, rect, 5.0, lift(t.raised, 10 + hot), lift(t.raised, 4 + hot), Some(t.line)) }
-    label(p, text, rect.center(), Align2::CENTER_CENTER, 10.0, true, if on { rgb(36, 20, 10) } else { t.dim }, 40.0);
+    label(p, text, rect.center(), Align2::CENTER_CENTER, 10.0, true, if on { rgb(36, 20, 10) } else { t.dim }, (rect.width() - 6.0).max(16.0));
     r
 }
 
@@ -445,4 +445,26 @@ pub fn dot(p: &Painter, centre: Pos2, r: f32, c: Color32) {
 }
 pub fn triangle(p: &Painter, points: [Pos2; 3], c: Color32) {
     p.add(Shape::convex_polygon(points.to_vec(), c, Stroke::NONE));
+}
+
+/// A flat level control for narrow places, with the sound's present level behind it.
+pub fn slider(ui: &Ui, id: impl AsIdSalt, rect: Rect, db: &mut f32, level: f32, color: Color32) -> Response {
+    let t = th();
+    let mut r = ui.interact(rect, ui.scope_id().with(id), Sense::click_and_drag());
+    let line = Rect::from_center_size(rect.center(), vec2(rect.width() - 8.0, 4.0));
+    if r.double_clicked() {
+        *db = 0.0;
+        r.mark_changed();
+    } else if let (true, Some(at)) = (r.dragged_by(PointerButton::Primary), r.interact_pointer_pos()) {
+        let x = ((at.x - line.left()) / line.width()).clamp(0.0, 1.0);
+        *db = ((x.powf(1.0 / 1.8) * 72.0 - 60.0) * 10.0).round() / 10.0;
+        r.mark_changed();
+    }
+    let p = ui.painter();
+    flat(p, line, 2.0, t.well);
+    if level > 0.0 { flat(p, Rect::from_min_size(line.min, vec2(line.width() * level.min(1.0), line.height())), 2.0, mix(color, t.bg, 0.15)) }
+    let x = line.left() + fader_place(*db) * line.width();
+    plate(p, Rect::from_center_size(pos2(x, line.center().y), vec2(7.0, 13.0)), 2.5, lift(t.raised, if r.hovered() || r.dragged() { 70 } else { 50 }), lift(t.raised, 30), Some(lift(t.bg, -8)));
+    let text = format!("Level: {}. Double-click for 0 dB", write_db(*db));
+    r.on_hover_text(text)
 }

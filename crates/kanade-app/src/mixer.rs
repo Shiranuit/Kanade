@@ -1,7 +1,7 @@
 //! Mixer strips, and the effects and sends of the chosen one.
 
 use eframe::egui::*;
-use kanade_core::{Band, Effect, EffectKind, Id, MASTER, MixerTrack, Send, Shape as Curve};
+use kanade_core::{Band, Effect, EffectKind, Id, MASTER, Send, Shape as Curve, Source, Track};
 use kanade_engine::dsp::eq_response;
 use rustfft::{FftPlanner, num_complex::Complex};
 
@@ -32,7 +32,6 @@ fn hz_at(x: f32) -> f32 {
 pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
     let t = th();
     ui.painter().rect_filled(rect, 0.0, t.panel);
-    if s.p.mixer_track(app.view(s).strip).is_err() { app.view(s).strip = MASTER }
     let body = Rect::from_min_max(rect.min + vec2(12.0, 10.0), rect.max - vec2(12.0, 10.0));
     let wide = (rect.width() * 0.36).clamp(400.0, 560.0);
     let strips = Rect::from_min_max(body.min, pos2(body.right() - wide - 10.0, body.bottom()));
@@ -40,7 +39,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
 
     let mut inner = ui.new_child(UiBuilder::new().max_rect(strips).id_salt("strips"));
     inner.set_clip_rect(strips);
-    let whole = s.p.mixer.len() as f32 * 100.0 + 8.0 + 90.0;
+    let whole = s.p.tracks.len() as f32 * 100.0 + 8.0 + 90.0;
     let v = app.view(s);
     if ui.rect_contains_pointer(strips) {
         let over_control = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| p.y > strips.top() + 26.0 && p.y < strips.bottom() - 24.0);
@@ -50,22 +49,21 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
     }
     v.strips_left = v.strips_left.clamp(0.0, (whole - strips.width()).max(0.0));
     let mut x = strips.left() - v.strips_left;
-    for (i, m) in s.p.mixer.iter().enumerate() {
+    for (i, m) in s.p.tracks.iter().enumerate() {
         let r = Rect::from_min_size(pos2(x, strips.top()), vec2(94.0, strips.height()));
         x += 100.0 + if i == 0 { 8.0 } else { 0.0 };
         if r.intersects(strips) { strip(app, &mut inner, r, m, s) }
     }
-    if button(&inner, Rect::from_min_size(pos2(x, strips.top()), vec2(80.0, 30.0)), "add", "+ Bus", Kind::Ghost, 12.0).on_hover_text("A track others can send to, such as a shared reverb").clicked()
-        && let Some(id) = app.edit(s, "Add a mixer track", |p| Ok(p.add_mixer_track("Bus"))) {
-            app.view(s).strip = id;
-            app.dialogs.rename = Some(Rename::Mixer(id, "Bus".into()));
-        }
-    effects(app, ui, panel, s);
+    if button(&inner, Rect::from_min_size(pos2(x, strips.top()), vec2(80.0, 30.0)), "add", "+ Shared", Kind::Ghost, 12.0).on_hover_text("A track that others can send sound to, for example one reverb for all of them").clicked() { sound::add_empty(app, s, "Shared", Source::Bus) }
+    let v = app.view(s);
+    let Ok(m) = s.p.track(v.track) else { return };
+    let owner = Owner { id: m.id, name: m.name.clone(), color: if m.id == MASTER { t.accent } else { col(m.color) }, effects: &m.effects, track: Some(m) };
+    effects(app, ui, panel, &owner, s);
 }
 
-fn strip(app: &mut App, ui: &mut Ui, r: Rect, m: &MixerTrack, s: &Shown) {
+fn strip(app: &mut App, ui: &mut Ui, r: Rect, m: &Track, s: &Shown) {
     let t = th();
-    let here = app.view(s).strip == m.id;
+    let here = app.view(s).track == m.id;
     let c = if m.id == MASTER { Color32::from_rgb(214, 212, 208) } else { col(m.color) };
     let whole = ui.interact(r, ui.scope_id().with(("strip", m.id)), Sense::click());
     let p = ui.painter().clone();
@@ -73,31 +71,28 @@ fn strip(app: &mut App, ui: &mut Ui, r: Rect, m: &MixerTrack, s: &Shown) {
     plate(&p, r, 9.0, lift(t.raised, hot), lift(t.raised, -5 + hot), Some(if here { mix(c, t.bg, 0.35) } else { lift(t.line, -4) }));
     flat(&p, Rect::from_min_size(r.min + vec2(10.0, 8.0), vec2(r.width() - 20.0, 3.0)), 1.5, c);
     label(&p, &m.name, pos2(r.center().x, r.top() + 23.0), Align2::CENTER_CENTER, 12.0, true, if m.mute { t.faint } else { t.text }, r.width() - 12.0);
-    if whole.clicked() || whole.secondary_clicked() {
-        let v = app.view(s);
-        if v.strip != m.id { (v.strip, v.effect) = (m.id, m.effects.first().map(|e| e.id)) }
-    }
-    if whole.double_clicked() { app.dialogs.rename = Some(Rename::Mixer(m.id, m.name.clone())) }
+    if whole.clicked() || whole.secondary_clicked() { app.choose(s, m.id) }
+    if whole.double_clicked() { app.dialogs.rename = Some(Rename::Track(m.id, m.name.clone())) }
     whole.context_menu(|ui| {
-        if ui.button("Rename...").clicked() { app.dialogs.rename = Some(Rename::Mixer(m.id, m.name.clone())); ui.close(); }
-        if m.id != MASTER && ui.button("Remove").clicked() { app.edit(s, "Remove a mixer track", |p| p.remove_mixer_track(m.id)); ui.close(); }
+        if ui.button("Rename...").clicked() { app.dialogs.rename = Some(Rename::Track(m.id, m.name.clone())); ui.close(); }
+        if m.id != MASTER && ui.button("Remove").clicked() { app.edit(s, "Remove a track", |p| p.remove_track(m.id)); ui.close(); }
     });
     if whole.dnd_hover_payload::<Gift>().is_some_and(|g| matches!(*g, Gift::Effect(..))) { p.rect_stroke(r, 9.0, Stroke::new(2.0, t.accent), StrokeKind::Inside); }
     if let Some(g) = whole.dnd_release_payload::<Gift>() {
         match &*g {
             Gift::Effect(name, kind) => add_effect(app, s, m.id, name, kind.clone()),
-            _ => app.toast("Only effects go here. Drop instruments and sounds on a track above", true),
+            _ => app.toast("Only effects go here. Drop instruments and sounds on the song above", true),
         }
     }
     let mut pan = m.pan;
     if knob(ui, ("pan", m.id), pos2(r.center().x, r.top() + 51.0), 14.5, &mut pan, &PAN, c).changed() {
-        app.drag(s, &format!("pan {}", m.id), "Pan a track", |p| { p.mixer_track_mut(m.id)?.pan = pan; Ok(()) });
+        app.drag(s, &format!("pan {}", m.id), "Pan a track", |p| { p.track_mut(m.id)?.pan = pan; Ok(()) });
     }
     let track = Rect::from_min_max(pos2(r.left() + 12.0, r.top() + 82.0), pos2(r.left() + 48.0, r.bottom() - 46.0));
     let mut db = m.gain_db.max(-60.0);
     if track.height() > 20.0 {
         if fader(ui, ("gain", m.id), track, &mut db, c).changed() {
-            app.drag(s, &format!("gain {}", m.id), &format!("Set the level of {}", m.name), |p| { p.mixer_track_mut(m.id)?.gain_db = db; Ok(()) });
+            app.drag(s, &format!("gain {}", m.id), &format!("Set the level of {}", m.name), |p| { p.track_mut(m.id)?.gain_db = db; Ok(()) });
         }
         let l = app.levels.get(&m.id).copied().unwrap_or_default();
         meter(&p, Rect::from_min_max(pos2(r.left() + 60.0, track.top()), pos2(r.left() + 72.0, track.bottom())), l.now, l.hold);
@@ -105,34 +100,57 @@ fn strip(app: &mut App, ui: &mut Ui, r: Rect, m: &MixerTrack, s: &Shown) {
     let y = r.bottom() - 38.0;
     label(&p, write_db(db), pos2(r.center().x, y + 28.0), Align2::CENTER_CENTER, 11.0, false, t.dim, 80.0);
     if switch(ui, Rect::from_min_size(pos2(r.center().x - 24.0, y), vec2(22.0, 17.0)), ("m", m.id), "M", m.mute, t.accent).clicked() {
-        app.edit(s, "Mute a mixer track", |p| { let x = p.mixer_track_mut(m.id)?; x.mute = !x.mute; Ok(()) });
+        app.edit(s, "Mute a track", |p| { let x = p.track_mut(m.id)?; x.mute = !x.mute; Ok(()) });
     }
     if m.id != MASTER && switch(ui, Rect::from_min_size(pos2(r.center().x + 2.0, y), vec2(22.0, 17.0)), ("s", m.id), "S", m.solo, WARM).clicked() {
-        app.edit(s, "Solo a mixer track", |p| { let x = p.mixer_track_mut(m.id)?; x.solo = !x.solo; Ok(()) });
+        app.edit(s, "Solo a track", |p| { let x = p.track_mut(m.id)?; x.solo = !x.solo; Ok(()) });
     }
 }
 
-pub fn add_effect(app: &mut App, s: &Shown, strip: Id, name: &str, kind: EffectKind) {
-    if let Some(id) = app.edit(s, &format!("Add {name}"), |p| p.add_effect(strip, kind, None)) {
-        let v = app.view(s);
-        (v.strip, v.effect, v.tab) = (strip, Some(id), Some(Tab::Mixer));
+/// Puts an effect on a track, or on a single recording, and shows it.
+pub fn add_effect(app: &mut App, s: &Shown, owner: Id, name: &str, kind: EffectKind) {
+    let Some(id) = app.edit(s, &format!("Add {name}"), |p| p.add_effect(owner, kind, None)) else { return };
+    match s.p.clip(owner) {
+        Ok(c) => {
+            app.choose(s, c.track);
+            let v = app.view(s);
+            (v.piece, v.piece_effect, v.tab) = (Some(owner), Some(id), Some(Tab::Sound));
+        }
+        Err(_) => {
+            app.choose(s, owner);
+            let v = app.view(s);
+            (v.effect, v.tab) = (Some(id), Some(Tab::Mixer));
+        }
+    }
+}
+
+/// Whose effects are shown: a track, or one recording on a track.
+pub struct Owner<'a> {
+    pub id: Id,
+    pub name: String,
+    pub color: Color32,
+    pub effects: &'a [Effect],
+    pub track: Option<&'a Track>,
+}
+
+impl Owner<'_> {
+    fn chosen<'v>(&self, v: &'v mut crate::app::View) -> &'v mut Option<Id> {
+        if self.track.is_some() { &mut v.effect } else { &mut v.piece_effect }
     }
 }
 
 pub const BUILT_IN: [(&str, &str); 8] = [("eq", "EQ"), ("compressor", "Compressor"), ("limiter", "Limiter"), ("reverb", "Reverb"), ("delay", "Delay"), ("saturator", "Saturator"), ("chorus", "Chorus"), ("stereo", "Stereo width")];
 
-fn effects(app: &mut App, ui: &mut Ui, r: Rect, s: &Shown) {
+pub fn effects(app: &mut App, ui: &mut Ui, r: Rect, m: &Owner, s: &Shown) {
     let t = th();
     let p = ui.painter().clone();
     plate(&p, r, 9.0, t.raised, lift(t.raised, -5), Some(lift(t.line, -4)));
-    let strip = app.view(s).strip;
-    let Ok(m) = s.p.mixer_track(strip) else { return };
-    let c = if m.id == MASTER { t.accent } else { col(m.color) };
+    let c = m.color;
     let name = label(&p, &m.name, r.min + vec2(16.0, 20.0), Align2::LEFT_CENTER, 13.0, true, t.text, 110.0);
     let mut at = name.right() + 14.0;
-    let v = app.view(s);
-    if v.effect.is_some_and(|e| !m.effects.iter().any(|x| x.id == e)) { v.effect = m.effects.first().map(|e| e.id) }
-    let now = v.effect;
+    let now = m.chosen(app.view(s));
+    if now.is_some_and(|e| !m.effects.iter().any(|x| x.id == e)) || (m.track.is_none() && now.is_none()) { *now = m.effects.first().map(|e| e.id) }
+    let now = *now;
     // Chips for each effect in the order the sound passes them, then the sends.
     let chips = Rect::from_min_max(pos2(at, r.top() + 8.0), pos2(r.right() - 12.0, r.top() + 32.0));
     let room = chips.width() - 112.0;
@@ -142,13 +160,13 @@ fn effects(app: &mut App, ui: &mut Ui, r: Rect, s: &Shown) {
         at += each;
         let b = button(ui, q, ("fx", e.id), e.kind.name(), if now == Some(e.id) { Kind::On } else { Kind::Plain }, 11.5);
         if !e.enabled { p.hline(q.shrink(6.0).x_range(), q.center().y, Stroke::new(1.2, t.dim)) ; }
-        if b.clicked() { app.view(s).effect = Some(e.id) }
+        if b.clicked() { *m.chosen(app.view(s)) = Some(e.id) }
         b.context_menu(|ui| {
             if ui.button(if e.enabled { "Switch off" } else { "Switch on" }).clicked() { app.edit(s, "Switch an effect", |p| { let x = p.effect_mut(e.id)?; x.enabled = !x.enabled; Ok(()) }); ui.close(); }
             for (text, to, ok) in [("Earlier", i.wrapping_sub(1), i > 0), ("Later", i + 1, i + 1 < m.effects.len())] {
-                if ok && ui.button(text).clicked() { app.edit(s, "Move an effect", |p| { p.mixer_track_mut(m.id)?.effects.swap(i, to); Ok(()) }); ui.close(); }
+                if ok && ui.button(text).clicked() { app.edit(s, "Move an effect", |p| { p.chain_mut(m.id)?.swap(i, to); Ok(()) }); ui.close(); }
             }
-            if ui.button("Remove").clicked() { remove(app, s, m.id, e.id); ui.close(); }
+            if ui.button("Remove").clicked() { remove(app, s, e.id); ui.close(); }
         });
     }
     let plus = button(ui, Rect::from_min_size(pos2(at, chips.top()), vec2(26.0, 24.0)), "add fx", "+", Kind::Plain, 15.0).on_hover_text("Add an effect");
@@ -164,43 +182,42 @@ fn effects(app: &mut App, ui: &mut Ui, r: Rect, s: &Shown) {
     });
     if let Some(kind) = add {
         let label = format!("Add {}", kind.name());
-        if let Some(id) = app.edit(s, &label, |p| p.add_effect(m.id, kind, None)) { app.view(s).effect = Some(id) }
+        if let Some(id) = app.edit(s, &label, |p| p.add_effect(m.id, kind, None)) { *m.chosen(app.view(s)) = Some(id) }
     }
-    if m.id != MASTER {
+    if m.track.is_some_and(|t| t.id != MASTER) {
         let q = Rect::from_min_size(pos2(r.right() - 76.0, chips.top()), vec2(64.0, 24.0));
         if button(ui, q, "sends", "Sends", if now.is_none() { Kind::On } else { Kind::Plain }, 11.5).clicked() { app.view(s).effect = None }
     }
     let body = Rect::from_min_max(r.min + vec2(14.0, 40.0), r.max - vec2(14.0, 12.0));
     match m.effects.iter().find(|e| Some(e.id) == now) {
         Some(e) => effect(app, ui, body, e, m, c, s),
+        None if m.track.is_none() => {
+            label(&p, "Add an effect with +. It changes only this recording", body.center(), Align2::CENTER_CENTER, 13.0, false, t.dim, body.width());
+        }
         None if m.id == MASTER => {
             label(&p, "Add an EQ, compressor or limiter here to master the song", body.center(), Align2::CENTER_CENTER, 13.0, false, t.dim, body.width());
         }
-        None => sends(app, ui, body, m, s),
+        None => if let Some(m) = m.track { sends(app, ui, body, m, s) },
     }
 }
 
-fn remove(app: &mut App, s: &Shown, track: Id, effect: Id) {
-    app.edit(s, "Remove an effect", |p| { p.mixer_track_mut(track)?.effects.retain(|e| e.id != effect); p.tidy(); Ok(()) });
+fn remove(app: &mut App, s: &Shown, effect: Id) {
+    app.edit(s, "Remove an effect", |p| p.remove_effect(effect));
 }
 
-fn sends(app: &mut App, ui: &mut Ui, r: Rect, m: &MixerTrack, s: &Shown) {
+fn sends(app: &mut App, ui: &mut Ui, r: Rect, m: &Track, s: &Shown) {
     let t = th();
     ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_size(r.min, vec2(r.width(), 28.0))).layout(Layout::left_to_right(Align::Center)), |ui| {
         ui.label(RichText::new("Plays into").color(t.dim));
-        let out = m.output.and_then(|o| s.p.mixer_track(o).ok()).map_or("Nothing", |o| o.name.as_str());
-        ComboBox::from_id_salt("out").selected_text(out).show_ui(ui, |ui| for o in s.p.mixer.iter().filter(|o| o.id != m.id && !s.p.would_loop(m.id, o.id)) {
-            if ui.selectable_label(m.output == Some(o.id), &o.name).clicked() { app.edit(s, "Change where a track plays", |p| { p.mixer_track_mut(m.id)?.output = Some(o.id); Ok(()) }); }
+        let out = m.output.and_then(|o| s.p.track(o).ok()).map_or("Nothing", |o| o.name.as_str());
+        ComboBox::from_id_salt("out").selected_text(out).show_ui(ui, |ui| for o in s.p.tracks.iter().filter(|o| o.is_bus() && o.id != m.id && !s.p.would_loop(m.id, o.id)) {
+            if ui.selectable_label(m.output == Some(o.id), &o.name).clicked() { app.edit(s, "Change where a track plays", |p| { p.track_mut(m.id)?.output = Some(o.id); Ok(()) }); }
         });
         ui.label(RichText::new("and sends a part to:").color(t.dim));
     });
-    let targets: Vec<&MixerTrack> = s.p.mixer.iter().filter(|o| o.id != m.id && o.id != MASTER && Some(o.id) != m.output && !s.p.would_loop(m.id, o.id)).collect();
-    // Tracks that receive already come first, then buses, which play no instrument of their own.
-    let own = |id: Id| s.p.channels.iter().any(|c| c.output == id);
-    let mut targets = targets;
-    targets.sort_by_key(|o| (!m.sends.iter().any(|x| x.to == o.id), own(o.id)));
+    let targets: Vec<&Track> = s.p.tracks.iter().filter(|o| o.is_bus() && o.id != m.id && o.id != MASTER && Some(o.id) != m.output && !s.p.would_loop(m.id, o.id)).collect();
     if targets.is_empty() {
-        label(ui.painter(), "Add a bus first, for example with a reverb on it", r.center(), Align2::CENTER_CENTER, 13.0, false, t.dim, r.width());
+        label(ui.painter(), "Add a shared track first (+ Shared), for example with a reverb on it", r.center(), Align2::CENTER_CENTER, 13.0, false, t.dim, r.width());
     }
     let range = Range::new(-60.0, 6.0, -60.0, write_db);
     let range = Range { log: false, ..range };
@@ -211,7 +228,7 @@ fn sends(app: &mut App, ui: &mut Ui, r: Rect, m: &MixerTrack, s: &Shown) {
         let mut db = m.sends.iter().find(|x| x.to == o.id).map_or(-60.0, |x| x.gain_db.max(-60.0));
         if named_knob(ui, ("send", m.id, o.id), cell, &o.name, &mut db, &range, col(o.color)).changed() {
             app.drag(s, &format!("send {} {}", m.id, o.id), "Change a send", |p| {
-                let list = &mut p.mixer_track_mut(m.id)?.sends;
+                let list = &mut p.track_mut(m.id)?.sends;
                 list.retain(|x| x.to != o.id);
                 if db > -59.9 { list.push(Send { to: o.id, gain_db: db }) }
                 Ok(())
@@ -251,7 +268,7 @@ fn knobs(kind: &mut EffectKind) -> Vec<Knob<'_>> {
     }
 }
 
-fn effect(app: &mut App, ui: &mut Ui, r: Rect, e: &Effect, m: &MixerTrack, c: Color32, s: &Shown) {
+fn effect(app: &mut App, ui: &mut Ui, r: Rect, e: &Effect, m: &Owner, c: Color32, s: &Shown) {
     let t = th();
     // On, how much, and away with it: the same place for every effect.
     let foot = Rect::from_min_max(pos2(r.left(), r.bottom() - 26.0), r.max);
@@ -267,7 +284,7 @@ fn effect(app: &mut App, ui: &mut Ui, r: Rect, e: &Effect, m: &MixerTrack, c: Co
             app.drag(s, &format!("mix {}", e.id), "Change how much of an effect is heard", |p| { p.effect_mut(e.id)?.mix = amount; Ok(()) });
         }
     });
-    if button(ui, Rect::from_min_size(pos2(foot.right() - 66.0, foot.top() + 2.0), vec2(66.0, 22.0)), "remove", "Remove", Kind::Ghost, 11.5).clicked() { remove(app, s, m.id, e.id) }
+    if button(ui, Rect::from_min_size(pos2(foot.right() - 66.0, foot.top() + 2.0), vec2(66.0, 22.0)), "remove", "Remove", Kind::Ghost, 11.5).clicked() { remove(app, s, e.id) }
     let body = Rect::from_min_max(r.min, pos2(r.right(), foot.top() - 8.0));
     match &*e.kind {
         EffectKind::Eq { bands } => return equalizer(app, ui, body, e.id, bands, m, c, s),
@@ -372,7 +389,7 @@ pub fn plugin_panel(app: &mut App, ui: &mut Ui, r: Rect, owner: Id, name: &str, 
 }
 
 #[allow(clippy::too_many_arguments)]
-fn equalizer(app: &mut App, ui: &mut Ui, r: Rect, id: Id, bands: &[Band], m: &MixerTrack, c: Color32, s: &Shown) {
+fn equalizer(app: &mut App, ui: &mut Ui, r: Rect, id: Id, bands: &[Band], m: &Owner, c: Color32, s: &Shown) {
     let t = th();
     let g = Rect::from_min_max(r.min, pos2(r.right(), r.bottom() - 30.0));
     let p = ui.painter().with_clip_rect(g);

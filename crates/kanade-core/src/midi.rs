@@ -42,7 +42,7 @@ pub fn read(data: &[u8]) -> Result<MidiSong> {
                     let mut close = |key: u8, open: &mut Vec<(u8, u8, f64, u8)>| {
                         if let Some(i) = open.iter().position(|o| o.0 == c && o.1 == key) {
                             let (_, pitch, start, velocity) = open.remove(i);
-                            done.push((c, Note { channel: 0, start, length: (beat - start).max(1.0 / 64.0), pitch, velocity }));
+                            done.push((c, Note { start, length: (beat - start).max(1.0 / 64.0), pitch, velocity }));
                         }
                     };
                     match message {
@@ -70,20 +70,23 @@ pub fn read(data: &[u8]) -> Result<MidiSong> {
     Ok(song)
 }
 
-/// Every note of the song as it is heard: clips placed, trimmed and repeated.
-pub fn song_notes(p: &Project) -> Vec<Note> {
-    let any_solo = p.tracks.iter().any(|t| t.solo);
+/// Every note of the song with the track that plays it: clips placed, trimmed and repeated.
+/// Notes of muted clips are left out, those of muted tracks are not.
+pub fn song_notes(p: &Project) -> Vec<(Id, Note)> {
     let mut out = vec![];
     for clip in p.clips.iter().filter(|c| !c.mute) {
-        let crate::Content::Pattern { pattern } = clip.content else { continue };
-        let Ok(pattern) = p.pattern(pattern) else { continue };
-        if p.track(clip.track).is_ok_and(|t| t.mute || (any_solo && !t.solo)) {
-            continue;
-        }
-        place(&pattern.notes, pattern.length, clip.start, clip.length, clip.offset, &mut out);
+        let Some(Ok(q)) = clip.pattern().map(|q| p.pattern(q)) else { continue };
+        let mut here = vec![];
+        place(&q.notes, q.length, clip.start, clip.length, clip.offset, &mut here);
+        out.extend(here.into_iter().map(|n| (clip.track, n)));
     }
-    out.sort_by(|a, b| a.start.total_cmp(&b.start));
+    out.sort_by(|a, b| a.1.start.total_cmp(&b.1.start));
     out
+}
+
+/// Only the notes that are meant to be heard, without their tracks.
+pub fn heard(p: &Project) -> Vec<Note> {
+    song_notes(p).into_iter().filter(|n| p.track(n.0).is_ok_and(|t| !t.mute)).map(|n| n.1).collect()
 }
 
 /// Lays a pattern into a clip. A clip longer than its pattern repeats it.
@@ -121,17 +124,17 @@ pub fn write(p: &Project) -> Vec<u8> {
         out.push(TrackEvent { delta: u28::new(0), kind: TrackEventKind::Meta(MetaMessage::EndOfTrack) });
         out
     };
-    let names: Vec<Vec<u8>> = p.channels.iter().map(|c| c.name.clone().into_bytes()).collect();
+    let names: Vec<Vec<u8>> = p.rows().map(|c| c.name.clone().into_bytes()).collect();
     let mut tracks = vec![];
     let mut head: Vec<(u32, u8, TrackEventKind<'static>)> = vec![(0, 0, TrackEventKind::Meta(MetaMessage::TimeSignature(p.beats_per_bar as u8, 2, 24, 8)))];
     head.extend(p.tempo.iter().map(|t| (tick(t.beat), 1, TrackEventKind::Meta(MetaMessage::Tempo(u24::new((60_000_000.0 / t.bpm).round() as u32))))));
     tracks.push(finish(head));
     let notes = song_notes(p);
     let mut named = vec![];
-    for (i, c) in p.channels.iter().enumerate() {
+    for (i, c) in p.rows().enumerate() {
         let channel = u4::new(if i % 15 >= 9 { i % 15 + 1 } else { i % 15 } as u8);
         let mut events = vec![];
-        for n in notes.iter().filter(|n| n.channel == c.id) {
+        for (_, n) in notes.iter().filter(|n| n.0 == c.id && !c.mute) {
             let (key, vel) = (u7::new(n.pitch), u7::new(n.velocity.clamp(1, 127)));
             events.push((tick(n.start), 2, TrackEventKind::Midi { channel, message: MidiMessage::NoteOn { key, vel } }));
             events.push((tick(n.end()).max(tick(n.start) + 1), 1, TrackEventKind::Midi { channel, message: MidiMessage::NoteOff { key, vel: u7::new(0) } }));
@@ -151,26 +154,27 @@ pub fn write(p: &Project) -> Vec<u8> {
     out
 }
 
-/// Adds the parts of a MIDI file to one new pattern. `instrument` chooses a sound for each part.
-pub fn import(p: &mut Project, song: MidiSong, name: &str, mut instrument: impl FnMut(&MidiPart) -> crate::Instrument) -> Result<(Id, Vec<Id>)> {
+/// Adds each part of a MIDI file as a track with a pattern. `instrument` chooses its sound.
+pub fn import(p: &mut Project, song: MidiSong, mut instrument: impl FnMut(&MidiPart) -> crate::Instrument) -> Result<Vec<Id>> {
     if song.parts.is_empty() {
         return fail("This MIDI file has no notes");
     }
-    let empty = p.clips.is_empty() && p.patterns.is_empty();
-    if empty {
+    if p.clips.is_empty() && p.patterns.is_empty() {
         p.tempo = song.tempo;
         p.beats_per_bar = song.beats_per_bar;
     }
     let bar = p.beats_per_bar as f64;
-    let end = song.parts.iter().flat_map(|q| &q.notes).map(Note::end).fold(0.0, f64::max);
-    let pattern = p.add_pattern(name, (end / bar).ceil().max(1.0) * bar);
-    let mut channels = vec![];
-    for part in song.parts {
+    song.parts.into_iter().map(|part| {
         let sound = instrument(&part);
-        let id = p.add_channel(&part.name, sound);
-        channels.push(id);
-        p.pattern_mut(pattern)?.notes.extend(part.notes.iter().map(|n| Note { channel: id, ..*n }));
-    }
-    p.pattern_mut(pattern)?.sort();
-    Ok((pattern, channels))
+        let track = p.add_instrument(&part.name, sound);
+        let end = part.notes.iter().map(Note::end).fold(0.0, f64::max);
+        let length = (end / bar).ceil().max(1.0) * bar;
+        let name = p.free_name(&part.name);
+        let pattern = p.add_pattern(&name, length);
+        let q = p.pattern_mut(pattern)?;
+        q.notes = part.notes;
+        q.sort();
+        p.add_clip(track, 0.0, length, crate::Content::Pattern { pattern })?;
+        Ok(track)
+    }).collect()
 }

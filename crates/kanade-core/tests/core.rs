@@ -5,13 +5,12 @@ use kanade_core::*;
 
 fn demo() -> Project {
     let mut p = Project { tempo: vec![TempoPoint { beat: 0.0, bpm: 140.0 }], ..Default::default() };
-    let ch = p.add_channel("Koto", Instrument::Synth(Synth::default()));
+    let ch = p.add_instrument("Koto", Instrument::Synth(Synth::default()));
     let pat = p.add_pattern("Theme", 16.0);
-    let (notes, length) = notation::melody("[Bb3 D4 F4]:4 | [C4 E4 G4]:4 | [D4 F4 A4]:8", ch, 0.0, 90).unwrap();
+    let (notes, length) = notation::melody("[Bb3 D4 F4]:4 | [C4 E4 G4]:4 | [D4 F4 A4]:8", 0.0, 90).unwrap();
     assert_eq!(length, 16.0);
     p.pattern_mut(pat).unwrap().notes = notes;
-    let t = p.add_track("Melody");
-    p.add_clip(t, 0.0, 32.0, Content::Pattern { pattern: pat }).unwrap();
+    p.add_clip(ch, 0.0, 32.0, Content::Pattern { pattern: pat }).unwrap();
     p
 }
 
@@ -36,7 +35,7 @@ fn notes_keys_and_chords() {
 #[test]
 fn harmony_is_recognised() {
     let p = demo();
-    let notes = midi::song_notes(&p);
+    let notes = midi::heard(&p);
     assert_eq!(notes.len(), 18, "a clip twice as long as its pattern repeats it");
     let names: Vec<_> = chords(&notes, 32.0, 4.0).iter().map(|s| s.chord.unwrap().name(true)).collect();
     assert_eq!(names, ["Bb", "C", "Dm", "Bb", "C", "Dm"]);
@@ -46,11 +45,11 @@ fn harmony_is_recognised() {
 
 #[test]
 fn drums_and_bad_text() {
-    let (n, len) = notation::steps("X..x o...", 5, 4.0, 0.5, 36, 100).unwrap();
+    let (n, len) = notation::steps("X..x o...", 4.0, 0.5, 36, 100).unwrap();
     assert_eq!((n.len(), len), (3, 4.0));
     assert_eq!((n[0].velocity, n[2].velocity, n[2].start), (120, 60, 6.0));
     for bad in ["C4:x", "[C4 E4", "C4:0", "Q3", "C4:-1"] {
-        assert!(notation::melody(bad, 1, 0.0, 90).is_err(), "{bad}");
+        assert!(notation::melody(bad, 0.0, 90).is_err(), "{bad}");
     }
 }
 
@@ -60,14 +59,14 @@ fn undo_redo_and_failed_edits() {
     s.edit(Author::Agent("Composer".into()), "Tempo", |p| { p.tempo[0].bpm = 90.0; Ok(()) }).unwrap();
     assert!(s.is_dirty());
     let before = s.revision();
-    assert!(s.edit(Author::User, "Bad", |p| { p.name = "x".into(); p.channel(999).map(|_| ()) }).is_err());
+    assert!(s.edit(Author::User, "Bad", |p| { p.name = "x".into(); p.track(999).map(|_| ()) }).is_err());
     assert_eq!((s.project().name.as_str(), s.revision()), ("Untitled", before), "a failed edit changes nothing");
     for v in [1.0, 2.0, 3.0] {
-        s.drag(Author::User, "gain", "Volume", |p| { p.mixer[0].gain_db = v; Ok(()) }).unwrap();
+        s.drag(Author::User, "gain", "Volume", |p| { p.tracks[0].gain_db = v; Ok(()) }).unwrap();
     }
     assert_eq!(s.history().0.len(), 3, "a drag is one step");
     assert_eq!(s.undo().as_deref(), Some("Volume"));
-    assert_eq!(s.project().mixer[0].gain_db, 0.0);
+    assert_eq!(s.project().tracks[0].gain_db, 0.0);
     assert_eq!(s.undo().as_deref(), Some("Tempo"));
     assert_eq!((s.project().bpm(), s.undo()), (140.0, None));
     assert!(!s.is_dirty());
@@ -78,16 +77,80 @@ fn undo_redo_and_failed_edits() {
 #[test]
 fn removing_things_leaves_no_loose_ends() {
     let mut p = demo();
-    let ch = p.channels[0].id;
-    let (out, bus) = (p.channels[0].output, p.add_mixer_track("Hall"));
-    p.mixer_track_mut(out).unwrap().sends.push(Send { to: bus, gain_db: -6.0 });
-    p.automation.push(Automation { id: 900, target: Target::SendGain { track: out, to: bus }, points: vec![(0.0, 0.0)] });
-    assert!(p.would_loop(bus, out) && !p.would_loop(out, bus));
-    p.remove_mixer_track(bus).unwrap();
-    assert!(p.mixer_track(out).unwrap().sends.is_empty() && p.automation.is_empty());
-    p.remove_channel(ch).unwrap();
-    assert!(p.patterns[0].notes.is_empty() && p.mixer.len() == 1);
-    assert!(p.remove_mixer_track(MASTER).is_err());
+    let (koto, hall) = (p.tracks[1].id, p.add_track("Hall", Source::Bus));
+    p.track_mut(koto).unwrap().sends.push(Send { to: hall, gain_db: -6.0 });
+    p.automation.push(Automation { id: 900, target: Target::SendGain { track: koto, to: hall }, points: vec![(0.0, 0.0)] });
+    assert!(p.would_loop(hall, koto) && !p.would_loop(koto, hall));
+    p.remove_track(hall).unwrap();
+    assert!(p.track(koto).unwrap().sends.is_empty() && p.automation.is_empty());
+    for spot in [Spot { tracks: vec![koto], pattern: None, from: 0.0, to: 4.0, keys: None }, Spot { tracks: vec![], pattern: None, from: 0.0, to: 4.0, keys: None }] {
+        let id = p.new_id();
+        p.comments.push(Comment { id, spot, thread: vec![], done: false });
+    }
+    let unused = p.add_pattern("Idea", 4.0);
+    p.remove_track(koto).unwrap();
+    assert!(p.clips.is_empty() && p.tracks.len() == 1 && p.comments.len() == 1);
+    assert_eq!(p.patterns.iter().map(|q| q.id).collect::<Vec<_>>(), [unused], "its patterns go with it, others stay");
+    assert!(p.remove_track(MASTER).is_err());
+}
+
+#[test]
+fn each_track_takes_only_what_it_can_play() {
+    let mut p = demo();
+    let (koto, q) = (p.tracks[1].id, p.patterns[0].id);
+    let (tape, hall) = (p.add_track("Tape", Source::Recordings), p.add_track("Hall", Source::Bus));
+    let sound = Content::Audio { path: "a.wav".into(), seconds: 1.0, gain_db: 0.0, fade_in: 0.5, fade_out: 0.5, semitones: 0.0, reverse: false, effects: vec![] };
+    for (track, c, ok) in [(koto, &sound, false), (tape, &sound, true), (hall, &sound, false), (tape, &Content::Pattern { pattern: q }, false)] {
+        assert_eq!(p.add_clip(track, 0.0, 4.0, c.clone()).is_ok(), ok);
+    }
+    assert_eq!(p.rows().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["Koto", "Tape"]);
+    // Copies have effects of their own.
+    let a = p.clips.last().unwrap().id;
+    let e = p.add_effect(a, EffectKind::preset("reverb").unwrap(), None).unwrap();
+    let b = p.cut_clip(a, 1.5).unwrap();
+    let (x, y) = (p.clip(a).unwrap().clone(), p.clip(b).unwrap().clone());
+    assert_eq!((x.length, y.start, y.length, y.offset), (1.5, 1.5, 2.5, 1.5));
+    assert_ne!(x.effects()[0].id, y.effects()[0].id);
+    p.remove_effect(e).unwrap();
+    assert!(p.clip(a).unwrap().effects().is_empty() && p.clip(b).unwrap().effects().len() == 1);
+    assert!(p.add_effect(p.clips[0].id, EffectKind::preset("eq").unwrap(), None).is_err(), "patterns have none");
+}
+
+/// A song from before tracks and instruments became one.
+#[test]
+fn old_songs_are_converted() {
+    let synth = r#"{"type":"synth"}"#;
+    let channel = |id, name, out, gain| format!(r#"{{"id":{id},"name":"{name}","color":[1,2,3],"instrument":{synth},"output":{out},"gain_db":{gain},"pan":0,"mute":false,"solo":false}}"#);
+    let strip = |id, name, gain, effects, out| format!(r#"{{"id":{id},"name":"{name}","color":[4,5,6],"gain_db":{gain},"pan":0,"mute":false,"solo":false,"effects":[{effects}],"sends":[],"output":{out}}}"#);
+    let note = |c, pitch| format!(r#"{{"channel":{c},"start":0,"length":1,"pitch":{pitch},"velocity":90}}"#);
+    let eq = r#"{"id":20,"enabled":true,"mix":1,"kind":{"type":"saturator","drive_db":3}}"#;
+    let clip = |id, track, mute, content: &str| format!(r#"{{"id":{id},"track":{track},"start":0,"length":4,"offset":0,"mute":{mute},"content":{content}}}"#);
+    let row = |id, name, mute| format!(r#"{{"id":{id},"name":"{name}","color":[7,8,9],"mute":{mute},"solo":false}}"#);
+    let both = r#"{"type":"pattern","pattern":30}"#;
+    let song = format!(r#"{{"format":1,"name":"Old","tempo":[{{"beat":0,"bpm":90}}],"beats_per_bar":4,"key":null,"loop_range":null,"next_id":100,
+        "channels":[{},{},{}],"patterns":[{{"id":30,"name":"Verse","color":[0,0,0],"length":4,"notes":[{},{}]}}],
+        "tracks":[{},{}],"clips":[{},{},{}],"mixer":[{},{},{},{}],
+        "automation":[{{"id":50,"target":{{"type":"track_gain","track":2}},"points":[[0,1]]}}]}}"#,
+        channel(3, "Lead", 2, 0), channel(5, "Bass", 4, -3), channel(7, "Extra", 4, 0), note(3, 60), note(5, 40),
+        row(10, "Song", false), row(11, "Off", true),
+        clip(40, 10, false, both), clip(41, 11, false, both), clip(42, 10, false, r#"{"type":"audio","path":"C:/a.wav","seconds":2,"gain_db":0,"fade_in":0,"fade_out":0,"output":6,"semitones":0}"#),
+        strip(1, "Master", 0, "", "null"), strip(2, "Lead", -6, eq, "1"), strip(4, "Low", 0, eq, "1"), strip(6, "Tape", 2, "", "1"));
+    let dir = std::env::temp_dir().join(format!("kanade-old-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("old.kanade");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
+    zip.start_file("song.json", zip::write::SimpleFileOptions::default()).unwrap();
+    std::io::Write::write_all(&mut zip, song.as_bytes()).unwrap();
+    zip.finish().unwrap();
+    let p = file::load(&file, &dir).unwrap();
+    std::fs::remove_dir_all(&dir).unwrap();
+    let names: Vec<_> = p.tracks.iter().map(|t| (t.name.as_str(), t.gain_db, t.output, t.effects.len())).collect();
+    assert_eq!(names, [("Master", 0.0, None, 0), ("Lead", -6.0, Some(1), 1), ("Bass", -3.0, Some(4), 0), ("Song", 2.0, Some(1), 0), ("Extra", 0.0, Some(4), 0), ("Low", 0.0, Some(1), 1)]);
+    assert_eq!(p.patterns.iter().map(|q| (q.name.as_str(), q.notes[0].pitch)).collect::<Vec<_>>(), [("Verse Lead", 60), ("Verse Bass", 40)]);
+    assert_eq!(p.clips.len(), 5);
+    assert_eq!(p.clips.iter().filter(|c| c.mute).count(), 2, "what lay on a muted row stays silent");
+    assert_eq!(p.automation[0].target, Target::TrackGain { track: 3 });
+    for c in &p.clips { p.fits(c.track, &c.content).unwrap(); }
 }
 
 #[test]
@@ -102,9 +165,9 @@ fn midi_round_trip() {
     let song = midi::read(&midi::write(&p)).unwrap();
     assert_eq!((song.tempo[0].bpm.round(), song.parts.len(), song.parts[0].name.as_str()), (140.0, 1, "Koto"));
     let mut q = Project::default();
-    midi::import(&mut q, song, "In", |_| Instrument::Synth(Synth::default())).unwrap();
+    midi::import(&mut q, song, |_| Instrument::Synth(Synth::default())).unwrap();
     let key = |n: &Note| (n.start, n.length, n.pitch, n.velocity);
-    let (mut a, mut b): (Vec<_>, Vec<_>) = (midi::song_notes(&p).iter().map(key).collect(), q.patterns[0].notes.iter().map(key).collect());
+    let (mut a, mut b): (Vec<_>, Vec<_>) = (midi::heard(&p).iter().map(key).collect(), q.patterns[0].notes.iter().map(key).collect());
     a.sort_by(|x, y| x.partial_cmp(y).unwrap());
     b.sort_by(|x, y| x.partial_cmp(y).unwrap());
     assert_eq!(a, b);
@@ -118,8 +181,8 @@ fn files_keep_everything() {
     std::fs::write(dir.join("sounds/hit.wav"), b"pretend audio").unwrap();
     let mut p = demo();
     let state = Arc::new(PluginBlob { component: vec![1, 2, 3], controller: vec![] });
-    p.add_channel("Omni", Instrument::Plugin(PluginRef { path: "C:/x.vst3".into(), class: "00".into(), name: "Omni".into(), state }));
-    p.add_channel("Hit", Instrument::Sampler { zones: vec![Zone { path: dir.join("sounds/hit.wav"), ..Default::default() }], envelope: Envelope::default() });
+    p.add_instrument("Omni", Instrument::Plugin(PluginRef { path: "C:/x.vst3".into(), class: "00".into(), name: "Omni".into(), state }));
+    p.add_instrument("Hit", Instrument::Sampler { zones: vec![Zone { path: dir.join("sounds/hit.wav"), ..Default::default() }], envelope: Envelope::default() });
     let file = dir.join("song.kanade");
     file::save(&p, &file, false).unwrap();
     assert_eq!(file::load(&file, &dir.join("cache")).unwrap(), p);
@@ -127,7 +190,7 @@ fn files_keep_everything() {
     file::save(&p, &file, true).unwrap();
     std::fs::remove_file(dir.join("sounds/hit.wav")).unwrap();
     let q = file::load(&file, &dir.join("cache")).unwrap();
-    let Instrument::Sampler { zones, .. } = &*q.channels[2].instrument else { panic!() };
+    let Instrument::Sampler { zones, .. } = &**q.tracks[3].instrument().unwrap() else { panic!() };
     assert_eq!(std::fs::read(&zones[0].path).unwrap(), b"pretend audio");
     assert!(file::save(&p, &file, true).is_err(), "missing samples are reported");
     std::fs::write(&file, b"garbage").unwrap();
@@ -150,7 +213,7 @@ fn agents_work_on_different_songs_at_once() {
             std::thread::spawn(move || {
                 let me = Author::Agent(format!("Agent {id}").into());
                 for i in 0..100 {
-                    w.song(id).unwrap().lock().edit(me.clone(), "Note", |p| { let c = p.channels[0].id; let q = p.patterns[0].id; p.pattern_mut(q)?.notes.push(Note { channel: c, start: i as f64, length: 1.0, pitch: id as u8, velocity: 90 }); Ok(()) }).unwrap();
+                    w.song(id).unwrap().lock().edit(me.clone(), "Note", |p| { let q = p.patterns[0].id; p.pattern_mut(q)?.notes.push(Note { start: i as f64, length: 1.0, pitch: id as u8, velocity: 90 }); Ok(()) }).unwrap();
                 }
             })
         })

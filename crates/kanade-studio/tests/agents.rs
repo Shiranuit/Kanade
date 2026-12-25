@@ -65,16 +65,16 @@ fn setup(name: &str) -> (String, PathBuf, std::sync::Arc<Studio>) {
 fn compose(a: &mut Agent, name: &str, dir: &std::path::Path) -> u64 {
     let text = a.ok("song_create", json!({"name": name, "bpm": 120, "key": "D minor"}));
     let song: u64 = text.split_whitespace().nth(1).unwrap().parse().unwrap();
-    a.ok("instrument_add", json!({"song": song, "name": "Lead", "kind": "synth", "settings": {"wave": "triangle", "amp": {"release": 0.2}}, "gain_db": -6}));
-    a.ok("instrument_add", json!({"song": song, "name": "Bass", "kind": "synth", "settings": {"wave": "sine"}}));
-    let t = a.ok("pattern_write", json!({"song": song, "pattern": "Verse", "parts": [
-        {"instrument": "Lead", "melody": "D5:1.5 E5:.5 F5:2 | A5@110 G5:1 r"},
-        {"instrument": "Bass", "melody": "[D3 A3]:4 | C3:4"}]}));
-    assert!(t.contains("8 beats"), "{t}");
-    a.ok("clips_place", json!({"song": song, "clips": [{"track": "Song", "pattern": "Verse", "start": 0}, {"track": "Song", "pattern": "Verse", "start": 8}]}));
-    a.ok("mixer_change", json!({"song": song, "track": "Hall"}));
+    a.ok("track_add", json!({"song": song, "name": "Lead", "kind": "synth", "settings": {"wave": "triangle", "amp": {"release": 0.2}}, "gain_db": -6}));
+    a.ok("track_add", json!({"song": song, "name": "Bass", "kind": "synth", "settings": {"wave": "sine"}}));
+    let t = a.ok("pattern_write", json!({"song": song, "parts": [
+        {"pattern": "Verse", "track": "Lead", "at": [0, 8], "melody": "D5:1.5 E5:.5 F5:2 | A5@110 G5:1 r"},
+        {"pattern": "Verse low", "track": "Bass", "melody": "[D3 A3]:4 | C3:4"}]}));
+    assert!(t.contains("8 beats") && t.contains("on Lead at 0, 8") && t.contains("on Bass at 0"), "{t}");
+    a.ok("clips_place", json!({"song": song, "clips": [{"track": "Bass", "pattern": "Verse low", "start": 8}]}));
+    a.ok("track_add", json!({"song": song, "name": "Hall", "kind": "shared"}));
     a.ok("effect_add", json!({"song": song, "track": "Hall", "effect": "reverb", "settings": {"size": 1.5}}));
-    a.ok("mixer_change", json!({"song": song, "track": "Lead", "sends": [{"to": "Hall", "gain_db": -12}]}));
+    a.ok("track_change", json!({"song": song, "track": "Lead", "sends": [{"to": "Hall", "gain_db": -12}]}));
     a.ok("effect_add", json!({"song": song, "track": "Master", "effect": "limiter"}));
     let file = dir.join(format!("{name}.ogg"));
     let t = a.ok("export", json!({"song": song, "path": file, "loudness": -16, "seamless_loop": true, "stems": true}));
@@ -119,31 +119,35 @@ fn an_agent_gets_through_a_whole_song() {
 
     let song = compose(&mut a, "Umi", &dir);
     let read = a.ok("pattern_read", json!({"song": song, "pattern": "Verse"}));
-    assert!(read.contains("Lead: D5:1.5@90 E5:0.5@90 F5:2@90 | A5@110") && read.contains("[D3 A3]:4"), "{read}");
+    assert!(read.contains("\nD5:1.5@90 E5:0.5@90 F5:2@90 | A5@110"), "{read}");
     // What is read can be written back unchanged.
-    let line = read.lines().find_map(|l| l.strip_prefix("Lead: ")).unwrap().to_owned();
-    a.ok("pattern_write", json!({"song": song, "pattern": "Verse", "parts": [{"instrument": "lead", "melody": line}]}));
+    let line = read.lines().nth(1).unwrap().to_owned();
+    a.ok("pattern_write", json!({"song": song, "parts": [{"pattern": "verse", "melody": line}]}));
     assert_eq!(a.ok("pattern_read", json!({"song": song, "pattern": "Verse"})), read);
 
     let h = a.ok("harmony", json!({"song": song, "pattern": "Verse"}));
     assert!(h.contains("D minor") && h.contains("0 Dm"), "{h}");
+    assert!(a.ok("harmony", json!({"song": song, "without": ["Lead"]})).contains("0 D5"), "only the bass is left");
     let (_, text, whole) = a.raw("listen", json!({"song": song, "from": 0, "to": 8}));
     assert!(text.contains("Lead: -") && whole["content"][1]["mimeType"] == "image/png", "{text}");
 
-    a.ok("pattern_shape", json!({"song": song, "pattern": "Verse", "copy_as": "Verse high", "instrument": "Lead", "transpose": 12, "humanize": 0.3}));
-    a.ok("automation_set", json!({"song": song, "what": "mixer_gain", "of": "Lead", "points": [[0, -20], [8, 0]]}));
+    a.ok("pattern_shape", json!({"song": song, "pattern": "Verse", "copy_as": "Verse high", "transpose": 12, "humanize": 0.3}));
+    a.ok("automation_set", json!({"song": song, "what": "track_gain", "of": "Lead", "points": [[0, -20], [8, 0]]}));
     let read = a.ok("song_read", json!({"song": song}));
     assert!(read.contains("Verse high") && read.contains("0:-20 8:0"), "{read}");
     println!("{read}\n{h}\n{text}");
 
-    let t = a.ok("pattern_write", json!({"song": song, "pattern": "Slip", "parts": [{"instrument": "Lead", "melody": "D5:1 E5 F5 | G5:4"}]}));
-    assert!(t.contains("CHECK") && t.contains("beat 3"), "{t}");
+    let t = a.ok("pattern_write", json!({"song": song, "parts": [{"pattern": "Slip", "melody": "D5:1 E5 F5 | G5:4"}]}));
+    assert!(t.contains("CHECK") && t.contains("beat 3") && t.contains("not placed"), "{t}");
     // Mistakes are explained, and change nothing.
     let before = studio.workspace.songs()[0].lock().revision();
-    assert!(a.no("mixer_change", json!({"song": song, "track": "Hall", "output": "Hall"})).contains("circle"));
+    assert!(a.no("track_change", json!({"song": song, "track": "Hall", "output": "Hall"})).contains("circle"));
     assert!(a.no("effect_add", json!({"song": song, "track": "Hall", "effect": "reverb", "settings": {"sizes": 3}})).contains("predelay_ms"));
-    assert!(a.no("instrument_change", json!({"song": song, "instrument": "Flute"})).contains("[") );
-    assert!(a.no("pattern_write", json!({"song": song, "pattern": "Verse", "parts": [{"instrument": "Lead", "melody": "D5 H7"}]})).contains("H7"));
+    assert!(a.no("track_change", json!({"song": song, "track": "Flute"})).contains("[") );
+    assert!(a.no("track_change", json!({"song": song, "track": "Bass", "output": "Lead"})).contains("not a shared track"));
+    assert!(a.no("clips_place", json!({"song": song, "clips": [{"track": "Hall", "pattern": "Verse", "start": 0}]})).contains("only collects"));
+    assert!(a.no("pattern_write", json!({"song": song, "parts": [{"pattern": "X", "melody": "D5"}, {"pattern": "X", "melody": "D3"}]})).contains("Two parts"));
+    assert!(a.no("pattern_write", json!({"song": song, "parts": [{"pattern": "Verse", "melody": "D5 H7"}]})).contains("H7"));
     assert!(a.no("song_read", json!({"song": 99})).contains("99"));
     assert!(a.no("export", json!({"song": song, "path": dir.join("Umi.ogg")})).contains("exists"));
     assert!(a.no("song_close", json!({"song": song})).contains("unsaved"));
@@ -179,8 +183,8 @@ fn an_agent_records_and_gets_help_with_composing() {
     assert!(t.contains("Dm Bb F C"), "{t}");
     assert!(a.no("compose", json!({"song": song, "want": "rows", "mood": "sleepy"})).contains("Battle"));
     assert!(a.ok("compose", json!({"song": song, "want": "next", "chords": "Dm A"})).contains("Dm: comes home"));
-    assert!(a.ok("compose", json!({"song": song, "want": "for_melody", "pattern": "Verse", "instrument": "Lead"})).contains("Dm"));
-    a.ok("pattern_write", json!({"song": song, "pattern": "Chords", "parts": [{"instrument": "Bass", "chords": "Dm Bb F C", "style": "broken"}, {"instrument": "Lead", "melody": "D5:4 F#5:4 A5:4 G5:4"}]}));
+    assert!(a.ok("compose", json!({"song": song, "want": "for_melody", "pattern": "Verse", "track": "Lead"})).contains("Dm"));
+    a.ok("pattern_write", json!({"song": song, "parts": [{"pattern": "Chords", "chords": "Dm Bb F C", "style": "broken"}, {"pattern": "Chords", "add": true, "melody": "D5:4 F#5:4 A5:4 G5:4"}]}));
     assert!(a.ok("compose", json!({"song": song, "want": "look_over", "pattern": "Chords"})).contains("F#5 is outside D minor") || a.ok("compose", json!({"song": song, "want": "look_over", "pattern": "Chords"})).contains("Gb5 is outside D minor"));
     // --- a sound on its own, turned into an instrument
     assert!(a.no("record", json!({"song": song, "action": "stop"})).contains("Nothing"));
@@ -190,7 +194,7 @@ fn an_agent_records_and_gets_help_with_composing() {
     let t = a.ok("record", json!({"song": song, "action": "stop"}));
     let file = t.split(" to ").nth(1).unwrap().to_owned();
     assert!(file.ends_with("take 1.wav") && !t.contains("clip"), "{t}");
-    let t = a.ok("instrument_add", json!({"song": song, "name": "Hum", "kind": "sampler", "path": file}));
+    let t = a.ok("track_add", json!({"song": song, "name": "Hum", "kind": "sampler", "path": file}));
     assert!(t.contains("Sounds like A4"), "{t}");
     // --- together with the song, from beat 4
     a.ok("record", json!({"song": song, "action": "start", "from": 4}));
@@ -216,5 +220,56 @@ fn an_agent_records_and_gets_help_with_composing() {
     a.ok("playback", json!({"song": song, "action": "play"}));
     std::thread::sleep(std::time::Duration::from_millis(400));
     assert!(a.ok("playback", json!({"song": song, "action": "status"})).contains("Playing"));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_agent_cuts_sounds_and_answers_comments() {
+    let (id, dir, studio) = setup("notes");
+    let _agents = serve::start(studio.clone(), id.clone()).unwrap();
+    let mut a = Agent::new(&id, "Editor");
+    let song = compose(&mut a, "Pieces", &dir);
+    let sound = dir.join("loop.wav");
+    kanade_export::write(&sound, &[vec![0.2; 48000 * 4], vec![0.2; 48000 * 4]], 48000, kanade_export::Format::Wav { bits: 24 }, false).unwrap();
+    // --- a sample is cut, its pieces change places, one runs backwards and one gets an echo
+    assert!(a.no("clips_place", json!({"song": song, "clips": [{"track": "Lead", "audio": sound, "start": 0}]})).contains("track of their own"));
+    a.ok("clips_place", json!({"song": song, "clips": [{"track": "Loops", "audio": sound, "start": 0}, {"track": "Loops", "audio": sound, "start": 12, "length": 2}]}));
+    let clips = || { let p = studio.song(song as u32).unwrap().project(); let t = p.tracks.iter().find(|t| t.name == "Loops").unwrap().id; let mut c: Vec<_> = p.clips.iter().filter(|c| c.track == t).cloned().collect(); c.sort_by(|a, b| a.start.total_cmp(&b.start)); c };
+    let whole = clips()[0].id;
+    assert!(a.no("clips_change", json!({"song": song, "clips": [whole], "cut_at": [20]})).contains("beat 20"));
+    let t = a.ok("clips_change", json!({"song": song, "clips": [whole], "cut_at": [2, 5]}));
+    assert!(t.contains("0 to 2") && t.contains("2 to 5") && t.contains("5 to 8"), "{t}");
+    let c = clips();
+    a.ok("clips_change", json!({"song": song, "clips": [c[1].id], "move_by": 6, "reverse": true}));
+    a.ok("clips_change", json!({"song": song, "clips": [c[2].id], "begin_at": 6}));
+    a.ok("effect_add", json!({"song": song, "clip": c[0].id, "effect": "delay"}));
+    assert!(a.no("effect_add", json!({"song": song, "clip": 0, "effect": "delay"})).contains("0"));
+    let read = a.ok("song_read", json!({"song": song}));
+    assert!(read.contains("8 to 11: loop.wav backwards skipping 2") && read.contains("6 to 8: loop.wav skipping 6") && read.contains("delay"), "{read}");
+    assert!(a.ok("listen", json!({"song": song, "no_picture": true})).contains("Loops: -"));
+    // --- the user leaves a remark on two bars of the lead, and one in the piano roll
+    use kanade_core::{Author, Spot};
+    let (lead, verse) = { let p = studio.song(song as u32).unwrap().project(); (p.tracks.iter().find(|t| t.name == "Lead").unwrap().id, p.patterns[0].id) };
+    let id = studio.edit(song as u32, &Author::User, "Comment", |p| {
+        let id = p.add_comment(Spot { tracks: vec![lead], pattern: None, from: 8.0, to: 12.0, keys: None })?;
+        p.answer(id, &Author::User, "Too harsh here")?;
+        let roll = p.add_comment(Spot { tracks: vec![], pattern: Some(verse), from: 0.0, to: 2.0, keys: Some((70, 80)) })?;
+        p.answer(roll, &Author::User, "Longer notes?")?;
+        Ok(id)
+    }).unwrap();
+    assert!(a.ok("song_read", json!({"song": song})).contains("Too harsh here"));
+    let t = a.ok("comments_read", json!({"song": song}));
+    assert!(t.contains("beats 8 to 12") && t.contains("User: Too harsh here") && t.contains("notes of Lead there (note, beat, length): D5 8 1.5") && t.contains("notes of Verse there (note, beat, length): D5 0 1.5, E5 1.5 0.5"), "{t}");
+    let t = a.ok("comment_write", json!({"song": song, "comment": id, "text": "I made it 3 dB softer"}));
+    assert!(t.contains("Editor: I made it 3 dB softer") && !t.contains("DONE"), "{t}");
+    a.ok("comment_write", json!({"song": song, "comment": id, "done": true}));
+    assert!(!a.ok("comments_read", json!({"song": song})).contains("harsh") && a.ok("comments_read", json!({"song": song, "all": true})).contains("(DONE)"));
+    assert!(a.ok("comment_write", json!({"song": song, "tracks": ["Bass"], "from": 4, "to": 8, "keys": ["C4", "C3"], "text": "Is this meant to clash?"})).contains("keys C3 to C4"));
+    assert!(a.no("comment_write", json!({"song": song, "from": 4, "to": 4, "text": "?"})).contains("after"));
+    a.ok("show", json!({"song": song, "panel": "comments", "comment": id}));
+    let file = dir.join("Pieces.kanade");
+    a.ok("song_save", json!({"song": song, "path": file}));
+    let kept = kanade_core::file::load(&file, &dir).unwrap();
+    assert_eq!(kept.comments, studio.song(song as u32).unwrap().project().comments);
     let _ = std::fs::remove_dir_all(&dir);
 }

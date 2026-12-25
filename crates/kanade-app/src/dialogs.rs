@@ -15,14 +15,14 @@ use crate::look::*;
 pub enum Rename {
     Track(Id, String),
     Pattern(Id, String),
-    Channel(Id, String),
-    Mixer(Id, String),
     Marker(f64, String),
 }
 
 #[derive(Default)]
 pub struct Dialogs {
     pub settings: bool,
+    /// Which group of them is shown.
+    pub group: usize,
     devices: Option<(Vec<String>, Vec<String>)>,
     pub rename: Option<Rename>,
     pub closing: Option<SongId>,
@@ -102,6 +102,16 @@ pub fn show(app: &mut App, ui: &mut Ui, s: Option<&Shown>) {
     export(app, ui, s);
 }
 
+/// The groups of the settings, each with its name and what it is about.
+const GROUPS: [(&str, &str); 6] = [
+    ("Sound", "Where you hear Kanade, and what it records from"),
+    ("Performance", "How much of the computer Kanade may use"),
+    ("Look", "Colours and movement"),
+    ("Folders", "Where Kanade finds sounds and plugins"),
+    ("Assistants", "Let an AI assistant work in Kanade with you"),
+    ("Keys", "The most useful keys and mouse moves"),
+];
+
 fn settings(app: &mut App, ui: &Ui) {
     if !app.dialogs.settings { return }
     // Asking for the devices takes a moment, so it is done once.
@@ -109,34 +119,95 @@ fn settings(app: &mut App, ui: &Ui) {
     let mut x = app.settings.clone();
     let mut done = false;
     let theme = x.theme;
-    done |= modal(ui, "settings", 560.0, |ui| {
+    let t = th();
+    done |= modal(ui, "settings", 720.0, |ui| {
         ui.heading("Settings");
-        ui.add_space(8.0);
-        let device = |ui: &mut Ui, id: &str, now: &mut Option<String>, list: &[String]| {
-            ComboBox::from_id_salt(id).width(360.0).truncate().selected_text(now.as_deref().unwrap_or("The one Windows uses")).show_ui(ui, |ui| {
-                ui.selectable_value(now, None, "The one Windows uses");
-                for d in list { ui.selectable_value(now, Some(d.clone()), d); }
+        ui.add_space(10.0);
+        let (list, page) = (150.0, vec2(720.0 - 150.0 - 22.0, 380.0));
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 22.0;
+            ui.allocate_ui_with_layout(vec2(list, page.y), Layout::top_down(Align::LEFT), |ui| {
+                ui.set_width(list);
+                ui.spacing_mut().item_spacing.y = 4.0;
+                for (i, (name, _)) in GROUPS.iter().enumerate() {
+                    let (r, b) = ui.allocate_exact_size(vec2(list, 32.0), Sense::click());
+                    let here = app.dialogs.group == i;
+                    if here || b.hovered() { flat(ui.painter(), r, 7.0, if here { mix(t.accent, t.raised, 0.78) } else { lift(t.raised, 8) }) }
+                    label(ui.painter(), *name, r.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, 13.5, here, if here { t.text } else { t.dim }, list - 20.0);
+                    if b.clicked() { app.dialogs.group = i }
+                }
             });
-        };
-        Grid::new("settings").num_columns(2).spacing(vec2(16.0, 12.0)).show(ui, |ui| {
-            ui.label("Play sound on"); device(ui, "output", &mut x.output, &outs); ui.end_row();
-            ui.label("Record from"); device(ui, "input", &mut x.input, &ins); ui.end_row();
-            ui.label("Response").on_hover_text("How soon a key sounds after it is pressed");
-            const SPEEDS: [(Option<u32>, &str); 4] = [(None, "Chosen by Windows"), (Some(256), "Quick (needs a fast computer)"), (Some(1024), "Balanced"), (Some(4096), "Safe (if the sound crackles)")];
-            let now = SPEEDS.iter().find(|b| b.0 == x.block).map_or_else(|| format!("{} samples", x.block.unwrap_or(0)), |b| b.1.into());
-            ComboBox::from_id_salt("block").width(360.0).selected_text(now).show_ui(ui, |ui| for (n, name) in SPEEDS { ui.selectable_value(&mut x.block, n, name); });
-            ui.end_row();
-            ui.label("Look");
-            ui.horizontal(|ui| for (i, t) in THEMES.iter().enumerate() { ui.radio_value(&mut x.theme, i, t.name); });
-            ui.end_row();
-            ui.label("While playing"); ui.checkbox(&mut x.follow, "Scroll along with the song"); ui.end_row();
+            ui.allocate_ui_with_layout(page, Layout::top_down(Align::LEFT), |ui| {
+                ui.set_min_size(page);
+                let group = app.dialogs.group.min(GROUPS.len() - 1);
+                ui.label(RichText::new(GROUPS[group].1).color(t.dim));
+                ui.add_space(10.0);
+                ScrollArea::vertical().id_salt(("settings page", group)).auto_shrink(false).show(ui, |ui| match group {
+                    0 => sound_page(ui, &mut x, &outs, &ins),
+                    1 => performance_page(ui, &mut x),
+                    2 => {
+                        for (i, t) in THEMES.iter().enumerate() { ui.radio_value(&mut x.theme, i, t.name); }
+                        ui.add_space(10.0);
+                        ui.checkbox(&mut x.follow, "Scroll along with the song while it plays");
+                    }
+                    3 => folders_page(app, ui, &mut x),
+                    4 => assistants_page(app, ui),
+                    _ => keys_page(ui),
+                });
+            });
         });
-        for (title, tip, plugins) in [("Folders with sounds", "Shown in the browser", false), ("More folders with plugins", "Besides the usual one, where installers put them", true)] {
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(title).family(bold()));
-                ui.label(RichText::new(tip).color(th().faint).size(12.0));
-            });
+        row(ui, |ui| done |= accent(ui, "Done"));
+    });
+    if x != app.settings {
+        if x.theme != theme { apply(ui.ctx(), THEMES[x.theme]) }
+        if x.plugin_folders != app.settings.plugin_folders { app.browser.look_again() }
+        app.settings = x;
+        app.save_settings();
+    }
+    if done { (app.dialogs.settings, app.dialogs.devices) = (false, None) }
+}
+
+type Prefs = kanade_studio::settings::Settings;
+
+/// A setting with its name above and a line of explanation below.
+fn setting(ui: &mut Ui, name: &str, about: &str, content: impl FnOnce(&mut Ui)) {
+    ui.label(RichText::new(name).family(bold()));
+    content(ui);
+    if !about.is_empty() { ui.add(Label::new(RichText::new(about).color(th().faint).size(12.0)).wrap()); }
+    ui.add_space(12.0);
+}
+
+fn sound_page(ui: &mut Ui, x: &mut Prefs, outs: &[String], ins: &[String]) {
+    let device = |ui: &mut Ui, id: &str, now: &mut Option<String>, list: &[String]| {
+        ComboBox::from_id_salt(id).width(400.0).truncate().selected_text(now.as_deref().unwrap_or("The one Windows uses")).show_ui(ui, |ui| {
+            ui.selectable_value(now, None, "The one Windows uses");
+            for d in list { ui.selectable_value(now, Some(d.clone()), d); }
+        });
+    };
+    setting(ui, "Play sound on", "", |ui| device(ui, "output", &mut x.output, outs));
+    setting(ui, "Record from", "Your microphone, or an instrument plugged into the computer", |ui| device(ui, "input", &mut x.input, ins));
+}
+
+fn performance_page(ui: &mut Ui, x: &mut Prefs) {
+    let all = kanade_studio::cores::all();
+    setting(ui, "Processor cores for exports", "Shared by everything heavy: exports, separate track files and the listening checks of assistants. When all are busy, the next export waits its turn. More cores help most when you export every track as its own file. A single file always takes one.", |ui| {
+        ui.horizontal(|ui| {
+            let mut own = x.cores.is_some();
+            let mut n = x.cores();
+            let slide = ui.add_enabled(own, Slider::new(&mut n, 1..=all).text(format!("of {all}")));
+            if ui.checkbox(&mut own, "Choose myself").changed() || slide.changed() { x.cores = own.then_some(n) }
+        });
+    });
+    const SPEEDS: [(Option<u32>, &str); 4] = [(None, "Chosen by Windows"), (Some(256), "Quick (needs a fast computer)"), (Some(1024), "Balanced"), (Some(4096), "Safe (if the sound crackles)")];
+    setting(ui, "Response", "How soon a key sounds after you press it. If the sound crackles while a song plays, choose a safer one.", |ui| {
+        let now = SPEEDS.iter().find(|b| b.0 == x.block).map_or_else(|| format!("{} samples", x.block.unwrap_or(0)), |b| b.1.into());
+        ComboBox::from_id_salt("block").width(300.0).selected_text(now).show_ui(ui, |ui| for (n, name) in SPEEDS { ui.selectable_value(&mut x.block, n, name); });
+    });
+}
+
+fn folders_page(app: &mut App, ui: &mut Ui, x: &mut Prefs) {
+    for (title, about, plugins) in [("Sounds", "Shown in the browser", false), ("More plugins", "Besides the usual folder, where installers put them", true)] {
+        setting(ui, title, about, |ui| {
             let list = if plugins { &mut x.plugin_folders } else { &mut x.folders };
             let mut out = None;
             for (i, f) in list.iter().enumerate() {
@@ -154,16 +225,42 @@ fn settings(app: &mut App, ui: &Ui) {
                     app.save_settings();
                 });
             }
-        }
-        row(ui, |ui| done |= accent(ui, "Done"));
-    });
-    if x != app.settings {
-        if x.theme != theme { apply(ui.ctx(), THEMES[x.theme]) }
-        if x.plugin_folders != app.settings.plugin_folders { app.browser.look_again() }
-        app.settings = x;
-        app.save_settings();
+        });
     }
-    if done { (app.dialogs.settings, app.dialogs.devices) = (false, None) }
+    setting(ui, "Your recordings", "Everything you record is kept here", |ui| { ui.add(Label::new(app.studio.recordings.display().to_string()).truncate().selectable(true)); });
+}
+
+fn assistants_page(app: &mut App, ui: &mut Ui) {
+    let exe = std::env::current_exe().map(|e| e.display().to_string()).unwrap_or_default();
+    let mut line = |ui: &mut Ui, name: &str, about: &str, text: String| setting(ui, name, about, |ui| {
+        ui.horizontal(|ui| {
+            if ui.button("Copy").clicked() {
+                ui.ctx().copy_text(text.clone());
+                app.toast("Copied", false);
+            }
+            ui.add(Label::new(RichText::new(&text).monospace().size(12.0)).truncate()).on_hover_text(&text);
+        });
+    });
+    line(ui, "Claude Code", "Run this once in a terminal. Assistants then see the same songs as this window, and every change they make can be undone.", format!("claude mcp add --scope user kanade -- \"{exe}\" mcp"));
+    line(ui, "Other assistants", "For any program that speaks MCP: the command that connects it, and its argument", format!("\"{exe}\" mcp"));
+}
+
+fn keys_page(ui: &mut Ui) {
+    const KEYS: [(&str, &[(&str, &str)]); 4] = [
+        ("Everywhere", &[("Space", "Play or stop"), ("Ctrl+Z, Ctrl+Y", "Undo, redo"), ("Ctrl+S", "Save"), ("F5, F6, F7", "Piano roll, mixer, sound")]),
+        ("On the song", &[("Double-click", "Add a part, or open one"), ("C", "Cut the clip under the mouse"), ("Drag an edge", "Shorten or lengthen a clip"), ("Shift+drag", "Choose a stretch, to comment on it or cut it out"), ("M", "Mute the chosen clips"), ("Delete", "Remove them"), ("Alt+wheel", "Taller or flatter tracks")]),
+        ("In the piano roll", &[("Click", "Add a note"), ("Right-click", "Remove a note"), ("Ctrl+drag", "Choose notes"), ("Arrow up, down", "Move them by one key, with Shift by an octave")]),
+        ("On knobs and sliders", &[("Drag up or down", "Change it, with Shift more finely"), ("Double-click", "Back to where it started"), ("Right-click", "Type a value")]),
+    ];
+    for (name, keys) in KEYS {
+        ui.label(RichText::new(name).family(bold()));
+        Grid::new(name).num_columns(2).min_col_width(130.0).spacing(vec2(16.0, 5.0)).show(ui, |ui| for (k, what) in keys {
+            ui.label(RichText::new(*k).color(th().accent));
+            ui.label(*what);
+            ui.end_row();
+        });
+        ui.add_space(12.0);
+    }
 }
 
 fn rename(app: &mut App, ui: &Ui, s: &Shown) {
@@ -171,8 +268,6 @@ fn rename(app: &mut App, ui: &Ui, s: &Shown) {
     let (title, text) = match &mut r {
         Rename::Track(_, x) => ("Track", x),
         Rename::Pattern(_, x) => ("Pattern", x),
-        Rename::Channel(_, x) => ("Instrument", x),
-        Rename::Mixer(_, x) => ("Mixer track", x),
         Rename::Marker(_, x) => ("Marker", x),
     };
     let (mut ok, mut no) = (false, false);
@@ -199,8 +294,6 @@ fn rename(app: &mut App, ui: &Ui, s: &Shown) {
             match &r {
                 Rename::Track(i, x) => p.track_mut(*i)?.name = x.clone(),
                 Rename::Pattern(i, x) => p.pattern_mut(*i)?.name = x.clone(),
-                Rename::Channel(i, x) => p.channel_mut(*i)?.name = x.clone(),
-                Rename::Mixer(i, x) => p.mixer_track_mut(*i)?.name = x.clone(),
                 Rename::Marker(at, x) => if let Some(m) = p.markers.iter_mut().find(|m| m.beat == *at) { m.name = x.clone() },
             }
             Ok(())
@@ -273,7 +366,7 @@ fn export(app: &mut App, ui: &Ui, s: &Shown) {
             ui.add_space(4.0);
             if s.p.loop_range.is_some() { ui.checkbox(&mut x.part, "Only the looped part"); }
             ui.add_enabled(x.kind < 3, Checkbox::new(&mut x.seamless, "Repeats without a seam")).on_hover_text("Echoes at the end ring over the start").on_disabled_hover_text("MP3 and M4A always add a short silence");
-            ui.checkbox(&mut x.stems, "Also every mixer track as its own file");
+            ui.checkbox(&mut x.stems, "Also every track as its own file");
         });
         if x.running {
             ui.add_space(8.0);

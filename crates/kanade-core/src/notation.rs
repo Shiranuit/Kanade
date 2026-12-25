@@ -6,9 +6,9 @@
 //! Drums: `x..o X...` — one character per step: `X` accent, `x` normal, `o` soft, `.` rest.
 
 use crate::theory::parse_note;
-use crate::{Id, Note, Result, fail};
+use crate::{Note, Result, fail};
 
-pub fn melody(text: &str, channel: Id, start: f64, velocity: u8) -> Result<(Vec<Note>, f64)> {
+pub fn melody(text: &str, start: f64, velocity: u8) -> Result<(Vec<Note>, f64)> {
     let (mut notes, mut at, mut length) = (vec![], start, 1.0);
     let mut rest = text.trim();
     while !rest.is_empty() {
@@ -40,7 +40,7 @@ pub fn melody(text: &str, channel: Id, start: f64, velocity: u8) -> Result<(Vec<
         }
         if !matches!(name, "r" | "R" | "-") {
             for n in name.trim_matches(['[', ']']).split_whitespace() {
-                notes.push(Note { channel, start: at, length, pitch: parse_note(n)?, velocity: vel });
+                notes.push(Note { start: at, length, pitch: parse_note(n)?, velocity: vel });
             }
         }
         at += length;
@@ -48,7 +48,7 @@ pub fn melody(text: &str, channel: Id, start: f64, velocity: u8) -> Result<(Vec<
     Ok((notes, at - start))
 }
 
-pub fn steps(text: &str, channel: Id, start: f64, step: f64, pitch: u8, velocity: u8) -> Result<(Vec<Note>, f64)> {
+pub fn steps(text: &str, start: f64, step: f64, pitch: u8, velocity: u8) -> Result<(Vec<Note>, f64)> {
     let (mut notes, mut n) = (vec![], 0);
     for c in text.chars().filter(|c| !c.is_whitespace() && *c != '|') {
         let scale = match c {
@@ -60,7 +60,7 @@ pub fn steps(text: &str, channel: Id, start: f64, step: f64, pitch: u8, velocity
         };
         if scale > 0.0 {
             let velocity = (velocity as f32 * scale).clamp(1.0, 127.0) as u8;
-            notes.push(Note { channel, start: start + n as f64 * step, length: step, pitch, velocity });
+            notes.push(Note { start: start + n as f64 * step, length: step, pitch, velocity });
         }
         n += 1;
     }

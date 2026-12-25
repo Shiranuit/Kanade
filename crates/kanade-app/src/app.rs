@@ -7,13 +7,13 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, *};
 use kanade_core::theory::{self, ChordSpan, Key, Scale};
-use kanade_core::{EffectKind, Author, Clock, Id, Instrument, MASTER, Project, Result, Song, SongId, Synth, midi};
+use kanade_core::{EffectKind, Author, Clock, Content, Id, Instrument, MASTER, Note, Project, Result, Song, SongId, Source, Synth, midi};
 use kanade_engine::Sample;
 use kanade_studio::{Live, Status, Studio, home, serve, Settings};
 
 use crate::files::FileDialog;
 use crate::look::*;
-use crate::{browser, dialogs, dock, embed, helper, mixer, roll, timeline};
+use crate::{browser, comments, dialogs, dock, embed, helper, mixer, roll, timeline};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Tab {
@@ -23,6 +23,7 @@ pub enum Tab {
     Sound,
     Browser,
     Helper,
+    Comments,
 }
 
 /// Which part of the window Delete, Ctrl+A and the like act on.
@@ -41,12 +42,26 @@ pub struct View {
     pub row: f32,
     pub clips: BTreeSet<Id>,
     pub pattern: Option<Id>,
-    pub channel: Option<Id>,
-    pub strip: Id,
-    /// `None` shows the sends of the chosen mixer track.
+    /// The chosen track. Every part of the window shows this one.
+    pub track: Id,
+    /// `None` shows the sends of the chosen track.
     pub effect: Option<Id>,
+    /// The chosen recording, and which of its own effects is shown.
+    pub piece: Option<Id>,
+    pub piece_effect: Option<Id>,
+    /// A stretch of time on some tracks, chosen to comment on or cut out.
+    pub area: Option<(f64, f64, Vec<Id>)>,
+    /// The clip under the mouse, and the beat there.
+    pub under: Option<(Id, f64)>,
     pub strips_left: f32,
-    pub list_top: f32,
+    pub draft: Option<comments::Draft>,
+    /// The comment that is open, and the answer being written.
+    pub thread: Option<Id>,
+    pub answer: String,
+    pub find_thread: bool,
+    pub all_threads: bool,
+    /// Remarks by assistants that were there already.
+    heard: usize,
     /// Part of the window to bring to the front.
     pub tab: Option<Tab>,
     pub roll: roll::View,
@@ -55,8 +70,13 @@ pub struct View {
 
 impl View {
     fn new(p: &Project) -> Self {
-        Self { left: 0.0, scale: 12.0, top: 0.0, row: 64.0, clips: BTreeSet::new(), pattern: p.patterns.first().map(|q| q.id), channel: p.channels.first().map(|c| c.id), strip: MASTER, effect: p.mixer.first().and_then(|m| m.effects.first()).map(|e| e.id), strips_left: 0.0, list_top: 0.0, tab: None, roll: Default::default(), fitted: false }
+        let first = p.rows().next();
+        Self { left: 0.0, scale: 12.0, top: 0.0, row: 64.0, clips: BTreeSet::new(), pattern: None, track: first.map_or(MASTER, |t| t.id), effect: first.and_then(|t| t.effects.first()).map(|e| e.id), piece: None, piece_effect: None, area: None, under: None, strips_left: 0.0, draft: None, thread: None, answer: String::new(), find_thread: false, all_threads: false, heard: heard(p), tab: None, roll: Default::default(), fitted: false }
     }
+}
+
+fn heard(p: &Project) -> usize {
+    p.comments.iter().flat_map(|c| &c.thread).filter(|r| r.agent.is_some()).count()
 }
 
 /// The shown song as it is in this frame.
@@ -69,14 +89,14 @@ pub struct Shown {
     pub status: Status,
     pub clock: Clock,
     pub chords: Arc<Vec<ChordSpan>>,
+    /// Every note as it is heard, with its track.
+    pub notes: Arc<Vec<(Id, Note)>>,
 }
 
 /// What can be dragged from one part of the window to another.
 #[derive(Clone)]
 pub enum Gift {
     Sound(PathBuf),
-    /// One that is in the song already.
-    Instrument(Id, String),
     New(String, Instrument),
     /// A folder of recorded notes.
     Folder(PathBuf),
@@ -87,11 +107,13 @@ impl Gift {
     pub fn name(&self) -> String {
         match self {
             Self::Sound(f) | Self::Folder(f) => f.file_stem().unwrap_or_default().to_string_lossy().into_owned(),
-            Self::Instrument(_, n) | Self::New(n, _) | Self::Effect(n, _) => n.clone(),
+            Self::New(n, _) | Self::Effect(n, _) => n.clone(),
         }
     }
 }
 
+/// What is worked out from a version of a song and kept until the next.
+type Known = (u64, Arc<Vec<ChordSpan>>, Arc<Vec<(Id, Note)>>);
 type Done = Box<dyn FnOnce(&mut App) + Send>;
 type Waves = Arc<Mutex<HashMap<PathBuf, Option<Arc<Vec<(f32, f32)>>>>>>;
 
@@ -129,7 +151,7 @@ pub struct App {
     pub preview: Option<Preview>,
     waves: Waves,
     wave_jobs: mpsc::Sender<PathBuf>,
-    chords: HashMap<SongId, (u64, Arc<Vec<ChordSpan>>)>,
+    chords: HashMap<SongId, Known>,
     gesture: Option<(SongId, Instant)>,
     /// How often a mouse button went down. Each press begins a new step in the history.
     presses: u64,
@@ -295,6 +317,47 @@ impl App {
         self.views.entry(s.id).or_insert_with(|| View::new(&s.p))
     }
 
+    /// Chooses a track, and something on it to work with.
+    pub fn choose(&mut self, s: &Shown, track: Id) {
+        let v = self.view(s);
+        if v.track == track { return }
+        (v.track, v.roll.fitted) = (track, false);
+        v.effect = s.p.track(track).ok().and_then(|t| t.effects.first()).map(|e| e.id);
+        self.settle(s);
+    }
+    /// What was chosen may be gone, or belong to another track.
+    fn settle(&mut self, s: &Shown) {
+        let v = self.view(s);
+        if s.p.track(v.track).is_err() { v.track = s.p.rows().next().map_or(MASTER, |t| t.id) }
+        let on: Vec<_> = { let mut l: Vec<_> = s.p.clips.iter().filter(|c| c.track == v.track).collect(); l.sort_by(|a, b| a.start.total_cmp(&b.start)); l };
+        let track = s.p.track(v.track).ok();
+        let gone = v.pattern.is_none_or(|q| s.p.pattern(q).is_err());
+        // A pattern that lies nowhere yet can be looked at from any track.
+        let elsewhere = v.pattern.is_some_and(|q| s.p.clips.iter().any(|c| c.pattern() == Some(q)) && !on.iter().any(|c| c.pattern() == Some(q)));
+        if track.is_some_and(|t| t.instrument().is_some()) && (gone || elsewhere) {
+            let new = on.iter().find_map(|c| c.pattern());
+            if v.pattern != new { (v.pattern, v.roll.fitted) = (new, false) }
+        } else if gone {
+            v.pattern = None;
+        }
+        if track.is_some_and(|t| t.source == Source::Recordings) && !on.iter().any(|c| Some(c.id) == v.piece) { v.piece = on.first().map(|c| c.id) }
+        if v.piece.is_some_and(|c| s.p.clip(c).is_err()) { v.piece = None }
+        if v.thread.is_some_and(|c| s.p.comment(c).is_err()) { v.thread = None }
+        v.clips.retain(|c| s.p.clip(*c).is_ok());
+        let now = heard(&s.p);
+        let new = now > std::mem::replace(&mut v.heard, now);
+        if new && let Some(r) = s.p.comments.iter().flat_map(|c| &c.thread).filter(|r| r.agent.is_some()).max_by_key(|r| r.at) {
+            let text: String = r.text.chars().take(120).collect();
+            self.toast(format!("{} answered: {text}", r.agent.as_deref().unwrap_or("Assistant")), false);
+        }
+    }
+    /// The track whose notes are being written, which stays while a shared track is chosen.
+    pub fn player(&mut self, s: &Shown) -> Option<Id> {
+        let v = self.view(s);
+        let plays = |t: Id| s.p.track(t).is_ok_and(|t| t.instrument().is_some());
+        Some(v.track).filter(|t| plays(*t)).or_else(|| s.p.clips.iter().find(|c| c.pattern().is_some() && c.pattern() == v.pattern).map(|c| c.track)).or_else(|| s.p.rows().map(|t| t.id).find(|t| plays(*t)))
+    }
+
     /// Changes the shown song as one step.
     pub fn edit<T>(&mut self, s: &Shown, label: &str, change: impl FnOnce(&mut Project) -> Result<T>) -> Option<T> {
         let r = s.song.lock().edit(Author::User, label, change);
@@ -340,10 +403,11 @@ impl App {
             self.now = Some(w.song);
             let Some(s) = self.shown() else { return };
             use kanade_studio::tools::Panel;
+            let on = w.track.or_else(|| s.p.clips.iter().find(|c| w.pattern.is_some() && c.pattern() == w.pattern).map(|c| c.track));
+            if let Some(t) = on { self.choose(&s, t) }
+            if let Some(c) = w.comment { comments::open(self, &s, c) }
             let v = self.view(&s);
             if let Some(q) = w.pattern { (v.pattern, v.roll.fitted) = (Some(q), false) }
-            if let Some(c) = w.instrument { (v.channel, v.roll.fitted) = (Some(c), false) }
-            if let Some(m) = w.mixer { v.strip = m }
             v.tab = w.panel.map(|p| match p {
                 Panel::PianoRoll => Tab::Roll,
                 Panel::Mixer => Tab::Mixer,
@@ -351,7 +415,8 @@ impl App {
                 Panel::Helper => Tab::Helper,
                 Panel::Playlist => Tab::Playlist,
                 Panel::Browser => Tab::Browser,
-            });
+                Panel::Comments => Tab::Comments,
+            }).or(v.tab);
         }
     }
 
@@ -395,16 +460,7 @@ impl App {
     }
 
     pub fn create(&mut self) {
-        let mut p = Project::default();
-        let c = p.add_channel("Synth", Instrument::Synth(Synth::default()));
-        for n in 1..=4 {
-            p.add_track(&format!("Track {n}"));
-        }
-        let id = self.studio.workspace.create(p).id;
-        self.now = Some(id);
-        if let Some(s) = self.shown() {
-            self.view(&s).channel = Some(c);
-        }
+        self.now = Some(self.studio.workspace.create(Project::default()).id);
     }
 
     pub fn open(&mut self, path: PathBuf) {
@@ -475,15 +531,16 @@ impl App {
         let song = self.studio.song(id).ok()?;
         let live = self.studio.live(id).ok()?;
         let (p, revision) = { let s = song.lock(); (s.project().clone(), s.revision()) };
-        let chords = match self.chords.get(&id) {
-            Some((r, c)) if *r == revision => c.clone(),
+        let (chords, notes) = match self.chords.get(&id) {
+            Some((r, c, n)) if *r == revision => (c.clone(), n.clone()),
             _ => {
-                let c = Arc::new(theory::chords(&midi::song_notes(&p), p.end(), p.beats_per_bar as f64));
-                self.chords.insert(id, (revision, c.clone()));
-                c
+                let c = Arc::new(theory::chords(&midi::heard(&p), p.end(), p.beats_per_bar as f64));
+                let n = Arc::new(midi::song_notes(&p));
+                self.chords.insert(id, (revision, c.clone(), n.clone()));
+                (c, n)
             }
         };
-        Some(Shown { id, status: live.status(), clock: p.clock(), song, p, live, chords })
+        Some(Shown { id, status: live.status(), clock: p.clock(), song, p, live, chords, notes })
     }
 
     /// Plays a recording once, beside the song.
@@ -508,8 +565,8 @@ impl App {
             let seconds = Sample::read(&path)?.seconds();
             song.lock().edit(Author::User, "Listen", |p| {
                 *p = Project::default();
-                let t = p.add_track("Listen");
-                p.add_clip(t, 0.0, seconds * 2.0, kanade_core::Content::Audio { path, seconds, gain_db: -4.0, fade_in: 0.0, fade_out: 0.0, output: MASTER, semitones: 0.0 })
+                let t = p.add_track("Listen", Source::Recordings);
+                p.add_clip(t, 0.0, seconds * 2.0, Content::Audio { path, seconds, gain_db: -4.0, fade_in: 0.0, fade_out: 0.0, semitones: 0.0, reverse: false, effects: vec![] })
             })?;
             live.ready();
             live.play(Some(0.0));
@@ -551,7 +608,7 @@ impl App {
         match pattern {
             _ if s.status.recording.is_some() => self.record(s, None),
             _ if s.status.playing => s.live.stop(),
-            Some(q) if self.focus == Focus::Roll => s.live.play_pattern(q, 0.0),
+            Some(q) if self.focus == Focus::Roll => { let on = self.player(s); s.live.play_pattern(q, on, 0.0) }
             _ => s.live.play(None),
         }
     }
@@ -718,12 +775,7 @@ impl App {
         self.work("Reading", move || {
             let Some(f) = FileDialog::new().add_filter("MIDI", &["mid", "midi"]).pick_file() else { return kanade_core::fail("") };
             let read = midi::read(&std::fs::read(&f)?)?;
-            let name = f.file_stem().unwrap_or_default().to_string_lossy().into_owned();
-            song.lock().edit(Author::User, "Import MIDI", |p| {
-                let (id, _) = midi::import(p, read, &name, |_| Instrument::Synth(Synth::default()))?;
-                let (t, length) = (p.add_track(&name), p.pattern(id)?.length);
-                p.add_clip(t, 0.0, length, kanade_core::Content::Pattern { pattern: id })
-            })
+            song.lock().edit(Author::User, "Import MIDI", |p| midi::import(p, read, |_| Instrument::Synth(Synth::default())))
         }, |_, _| ());
     }
 
@@ -833,7 +885,7 @@ impl App {
             ui.separator();
             ui.horizontal(|ui| {
                 if ui.button("Guess from the notes").clicked() {
-                    set = Some(theory::guess_keys(&midi::song_notes(&s.p)).first().map(|k| k.0));
+                    set = Some(theory::guess_keys(&midi::heard(&s.p)).first().map(|k| k.0));
                 }
                 if ui.button("None").clicked() { set = Some(None) }
             });
@@ -950,31 +1002,34 @@ impl App {
         let frame = shot.frames;
         self.ctx.request_repaint();
         if let (20, Some(s)) = (frame, self.shown()) {
-            // What to show in the picture, such as KANADE_TAB=roll,play,strip2
+            // What to show in the picture, such as KANADE_TAB=roll,play,track2
             for word in std::env::var("KANADE_TAB").unwrap_or_default().split(',') {
                 let v = self.view(&s);
                 match word {
                     "roll" => v.tab = Some(Tab::Roll),
                     "mixer" => v.tab = Some(Tab::Mixer),
+                    "comments" => v.tab = Some(Tab::Comments),
+                    "helper" => v.tab = Some(Tab::Helper),
                     "out" => self.layout.take_out(Tab::Mixer),
-                    "settings" => self.dialogs.settings = true,
+                    w if w.starts_with("settings") => (self.dialogs.settings, self.dialogs.group) = (true, w[8..].parse().unwrap_or(0)),
                     "sound" => v.tab = Some(Tab::Sound),
                     "play" => {
                         // The picture needs movement, not noise.
-                        let _ = s.song.lock().edit(Author::User, "Quiet", |p| { p.mixer_track_mut(MASTER)?.gain_db = -100.0; Ok(()) });
+                        let _ = s.song.lock().edit(Author::User, "Quiet", |p| { p.track_mut(MASTER)?.gain_db = -100.0; Ok(()) });
                         s.live.ready();
                         s.live.play(Some(66.0));
                     }
                     "window" => {
                         s.live.ready();
-                        for x in s.p.channels.iter().filter_map(|c| s.live.plugins.get(c.id)) { if let Err(e) = x.show("Plugin") { eprintln!("{e}") } }
+                        for x in s.p.rows().filter_map(|c| s.live.plugins.get(c.id)) { if let Err(e) = x.show("Plugin") { eprintln!("{e}") } }
                     }
                     "export" => self.dialogs.start_export(&s),
                     _ => {
-                        if let Some(n) = word.strip_prefix("strip").and_then(|n| n.parse::<usize>().ok()).and_then(|n| s.p.mixer.get(n)) { (v.strip, v.effect) = (n.id, n.effects.first().map(|e| e.id)) }
-                        if let Some(n) = word.strip_prefix("channel").and_then(|n| n.parse::<usize>().ok()).and_then(|n| s.p.channels.get(n)) { v.channel = Some(n.id) }
+                        if let Some(n) = word.strip_prefix("track").and_then(|n| n.parse::<usize>().ok()).and_then(|n| s.p.tracks.get(n)) { self.choose(&s, n.id) }
+                        let v = self.view(&s);
                         if let Some(n) = word.strip_prefix("pattern").and_then(|n| n.parse::<usize>().ok()).and_then(|n| s.p.patterns.get(n)) { v.pattern = Some(n.id) }
-                        if let Some(n) = word.strip_prefix("fx").and_then(|n| n.parse::<usize>().ok()) { v.effect = s.p.mixer_track(v.strip).ok().and_then(|m| m.effects.get(n)).map(|e| e.id) }
+                        if let Some(n) = word.strip_prefix("comment").and_then(|n| n.parse::<usize>().ok()).and_then(|n| s.p.comments.get(n)) { v.thread = Some(n.id) }
+                        if let Some(n) = word.strip_prefix("fx").and_then(|n| n.parse::<usize>().ok()) { v.effect = s.p.track(v.track).ok().and_then(|m| m.effects.get(n)).map(|e| e.id) }
                     }
                 }
             }
@@ -1013,6 +1068,7 @@ impl App {
         self.take_shot();
         let s = self.shown();
         if let Some(s) = &s {
+            self.settle(s);
             self.keys(s);
             self.read_levels(s);
         }

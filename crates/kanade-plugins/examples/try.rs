@@ -12,13 +12,11 @@ fn main() -> Result<()> {
     let name = path.file_stem().unwrap().to_string_lossy().into_owned();
     let r = PluginRef { path, class: String::new(), name: name.clone(), state: Default::default() };
     let mut p = Project::default();
-    let c = p.add_channel("X", if effect { Instrument::Synth(Synth::default()) } else { Instrument::Plugin(r.clone()) });
-    let out = p.channels[0].output;
-    let owner = if effect { p.add_effect(out, EffectKind::Plugin(r), None)? } else { c };
+    let c = p.add_instrument("X", if effect { Instrument::Synth(Synth::default()) } else { Instrument::Plugin(r.clone()) });
+    let owner = if effect { p.add_effect(c, EffectKind::Plugin(r), None)? } else { c };
     let q = p.add_pattern("P", 8.0);
-    p.pattern_mut(q)?.notes = notation::melody("D3:2 A3 D4 F4", c, 0.0, 100)?.0;
-    let t = p.add_track("T");
-    p.add_clip(t, 0.0, 8.0, Content::Pattern { pattern: q })?;
+    p.pattern_mut(q)?.notes = notation::melody("D3:2 A3 D4 F4", 0.0, 100)?.0;
+    p.add_clip(c, 0.0, 8.0, Content::Pattern { pattern: q })?;
 
     let plugins = Plugins::default();
     let clock = Instant::now();

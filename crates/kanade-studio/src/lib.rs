@@ -1,5 +1,6 @@
 //! Everything Kanade can do with songs. The window and the agents both work through this.
 
+pub mod cores;
 pub mod live;
 pub mod mapping;
 pub mod serve;
@@ -9,10 +10,10 @@ mod text;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use kanade_core::{Author, Project, Result, Song, SongId, Workspace, file};
+use kanade_core::{Author, Project, Result, Song, Source, SongId, Workspace, file};
 use kanade_engine::{Rendered, Request, Sample, render};
 use kanade_plugins::Plugins;
 
@@ -23,9 +24,6 @@ pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// Songs being written at the same time. More would take the whole computer.
-const RENDERS: usize = 3;
-
 pub struct Studio {
     pub workspace: Workspace,
     pub settings: Arc<Shelf>,
@@ -34,7 +32,7 @@ pub struct Studio {
     /// Where recordings are kept.
     pub recordings: PathBuf,
     live: Mutex<HashMap<SongId, Arc<Live>>>,
-    renders: (Mutex<usize>, Condvar),
+    pub cores: cores::Cores,
     recovery: PathBuf,
     kept: Mutex<HashMap<SongId, u64>>,
 }
@@ -43,9 +41,9 @@ pub struct Studio {
 pub struct View {
     pub song: SongId,
     pub panel: Option<tools::Panel>,
-    pub instrument: Option<kanade_core::Id>,
+    pub track: Option<kanade_core::Id>,
     pub pattern: Option<kanade_core::Id>,
-    pub mixer: Option<kanade_core::Id>,
+    pub comment: Option<kanade_core::Id>,
 }
 
 #[derive(Debug, Clone)]
@@ -70,7 +68,8 @@ pub fn home() -> PathBuf {
 
 impl Studio {
     pub fn new(home: &Path) -> Arc<Self> {
-        let studio = Arc::new(Self { workspace: Workspace::new(home.join("samples")), settings: Arc::new(Shelf::open(home.join("settings.json"))), view: Mutex::default(), recordings: home.join("recordings"), live: Mutex::default(), renders: Default::default(), recovery: home.join("recovery"), kept: Mutex::default() });
+        let settings = Arc::new(Shelf::open(home.join("settings.json")));
+        let studio = Arc::new(Self { workspace: Workspace::new(home.join("samples")), cores: cores::Cores::new(settings.clone()), settings, view: Mutex::default(), recordings: home.join("recordings"), live: Mutex::default(), recovery: home.join("recovery"), kept: Mutex::default() });
         let weak = Arc::downgrade(&studio);
         std::thread::spawn(move || {
             loop {
@@ -153,21 +152,7 @@ impl Studio {
     pub fn render(&self, id: SongId, request: &Request, change: impl FnOnce(&mut Project), progress: impl FnMut(f32) -> bool) -> Result<Rendered> {
         let mut project = (*self.current(id)?).clone();
         change(&mut project);
-        let (count, freed) = &self.renders;
-        let mut n = lock(count);
-        while *n >= RENDERS {
-            n = freed.wait(n).unwrap_or_else(|e| e.into_inner());
-        }
-        *n += 1;
-        drop(n);
-        struct Done<'a>(&'a (Mutex<usize>, Condvar));
-        impl Drop for Done<'_> {
-            fn drop(&mut self) {
-                *lock(&self.0.0) -= 1;
-                self.0.1.notify_one();
-            }
-        }
-        let _done = Done(&self.renders);
+        let _core = self.cores.take();
         let plugins = Plugins::default();
         let result = render(&project, Box::new(plugins.clone()), request, progress);
         plugins.clear();
@@ -211,11 +196,10 @@ impl Studio {
             Some(start) => Some(song.lock().edit(author.clone(), "Record", |p| {
                 const NAME: &str = "Recording";
                 let length = p.clock().beat(p.clock().seconds(start) + seconds) - start;
-                let free = p.tracks.iter().find(|t| t.name.starts_with(NAME) && !p.clips.iter().any(|c| c.track == t.id && c.start < start + length && c.end() > start)).map(|t| t.id);
+                let free = p.tracks.iter().find(|t| t.name.starts_with(NAME) && t.source == Source::Recordings && !p.clips.iter().any(|c| c.track == t.id && c.start < start + length && c.end() > start)).map(|t| t.id);
                 let many = p.tracks.iter().filter(|t| t.name.starts_with(NAME)).count();
-                let track = free.unwrap_or_else(|| p.add_track(&if many == 0 { NAME.to_owned() } else { format!("{NAME} {}", many + 1) }));
-                let output = match p.mixer.iter().find(|m| m.name == NAME) { Some(m) => m.id, None => p.add_mixer_track(NAME) };
-                p.add_clip(track, start, length, kanade_core::Content::Audio { path: path.clone(), seconds, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, output, semitones: 0.0 })
+                let track = free.unwrap_or_else(|| p.add_track(&if many == 0 { NAME.to_owned() } else { format!("{NAME} {}", many + 1) }, Source::Recordings));
+                p.add_clip(track, start, length, kanade_core::Content::Audio { path: path.clone(), seconds, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, semitones: 0.0, reverse: false, effects: vec![] })
             })?),
         };
         Ok(Recorded { path, seconds, peak, start: at, clip })

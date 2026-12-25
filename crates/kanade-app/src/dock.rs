@@ -7,9 +7,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::app::{App, Shown, Tab};
 use crate::look::*;
-use crate::{browser, helper, mixer, roll, sound, timeline};
+use crate::{browser, comments, helper, mixer, roll, sound, timeline};
 
-pub const ALL: [Tab; 6] = [Tab::Playlist, Tab::Roll, Tab::Mixer, Tab::Sound, Tab::Browser, Tab::Helper];
+pub const ALL: [Tab; 7] = [Tab::Playlist, Tab::Roll, Tab::Mixer, Tab::Sound, Tab::Browser, Tab::Helper, Tab::Comments];
 
 impl Tab {
     pub fn name(self) -> &'static str {
@@ -20,16 +20,18 @@ impl Tab {
             Self::Sound => "Sound",
             Self::Browser => "Browser",
             Self::Helper => "Helper",
+            Self::Comments => "Comments",
         }
     }
     fn about(self) -> &'static str {
         match self {
-            Self::Playlist => "What plays when. Each row is a track",
-            Self::Roll => "Write the notes of an instrument (F5)",
+            Self::Playlist => "What plays when. Each row is a track with one sound",
+            Self::Roll => "Write the notes of a track (F5)",
             Self::Mixer => "How loud everything is, and effects such as reverb (F6)",
-            Self::Sound => "What the chosen instrument sounds like (F7)",
+            Self::Sound => "What the chosen track sounds like (F7)",
             Self::Browser => "Instruments, effects and sounds to drag into the song",
             Self::Helper => "Ideas for chords, and a look over your notes",
+            Self::Comments => "What you and your assistant say about parts of the song",
         }
     }
 }
@@ -48,7 +50,7 @@ impl Default for Layout {
         let main = docks.main_surface_mut();
         let [song, side] = main.split_left(NodeIndex::root(), 0.17, vec![Tab::Browser]);
         main.split_below(song, 0.52, vec![Tab::Roll, Tab::Mixer, Tab::Sound]);
-        main.split_below(side, 0.5, vec![Tab::Helper]);
+        main.split_below(side, 0.5, vec![Tab::Helper, Tab::Comments]);
         Self { docks, out: vec![] }
     }
 }
@@ -73,7 +75,8 @@ impl Layout {
     /// Beside the parts it usually lies with.
     fn put(&mut self, t: Tab) {
         let friends: &[Tab] = match t {
-            Tab::Browser | Tab::Helper => &[Tab::Browser, Tab::Helper],
+            Tab::Comments => &[Tab::Helper, Tab::Browser],
+            Tab::Browser | Tab::Helper => &[Tab::Browser, Tab::Helper, Tab::Comments],
             Tab::Playlist => &[],
             _ => &[Tab::Roll, Tab::Mixer, Tab::Sound],
         };
@@ -83,7 +86,7 @@ impl Layout {
             Some((node, _)) => { main.set_focused_node(node); main.push_to_focused_leaf(t); }
             None if main.is_empty() => main.push_to_first_leaf(t),
             None => match t {
-                Tab::Browser | Tab::Helper => { main.split_left(NodeIndex::root(), 0.17, vec![t]); }
+                Tab::Browser | Tab::Helper | Tab::Comments => { main.split_left(NodeIndex::root(), 0.17, vec![t]); }
                 Tab::Playlist => { main.split_above(NodeIndex::root(), 0.5, vec![t]); }
                 _ => { main.split_below(NodeIndex::root(), 0.55, vec![t]); }
             },
@@ -124,6 +127,7 @@ fn draw(app: &mut App, ui: &mut Ui, t: Tab, s: &Shown) {
         Tab::Sound => sound::show(app, &mut c, rect, s),
         Tab::Browser => browser::show(app, &mut c, rect, Some(s)),
         Tab::Helper => helper::show(app, &mut c, rect, s),
+        Tab::Comments => comments::show(app, &mut c, rect, s),
     }
 }
 

@@ -142,12 +142,13 @@ pub fn resample(x: &[f32], from: u32, to: u32) -> Vec<f32> {
 pub struct Library {
     pub rate: u32,
     samples: HashMap<PathBuf, Arc<Sample>>,
+    reversed: HashMap<PathBuf, Arc<Sample>>,
     fonts: HashMap<PathBuf, Arc<rustysynth::SoundFont>>,
 }
 
 impl Library {
     pub fn new(rate: u32) -> Self {
-        Self { rate, samples: HashMap::new(), fonts: HashMap::new() }
+        Self { rate, samples: HashMap::new(), reversed: HashMap::new(), fonts: HashMap::new() }
     }
     pub fn sample(&mut self, path: &Path) -> Result<Arc<Sample>> {
         if let Some(s) = self.samples.get(path) {
@@ -155,6 +156,22 @@ impl Library {
         }
         let s = Arc::new(Sample::read(path)?.at_rate(self.rate));
         self.samples.insert(path.to_owned(), s.clone());
+        Ok(s)
+    }
+    /// The recording, from end to beginning if asked.
+    pub fn turned(&mut self, path: &Path, reverse: bool) -> Result<Arc<Sample>> {
+        if !reverse {
+            return self.sample(path);
+        }
+        if let Some(s) = self.reversed.get(path) {
+            return Ok(s.clone());
+        }
+        let s = self.sample(path)?;
+        let turn = |x: &[f32]| -> Arc<[f32]> { x.iter().rev().copied().collect() };
+        let left = turn(&s.left);
+        let right = if Arc::ptr_eq(&s.left, &s.right) { left.clone() } else { turn(&s.right) };
+        let s = Arc::new(Sample { rate: s.rate, left, right });
+        self.reversed.insert(path.to_owned(), s.clone());
         Ok(s)
     }
     pub fn font(&mut self, path: &Path) -> Result<Arc<rustysynth::SoundFont>> {
@@ -170,6 +187,7 @@ impl Library {
     /// Forgets a file, so the next use reads it again.
     pub fn forget(&mut self, path: &Path) {
         self.samples.remove(path);
+        self.reversed.remove(path);
         self.fonts.remove(path);
     }
 }

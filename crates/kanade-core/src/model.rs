@@ -15,7 +15,7 @@ pub const MASTER: Id = 1;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Color(pub u8, pub u8, pub u8);
 
-/// Clip and channel colours, chosen to stay apart on a dark background.
+/// Track colours, chosen to stay apart on a dark background.
 pub const PALETTE: [Color; 12] = [
     Color(232, 132, 92),
     Color(104, 168, 232),
@@ -45,7 +45,6 @@ pub struct Marker {
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Note {
-    pub channel: Id,
     pub start: f64,
     pub length: f64,
     /// MIDI number, 60 is middle C (C4).
@@ -60,18 +59,18 @@ impl Note {
     }
 }
 
+/// Notes only. Each track it is placed on plays them with its own instrument.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Pattern {
     pub id: Id,
     pub name: String,
-    pub color: Color,
     pub length: f64,
     pub notes: Vec<Note>,
 }
 
 impl Pattern {
     pub fn sort(&mut self) {
-        self.notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.channel.cmp(&b.channel)).then(a.pitch.cmp(&b.pitch)));
+        self.notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
     }
 }
 
@@ -206,28 +205,47 @@ impl Instrument {
     }
 }
 
-/// One instrument. Notes in every pattern point at a channel.
+/// Where the sound of a track comes from.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Channel {
-    pub id: Id,
-    pub name: String,
-    pub color: Color,
-    pub instrument: Arc<Instrument>,
-    /// The mixer track it plays into.
-    pub output: Id,
-    pub gain_db: f32,
-    pub pan: f32,
-    pub mute: bool,
-    pub solo: bool,
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    /// Plays the patterns placed on it.
+    Instrument(Arc<Instrument>),
+    /// Plays the recordings placed on it.
+    Recordings,
+    /// Only what other tracks send or play into it. The master is one of these.
+    Bus,
 }
 
+/// One row of the song: one sound, one level, one mute, and its effects.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Track {
     pub id: Id,
     pub name: String,
     pub color: Color,
+    pub source: Source,
+    pub gain_db: f32,
+    /// -1 left, 1 right.
+    pub pan: f32,
     pub mute: bool,
     pub solo: bool,
+    pub effects: Vec<Effect>,
+    pub sends: Vec<Send>,
+    /// `None` only for the master, or for a track heard through its sends alone.
+    pub output: Option<Id>,
+}
+
+impl Track {
+    pub fn instrument(&self) -> Option<&Arc<Instrument>> {
+        match &self.source { Source::Instrument(i) => Some(i), _ => None }
+    }
+    pub fn is_bus(&self) -> bool {
+        matches!(self.source, Source::Bus)
+    }
+    /// Can this be placed on it?
+    pub fn takes(&self, c: &Content) -> bool {
+        matches!((&self.source, c), (Source::Instrument(_), Content::Pattern { .. }) | (Source::Recordings, Content::Audio { .. }))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -242,9 +260,13 @@ pub enum Content {
         /// Beats.
         fade_in: f64,
         fade_out: f64,
-        /// Mixer track.
-        output: Id,
         semitones: f32,
+        /// Plays the file from its end to its beginning.
+        #[serde(default)]
+        reverse: bool,
+        /// For this piece alone, before the effects of its track.
+        #[serde(default)]
+        effects: Vec<Effect>,
     },
 }
 
@@ -264,6 +286,15 @@ pub struct Clip {
 impl Clip {
     pub fn end(&self) -> f64 {
         self.start + self.length
+    }
+    pub fn pattern(&self) -> Option<Id> {
+        match self.content { Content::Pattern { pattern } => Some(pattern), _ => None }
+    }
+    pub fn effects(&self) -> &[Effect] {
+        match &self.content { Content::Audio { effects, .. } => effects, _ => &[] }
+    }
+    pub fn effects_mut(&mut self) -> Option<&mut Vec<Effect>> {
+        match &mut self.content { Content::Audio { effects, .. } => Some(effects), _ => None }
     }
 }
 
@@ -358,32 +389,48 @@ pub struct Send {
     pub gain_db: f32,
 }
 
+/// A remark about a place in the song, and the answers to it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct MixerTrack {
+pub struct Comment {
     pub id: Id,
-    pub name: String,
-    pub color: Color,
-    pub gain_db: f32,
-    /// -1 left, 1 right.
-    pub pan: f32,
-    pub mute: bool,
-    pub solo: bool,
-    pub effects: Vec<Effect>,
-    pub sends: Vec<Send>,
-    /// `None` only for the master, or for a track heard through its sends alone.
-    pub output: Option<Id>,
+    pub spot: Spot,
+    pub thread: Vec<Remark>,
+    #[serde(default)]
+    pub done: bool,
+}
+
+/// What a comment is about.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Spot {
+    /// The rows it covers. None means the whole song at that time.
+    pub tracks: Vec<Id>,
+    /// Set for notes in the piano roll. Beats then count from the start of the pattern.
+    #[serde(default)]
+    pub pattern: Option<Id>,
+    pub from: f64,
+    pub to: f64,
+    /// Lowest and highest key, for notes in the piano roll.
+    #[serde(default)]
+    pub keys: Option<(u8, u8)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Remark {
+    /// Name of the agent, or `None` for the person at the window.
+    pub agent: Option<String>,
+    pub text: String,
+    /// Seconds since 1970.
+    pub at: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Target {
-    ChannelGain { channel: Id },
-    ChannelPan { channel: Id },
     TrackGain { track: Id },
     TrackPan { track: Id },
     SendGain { track: Id, to: Id },
     EffectMix { effect: Id },
-    /// A plugin's parameter, on a channel or an effect; values are 0 to 1.
+    /// A plugin's parameter, on a track's instrument or an effect; values are 0 to 1.
     PluginParam { owner: Id, param: u32 },
 }
 
@@ -418,11 +465,12 @@ pub struct Project {
     pub tempo: Vec<TempoPoint>,
     pub beats_per_bar: u32,
     pub key: Option<Key>,
-    pub channels: Vec<Channel>,
-    pub patterns: Vec<Arc<Pattern>>,
+    /// The master, then rows and shared tracks in the order they are shown.
     pub tracks: Vec<Track>,
+    pub patterns: Vec<Arc<Pattern>>,
     pub clips: Vec<Clip>,
-    pub mixer: Vec<MixerTrack>,
+    #[serde(default)]
+    pub comments: Vec<Comment>,
     #[serde(default)]
     pub automation: Vec<Automation>,
     #[serde(default)]
@@ -432,22 +480,24 @@ pub struct Project {
     pub next_id: Id,
 }
 
+/// The version of the song format written now.
+pub const FORMAT: u32 = 2;
+
 impl Default for Project {
     fn default() -> Self {
-        let master = MixerTrack { id: MASTER, name: "Master".into(), color: Color(200, 200, 204), gain_db: 0.0, pan: 0.0, mute: false, solo: false, effects: vec![], sends: vec![], output: None };
+        let master = Track { id: MASTER, name: "Master".into(), color: Color(200, 200, 204), source: Source::Bus, gain_db: 0.0, pan: 0.0, mute: false, solo: false, effects: vec![], sends: vec![], output: None };
         Self {
-            format: 1,
+            format: FORMAT,
             name: "Untitled".into(),
             author: String::new(),
             notes: String::new(),
             tempo: vec![TempoPoint { beat: 0.0, bpm: 120.0 }],
             beats_per_bar: 4,
             key: None,
-            channels: vec![],
+            tracks: vec![master],
             patterns: vec![],
-            tracks: vec![],
             clips: vec![],
-            mixer: vec![master],
+            comments: vec![],
             automation: vec![],
             markers: vec![],
             loop_range: None,
@@ -474,10 +524,22 @@ macro_rules! lookup {
 }
 
 impl Project {
-    lookup!(channel, channel_mut, channels, Channel, "channel");
-    lookup!(track, track_mut, tracks, Track, "playlist track");
+    lookup!(track, track_mut, tracks, Track, "track");
     lookup!(clip, clip_mut, clips, Clip, "clip");
-    lookup!(mixer_track, mixer_track_mut, mixer, MixerTrack, "mixer track");
+    lookup!(comment, comment_mut, comments, Comment, "comment");
+
+    /// The tracks that things can be placed on, from top to bottom.
+    pub fn rows(&self) -> impl DoubleEndedIterator<Item = &Track> {
+        self.tracks.iter().filter(|t| !t.is_bus())
+    }
+    /// The sound of a track, if it plays notes.
+    pub fn sound_mut(&mut self, track: Id) -> Result<&mut Instrument> {
+        let t = self.track_mut(track)?;
+        match &mut t.source {
+            Source::Instrument(i) => Ok(Arc::make_mut(i)),
+            _ => fail(format!("{} has no instrument", t.name)),
+        }
+    }
 
     pub fn pattern(&self, id: Id) -> Result<&Arc<Pattern>> {
         self.patterns.iter().find(|x| x.id == id).ok_or_else(|| crate::Error(format!("There is no pattern with id {id}")))
@@ -488,8 +550,33 @@ impl Project {
             None => fail(format!("There is no pattern with id {id}")),
         }
     }
+    /// All effects, on tracks and on single recordings.
+    pub fn effects(&self) -> impl Iterator<Item = &Effect> {
+        self.tracks.iter().flat_map(|t| &t.effects).chain(self.clips.iter().flat_map(|c| c.effects()))
+    }
+    pub fn effects_mut(&mut self) -> impl Iterator<Item = &mut Effect> {
+        self.tracks.iter_mut().flat_map(|t| &mut t.effects).chain(self.clips.iter_mut().flat_map(|c| c.effects_mut().into_iter().flatten()))
+    }
+    /// The effects of a track, or of one recording.
+    pub fn chain_mut(&mut self, owner: Id) -> Result<&mut Vec<Effect>> {
+        if self.clips.iter().any(|c| c.id == owner) {
+            return self.clip_mut(owner)?.effects_mut().ok_or_else(|| crate::Error("Only recordings have effects of their own. Put it on the track instead".into()));
+        }
+        Ok(&mut self.track_mut(owner)?.effects)
+    }
+    /// The chain an effect stands in.
+    pub fn chain_with(&mut self, effect: Id) -> Result<&mut Vec<Effect>> {
+        self.effect_mut(effect)?;
+        let mut chains = self.tracks.iter_mut().map(|t| &mut t.effects).chain(self.clips.iter_mut().filter_map(|c| c.effects_mut()));
+        Ok(chains.find(|l| l.iter().any(|e| e.id == effect)).expect("it was found above"))
+    }
+    pub fn remove_effect(&mut self, id: Id) -> Result<()> {
+        self.chain_with(id)?.retain(|e| e.id != id);
+        self.tidy();
+        Ok(())
+    }
     pub fn effect_mut(&mut self, id: Id) -> Result<&mut Effect> {
-        self.mixer.iter_mut().flat_map(|t| &mut t.effects).find(|e| e.id == id).ok_or_else(|| crate::Error(format!("There is no effect with id {id}")))
+        self.effects_mut().find(|e| e.id == id).ok_or_else(|| crate::Error(format!("There is no effect with id {id}")))
     }
 
     pub fn new_id(&mut self) -> Id {
@@ -501,125 +588,182 @@ impl Project {
         PALETTE[n % PALETTE.len()]
     }
 
-    /// Adds an instrument with its own mixer track.
-    pub fn add_channel(&mut self, name: &str, instrument: Instrument) -> Id {
-        let color = self.color(self.channels.len());
-        let output = self.add_mixer_track(name);
-        if let Ok(t) = self.mixer_track_mut(output) {
-            t.color = color;
+    /// Adds a track. Shared ones go last, others below the last row.
+    pub fn add_track(&mut self, name: &str, source: Source) -> Id {
+        let (id, color) = (self.new_id(), self.color(self.tracks.len() - 1));
+        let at = if source == Source::Bus { self.tracks.len() } else { self.tracks.iter().rposition(|t| !t.is_bus()).unwrap_or(0) + 1 };
+        self.tracks.insert(at, Track { id, name: name.into(), color, source, gain_db: 0.0, pan: 0.0, mute: false, solo: false, effects: vec![], sends: vec![], output: Some(MASTER) });
+        id
+    }
+    pub fn add_instrument(&mut self, name: &str, instrument: Instrument) -> Id {
+        self.add_track(name, Source::Instrument(Arc::new(instrument)))
+    }
+
+    /// Gives a track another instrument. Its notes, level and effects stay.
+    pub fn set_sound(&mut self, track: Id, instrument: Instrument) -> Result<()> {
+        *self.sound_mut(track)? = instrument;
+        self.automation.retain(|a| !matches!(a.target, Target::PluginParam { owner, .. } if owner == track));
+        Ok(())
+    }
+    /// `to` counts from 0 among the rows, or among the shared tracks for one of those.
+    pub fn move_track(&mut self, id: Id, to: usize) -> Result<()> {
+        let bus = self.track(id)?.is_bus();
+        if id == MASTER {
+            return fail("The master track stays where it is");
         }
-        let id = self.new_id();
-        self.channels.push(Channel { id, name: name.into(), color, instrument: Arc::new(instrument), output, gain_db: 0.0, pan: 0.0, mute: false, solo: false });
-        id
+        let at = self.tracks.iter().position(|t| t.id == id).unwrap_or(0);
+        let t = self.tracks.remove(at);
+        let same: Vec<usize> = (1..self.tracks.len()).filter(|i| self.tracks[*i].is_bus() == bus).collect();
+        let place = same.get(to).copied().or(same.last().map(|l| l + 1)).unwrap_or(if bus { self.tracks.len() } else { 1 });
+        self.tracks.insert(place, t);
+        Ok(())
     }
 
-    pub fn add_mixer_track(&mut self, name: &str) -> Id {
-        let (id, color) = (self.new_id(), self.color(self.mixer.len()));
-        self.mixer.push(MixerTrack { id, name: name.into(), color, gain_db: 0.0, pan: 0.0, mute: false, solo: false, effects: vec![], sends: vec![], output: Some(MASTER) });
-        id
-    }
-
-    pub fn add_effect(&mut self, track: Id, kind: EffectKind, at: Option<usize>) -> Result<Id> {
+    /// To a track, or to a single recording.
+    pub fn add_effect(&mut self, owner: Id, kind: EffectKind, at: Option<usize>) -> Result<Id> {
         let id = self.new_id();
-        let effects = &mut self.mixer_track_mut(track)?.effects;
+        let effects = self.chain_mut(owner)?;
         let at = at.unwrap_or(effects.len()).min(effects.len());
         effects.insert(at, Effect { id, enabled: true, mix: 1.0, kind: Arc::new(kind) });
         Ok(id)
     }
 
     pub fn add_pattern(&mut self, name: &str, length: f64) -> Id {
-        let (id, color) = (self.new_id(), self.color(self.patterns.len() + 3));
-        self.patterns.push(Arc::new(Pattern { id, name: name.into(), color, length, notes: vec![] }));
+        let id = self.new_id();
+        self.patterns.push(Arc::new(Pattern { id, name: name.into(), length, notes: vec![] }));
         id
     }
-
-    pub fn add_track(&mut self, name: &str) -> Id {
-        let (id, color) = (self.new_id(), self.color(self.tracks.len()));
-        self.tracks.push(Track { id, name: name.into(), color, mute: false, solo: false });
-        id
+    /// `name`, or `name 2` and so on when that is taken.
+    pub fn free_name(&self, name: &str) -> String {
+        std::iter::once(name.to_owned()).chain((2..).map(|n| format!("{name} {n}"))).find(|n| !self.patterns.iter().any(|q| q.name == *n)).unwrap_or_default()
     }
 
     pub fn add_clip(&mut self, track: Id, start: f64, length: f64, content: Content) -> Result<Id> {
-        self.track(track)?;
-        match &content {
-            Content::Pattern { pattern } => drop(self.pattern(*pattern)?.id),
-            Content::Audio { output, .. } => drop(self.mixer_track(*output)?.id),
+        if let Content::Pattern { pattern } = &content {
+            self.pattern(*pattern)?;
         }
+        self.fits(track, &content)?;
         let id = self.new_id();
         self.clips.push(Clip { id, track, start, length, offset: 0.0, mute: false, content });
         Ok(id)
     }
-
-    pub fn remove_channel(&mut self, id: Id) -> Result<()> {
-        let output = self.channel(id)?.output;
-        self.channels.retain(|c| c.id != id);
-        for i in 0..self.patterns.len() {
-            if self.patterns[i].notes.iter().any(|n| n.channel == id) {
-                Arc::make_mut(&mut self.patterns[i]).notes.retain(|n| n.channel != id);
+    /// Explains why something cannot be placed on a track.
+    pub fn fits(&self, track: Id, content: &Content) -> Result<()> {
+        let t = self.track(track)?;
+        if t.takes(content) {
+            return Ok(());
+        }
+        fail(match (&t.source, content) {
+            (Source::Bus, _) => format!("{} only collects the sound of other tracks. Nothing can be placed on it", t.name),
+            (_, Content::Pattern { .. }) => format!("{} plays recordings, not notes. Use a track with an instrument", t.name),
+            _ => format!("{} plays notes. Put recordings on a track of their own", t.name),
+        })
+    }
+    /// The same clip once more, with numbers of its own.
+    pub fn copy_clip(&mut self, id: Id) -> Result<Id> {
+        let mut c = self.clip(id)?.clone();
+        c.id = self.new_id();
+        for e in c.effects_mut().into_iter().flatten() {
+            e.id = self.next_id;
+            self.next_id += 1;
+        }
+        let id = c.id;
+        self.clips.push(c);
+        Ok(id)
+    }
+    /// Cuts a clip in two at a beat of the song. Gives back the second piece.
+    pub fn cut_clip(&mut self, id: Id, beat: f64) -> Result<Id> {
+        let c = self.clip(id)?;
+        let first = beat - c.start;
+        if !(first > 1e-6 && first < c.length - 1e-6) {
+            return fail("The cut must lie inside the clip");
+        }
+        let new = self.copy_clip(id)?;
+        for (id, tail) in [(id, false), (new, true)] {
+            let c = self.clip_mut(id)?;
+            if tail {
+                (c.start, c.length, c.offset) = (beat, c.length - first, c.offset + first);
+            } else {
+                c.length = first;
+            }
+            // The sound goes on over the cut, so nothing fades there.
+            if let Content::Audio { fade_in, fade_out, .. } = &mut c.content {
+                if tail { *fade_in = 0.0 } else { *fade_out = 0.0 }
             }
         }
-        let used = self.channels.iter().any(|c| c.output == output)
-            || self.mixer.iter().any(|t| t.output == Some(output) || t.sends.iter().any(|s| s.to == output))
-            || self.clips.iter().any(|c| matches!(c.content, Content::Audio { output: o, .. } if o == output));
-        if !used && output != MASTER {
-            self.remove_mixer_track(output)?;
-        }
+        Ok(new)
+    }
+    /// Removes clips, and patterns that were heard nowhere else.
+    pub fn remove_clips(&mut self, ids: &[Id]) {
+        let used = |p: &Self, q: Id| p.clips.iter().any(|c| c.pattern() == Some(q));
+        let shown: Vec<Id> = self.clips.iter().filter(|c| ids.contains(&c.id)).filter_map(|c| c.pattern()).collect();
+        self.clips.retain(|c| !ids.contains(&c.id));
+        let gone: Vec<Id> = shown.into_iter().filter(|q| !used(self, *q)).collect();
+        self.patterns.retain(|q| !gone.contains(&q.id));
         self.tidy();
+    }
+
+    /// Starts an empty thread.
+    pub fn add_comment(&mut self, spot: Spot) -> Result<Id> {
+        if !(spot.from >= 0.0 && spot.to > spot.from && spot.to.is_finite()) {
+            return fail("A comment needs a stretch of time: `to` must come after `from`");
+        }
+        spot.tracks.iter().try_for_each(|t| self.track(*t).map(|_| ()))?;
+        spot.pattern.map(|q| self.pattern(q).map(|_| ())).transpose()?;
+        let id = self.new_id();
+        self.comments.push(Comment { id, spot, thread: vec![], done: false });
+        Ok(id)
+    }
+    /// Adds to a thread. A new word on something that was done opens it again.
+    pub fn answer(&mut self, comment: Id, author: &crate::Author, text: &str) -> Result<()> {
+        let agent = match author { crate::Author::User => None, crate::Author::Agent(n) => Some(n.to_string()) };
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let c = self.comment_mut(comment)?;
+        c.done = false;
+        c.thread.push(Remark { agent, text: text.trim().into(), at });
         Ok(())
     }
 
-    pub fn remove_mixer_track(&mut self, id: Id) -> Result<()> {
+    pub fn remove_track(&mut self, id: Id) -> Result<()> {
         if id == MASTER {
             return fail("The master track cannot be removed");
         }
-        let next = self.mixer_track(id)?.output.unwrap_or(MASTER);
-        self.mixer.retain(|t| t.id != id);
-        for t in &mut self.mixer {
+        let next = self.track(id)?.output.unwrap_or(MASTER);
+        let clips: Vec<Id> = self.clips.iter().filter(|c| c.track == id).map(|c| c.id).collect();
+        self.tracks.retain(|t| t.id != id);
+        for t in &mut self.tracks {
             t.sends.retain(|s| s.to != id);
             if t.output == Some(id) {
                 t.output = Some(next);
             }
         }
-        for c in &mut self.channels {
-            if c.output == id {
-                c.output = next;
-            }
-        }
-        for c in &mut self.clips {
-            if let Content::Audio { output, .. } = &mut c.content
-                && *output == id {
-                    *output = next;
-                }
-        }
-        self.tidy();
+        self.remove_clips(&clips);
         Ok(())
     }
 
     pub fn remove_pattern(&mut self, id: Id) -> Result<()> {
         self.pattern(id)?;
         self.patterns.retain(|p| p.id != id);
-        self.clips.retain(|c| !matches!(c.content, Content::Pattern { pattern } if pattern == id));
+        self.clips.retain(|c| c.pattern() != Some(id));
+        self.tidy();
         Ok(())
     }
 
-    pub fn remove_track(&mut self, id: Id) -> Result<()> {
-        self.track(id)?;
-        self.tracks.retain(|t| t.id != id);
-        self.clips.retain(|c| c.track != id);
-        Ok(())
-    }
-
-    /// Drops automation whose target is gone.
+    /// Drops automation and comments whose subject is gone.
     pub fn tidy(&mut self) {
-        let channels: Vec<Id> = self.channels.iter().map(|c| c.id).collect();
-        let tracks: Vec<Id> = self.mixer.iter().map(|t| t.id).collect();
-        let effects: Vec<Id> = self.mixer.iter().flat_map(|t| t.effects.iter().map(|e| e.id)).collect();
+        let tracks: Vec<Id> = self.tracks.iter().map(|t| t.id).collect();
+        let effects: Vec<Id> = self.effects().map(|e| e.id).collect();
         self.automation.retain(|a| match a.target {
-            Target::ChannelGain { channel } | Target::ChannelPan { channel } => channels.contains(&channel),
             Target::TrackGain { track } | Target::TrackPan { track } => tracks.contains(&track),
             Target::SendGain { track, to } => tracks.contains(&track) && tracks.contains(&to),
             Target::EffectMix { effect } => effects.contains(&effect),
-            Target::PluginParam { owner, .. } => channels.contains(&owner) || effects.contains(&owner),
+            Target::PluginParam { owner, .. } => tracks.contains(&owner) || effects.contains(&owner),
+        });
+        let patterns: Vec<Id> = self.patterns.iter().map(|q| q.id).collect();
+        self.comments.retain_mut(|c| {
+            let all = c.spot.tracks.is_empty();
+            c.spot.tracks.retain(|t| tracks.contains(t));
+            all && c.spot.pattern.is_none() || !c.spot.tracks.is_empty() && c.spot.pattern.is_none() || c.spot.pattern.is_some_and(|q| patterns.contains(&q))
         });
     }
 
@@ -634,7 +778,7 @@ impl Project {
                 continue;
             }
             seen.push(id);
-            if let Ok(t) = self.mixer_track(id) {
+            if let Ok(t) = self.track(id) {
                 open.extend(t.output);
                 open.extend(t.sends.iter().map(|s| s.to));
             }

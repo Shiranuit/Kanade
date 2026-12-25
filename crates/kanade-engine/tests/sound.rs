@@ -28,12 +28,16 @@ fn sine(rate: u32, hz: f32, seconds: f32, level: f32) -> Vec<f32> {
     (0..(rate as f32 * seconds) as usize).map(|i| (i as f64 * hz as f64 * std::f64::consts::TAU / rate as f64).sin() as f32 * level).collect()
 }
 
-/// A song with one recording from beat 0 on its own mixer track. 60 bpm, so beats are seconds.
+/// A song with one recording from beat 0 on a track. 60 bpm, so beats are seconds.
 fn with_audio(path: PathBuf, beats: f64) -> (Project, Id) {
     let mut p = Project { tempo: vec![TempoPoint { beat: 0.0, bpm: 60.0 }], ..Default::default() };
-    let (track, out) = (p.add_track("Audio"), p.add_mixer_track("Audio"));
-    p.add_clip(track, 0.0, beats, Content::Audio { path, seconds: beats, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, output: out, semitones: 0.0 }).unwrap();
-    (p, out)
+    let track = p.add_track("Audio", Source::Recordings);
+    p.add_clip(track, 0.0, beats, audio(path, beats)).unwrap();
+    (p, track)
+}
+
+fn audio(path: PathBuf, seconds: f64) -> Content {
+    Content::Audio { path, seconds, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, semitones: 0.0, reverse: false, effects: vec![] }
 }
 
 fn play(p: &Project) -> Rendered {
@@ -63,11 +67,10 @@ fn near(a: f32, b: f32, by: f32, what: &str) {
 
 fn synth(spec: Synth, pitch: u8, start: f64, length: f64) -> Project {
     let mut p = Project { tempo: vec![TempoPoint { beat: 0.0, bpm: 60.0 }], ..Default::default() };
-    let c = p.add_channel("Synth", Instrument::Synth(spec));
+    let c = p.add_instrument("Synth", Instrument::Synth(spec));
     let q = p.add_pattern("P", 4.0);
-    p.pattern_mut(q).unwrap().notes.push(Note { channel: c, start, length, pitch, velocity: 127 });
-    let t = p.add_track("T");
-    p.add_clip(t, 0.0, 4.0, Content::Pattern { pattern: q }).unwrap();
+    p.pattern_mut(q).unwrap().notes.push(Note { start, length, pitch, velocity: 127 });
+    p.add_clip(c, 0.0, 4.0, Content::Pattern { pattern: q }).unwrap();
     p
 }
 
@@ -109,7 +112,7 @@ fn notes_start_and_stop_on_the_exact_sample() {
 #[test]
 fn live_playback_equals_export() {
     let mut p = synth(Synth::default(), 57, 0.0, 2.5);
-    let t = p.channels[0].output;
+    let t = p.tracks[1].id;
     p.add_effect(t, EffectKind::preset("reverb").unwrap(), None).unwrap();
     p.add_effect(MASTER, EffectKind::preset("compressor").unwrap(), None).unwrap();
     let file = play(&p).sound;
@@ -134,7 +137,7 @@ fn live_playback_equals_export() {
 fn sampler_pitches_and_chooses_zones() {
     let mut p = synth(plain(), 72, 0.0, 1.0);
     let zone = |name: &str, hz, low, high| Zone { path: wav(name, RATE, &sine(RATE, hz, 2.0, 0.5)), root: 60.0, low_key: low, high_key: high, ..Default::default() };
-    p.channels[0].instrument = Arc::new(Instrument::Sampler { zones: vec![zone("low", 300.0, 0, 65), zone("high", 500.0, 66, 127)], envelope: Envelope::default() });
+    p.tracks[1].source = Source::Instrument(Arc::new(Instrument::Sampler { zones: vec![zone("low", 300.0, 0, 65), zone("high", 500.0, 66, 127)], envelope: Envelope::default() }));
     let x = &play(&p).sound[0][9600..38400].to_vec();
     near(level(x, 1000.0), 0.5, 0.01, "an octave up");
     assert!(level(x, 600.0) < 0.001, "the other zone stays silent");
@@ -143,11 +146,10 @@ fn sampler_pitches_and_chooses_zones() {
 #[test]
 fn mute_solo_sends_and_groups() {
     let (mut p, a) = with_audio(wav("a", RATE, &sine(RATE, 500.0, 1.0, 0.2)), 1.0);
-    let (b, hall) = (p.add_mixer_track("B"), p.add_mixer_track("Hall"));
-    let track = p.add_track("B");
-    p.add_clip(track, 0.0, 1.0, Content::Audio { path: wav("b", RATE, &sine(RATE, 900.0, 1.0, 0.2)), seconds: 1.0, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, output: b, semitones: 0.0 }).unwrap();
+    let (b, hall) = (p.add_track("B", Source::Recordings), p.add_track("Hall", Source::Bus));
+    p.add_clip(b, 0.0, 1.0, audio(wav("b", RATE, &sine(RATE, 900.0, 1.0, 0.2)), 1.0)).unwrap();
     for t in [a, b] {
-        p.mixer_track_mut(t).unwrap().sends.push(Send { to: hall, gain_db: -6.0206 });
+        p.track_mut(t).unwrap().sends.push(Send { to: hall, gain_db: -6.0206 });
     }
     let hear = |p: &Project| {
         let x = play(p).sound[0][4800..43200].to_vec();
@@ -157,16 +159,16 @@ fn mute_solo_sends_and_groups() {
     near(x, 0.3, 0.001, "dry and half through the send");
     near(y, 0.3, 0.001, "both tracks");
     let mut q = p.clone();
-    q.mixer_track_mut(a).unwrap().solo = true;
+    q.track_mut(a).unwrap().solo = true;
     let (x, y) = hear(&q);
     near(x, 0.3, 0.001, "solo keeps its own send");
     near(y, 0.0, 0.001, "and silences the other");
     let mut q = p.clone();
-    q.mixer_track_mut(hall).unwrap().solo = true;
+    q.track_mut(hall).unwrap().solo = true;
     near(hear(&q).0, 0.1, 0.001, "soloing the hall plays only what reaches it");
     let mut q = p.clone();
-    q.tracks[0].mute = true;
-    near(hear(&q).0, 0.0, 0.001, "muted playlist track");
+    q.track_mut(a).unwrap().mute = true;
+    near(hear(&q).0, 0.0, 0.001, "muted track");
 }
 
 #[test]
@@ -174,10 +176,9 @@ fn delays_inside_effects_are_evened_out() {
     // The same sound on two tracks, one through a limiter that is late but does nothing.
     let click: Vec<f32> = (0..RATE).map(|i| if i == 1000 { 0.25 } else { 0.0 }).collect();
     let (mut p, a) = with_audio(wav("click", RATE, &click), 1.0);
-    let b = p.add_mixer_track("B");
     let Content::Audio { path, .. } = p.clips[0].content.clone() else { panic!() };
-    let t = p.add_track("B");
-    p.add_clip(t, 0.0, 1.0, Content::Audio { path, seconds: 1.0, gain_db: 0.0, fade_in: 0.0, fade_out: 0.0, output: b, semitones: 0.0 }).unwrap();
+    let b = p.add_track("B", Source::Recordings);
+    p.add_clip(b, 0.0, 1.0, audio(path, 1.0)).unwrap();
     let e = p.add_effect(a, EffectKind::preset("limiter").unwrap(), None).unwrap();
     let x = &play(&p).sound[0];
     near(x[1000], 0.5, 1e-4, "both clicks land together, on time");
@@ -189,7 +190,7 @@ fn delays_inside_effects_are_evened_out() {
 #[test]
 fn limiter_holds_its_ceiling() {
     // Loud bursts, and a tone whose real peaks fall between samples.
-    let data: Vec<f32> = (0..RATE).map(|i| { let t = i as f32 / RATE as f32; (t * 12000.0 * 6.283185 + 0.785).sin() * if (t * 7.0).fract() < 0.3 { 0.95 } else { 0.2 } }).collect();
+    let data: Vec<f32> = (0..RATE).map(|i| { let t = i as f32 / RATE as f32; (t * 12000.0 * std::f32::consts::TAU + 0.785).sin() * if (t * 7.0).fract() < 0.3 { 0.95 } else { 0.2 } }).collect();
     let (mut p, _) = with_audio(wav("loud", RATE, &data), 1.0);
     p.add_effect(MASTER, EffectKind::Limiter { gain_db: 9.0, ceiling_db: -1.0, release_ms: 80.0 }, None).unwrap();
     let x = &play(&p).sound[0];
@@ -246,7 +247,7 @@ fn automation_loops_and_edits_while_playing() {
     }
     assert!((24000..48000).contains(&m.position()), "stays inside the loop: {}", m.position());
     // Turning a track down while it plays glides instead of clicking.
-    p.mixer_track_mut(a).unwrap().gain_db = -96.0;
+    p.track_mut(a).unwrap().gain_db = -96.0;
     m.swap(b.plan(&p));
     let before = l[999];
     m.process(&mut l, &mut r);
@@ -271,4 +272,34 @@ fn playing_from_the_middle_of_a_note_still_plays_it() {
     let second = RATE as usize;
     assert!(rms(&x[second / 10..second * 9 / 10]) > 0.05);
     assert!(rms(&x[second * 3 / 2..second * 2]) < 1e-4, "and it ends when it should");
+}
+
+#[test]
+fn recordings_can_be_cut_turned_and_changed_alone() {
+    let data: Vec<f32> = (0..RATE as usize).map(|i| (i as f32 * 0.05).sin() * 0.3 + i as f32 * 4e-6).collect();
+    let (p, track) = with_audio(wav("cut", RATE, &data), 1.0);
+    let whole = play(&p).sound[0][..RATE as usize].to_vec();
+    // A cut alone is not heard.
+    let mut q = p.clone();
+    let first = q.clips[0].id;
+    let second = q.cut_clip(first, 0.4).unwrap();
+    assert!(q.cut_clip(first, 0.4).is_err());
+    let x = play(&q).sound[0].clone();
+    let worst = whole.iter().zip(&x).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+    assert!(worst < 1e-5, "a cut changes the sound by {worst}");
+    // Backwards.
+    let mut r = p.clone();
+    if let Content::Audio { reverse, .. } = &mut r.clips[0].content { *reverse = true }
+    let y = play(&r).sound[0].clone();
+    near(y[1000], data[RATE as usize - 1001], 1e-6, "the end comes first");
+    // Pieces change places, and one of them alone goes through an effect.
+    q.clip_mut(second).unwrap().start = 0.0;
+    q.clip_mut(first).unwrap().start = 0.6;
+    near(play(&q).sound[0][4800], data[19200 + 4800], 1e-5, "the second piece comes first");
+    q.add_effect(second, EffectKind::Eq { bands: vec![Band { shape: Shape::Bell, hz: 382.0, gain_db: -18.0, q: 0.3 }] }, None).unwrap();
+    let z = play(&q).sound[0].clone();
+    assert!(rms(&z[4800..24000]) < rms(&whole[24000..43200]) * 0.6, "its effect is heard");
+    near(z[28800 + 4800], data[4800], 1e-5, "and leaves the other piece alone");
+    q.track_mut(track).unwrap().mute = true;
+    assert_eq!(peak(&play(&q).sound[0]), 0.0, "its track still rules over it");
 }

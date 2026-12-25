@@ -1,14 +1,14 @@
-//! The piano roll: notes of one instrument in one pattern, with the others faintly behind.
+//! The piano roll: the notes of one pattern, with what other tracks play meanwhile faintly behind.
 
 use eframe::egui::{self, *};
 use kanade_core::theory::{self, note_name};
-use kanade_core::{Content, Id, Note, Pattern};
+use kanade_core::{Id, Note, Pattern, Spot};
 
 use crate::app::{App, Focus, Shown};
 use crate::dialogs::Rename;
 use crate::look::*;
 use crate::timeline::{grid, lines, playhead, snap, travel};
-use crate::sound;
+use crate::{comments, sound};
 
 const KEYS: f32 = 54.0;
 const RULER: f32 = 38.0;
@@ -83,9 +83,9 @@ pub fn keys(app: &mut App, s: &Shown) {
     let bar = s.p.beats_per_bar as f64;
     let beat = s.status.beat;
     let v = app.view(s);
-    let (Some(pattern), Some(channel)) = (v.pattern, v.channel) else { return };
+    let Some(pattern) = v.pattern else { return };
     let Ok(q) = s.p.pattern(pattern) else { return };
-    if all { v.roll.chosen = q.notes.iter().filter(|n| n.channel == channel).copied().collect() }
+    if all { v.roll.chosen = q.notes.clone() }
     let chosen = v.roll.chosen.clone();
     if copy || cut { v.roll.clipboard = chosen.clone() }
     if paste && !v.roll.clipboard.is_empty() {
@@ -93,7 +93,7 @@ pub fn keys(app: &mut App, s: &Shown) {
         // At the playhead when it is inside this pattern, else at the left edge.
         let at = position(s, pattern, beat).unwrap_or(v.roll.left);
         let at = (at / bar).floor() * bar;
-        let new: Vec<Note> = v.roll.clipboard.iter().map(|n| Note { start: n.start - first + at, channel, ..*n }).collect();
+        let new: Vec<Note> = v.roll.clipboard.iter().map(|n| Note { start: n.start - first + at, ..*n }).collect();
         v.roll.chosen.clear();
         replace(app, s, "Paste notes", None, new);
         return;
@@ -117,8 +117,19 @@ pub fn keys(app: &mut App, s: &Shown) {
 /// Where the playhead is inside a pattern, when one of its clips is under it.
 fn position(s: &Shown, pattern: Id, beat: f64) -> Option<f64> {
     let q = s.p.pattern(pattern).ok()?;
-    let c = s.p.clips.iter().find(|c| matches!(c.content, Content::Pattern { pattern: p } if p == pattern) && beat >= c.start && beat < c.end())?;
+    let c = s.p.clips.iter().find(|c| c.pattern() == Some(pattern) && beat >= c.start && beat < c.end())?;
     Some((beat - c.start + c.offset) % q.length.max(0.01))
+}
+
+/// What other tracks play while this pattern does, counted from its start.
+pub fn others(app: &mut App, s: &Shown, q: &Pattern) -> Vec<(Id, Note)> {
+    let track = app.player(s);
+    let chosen = &app.view(s).clips;
+    let here = |c: &&kanade_core::Clip| c.pattern() == Some(q.id);
+    let Some(c) = s.p.clips.iter().filter(here).find(|c| chosen.contains(&c.id)).or_else(|| s.p.clips.iter().find(here)) else { return vec![] };
+    let from = c.start - c.offset;
+    let mute = |t: Id| s.p.track(t).is_ok_and(|t| t.mute);
+    s.notes.iter().filter(|(t, n)| Some(*t) != track && n.end() > from && n.start < from + q.length && !mute(*t)).map(|(t, n)| (*t, Note { start: n.start - from, ..*n })).collect()
 }
 
 fn black(pitch: u8) -> bool {
@@ -129,18 +140,22 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
     let t = th();
     ui.painter().rect_filled(rect, 0.0, t.panel);
     let body = Rect::from_min_max(rect.min + vec2(0.0, 42.0), rect.max);
-    let (list, body) = body.split_left_right_at_x(body.left() + sound::LIST);
-    sound::list(app, ui, list, s);
-    tools(app, ui, Rect::from_min_max(pos2(rect.left() + 12.0, rect.top() + 7.0), pos2(rect.right() - 14.0, rect.top() + 35.0)), s);
-
-    let v = app.view(s);
-    let channel = v.channel.filter(|c| s.p.channel(*c).is_ok());
-    let pattern = v.pattern.and_then(|q| s.p.pattern(q).ok()).cloned();
-    let (Some(channel), Some(q)) = (channel, pattern) else {
-        label(ui.painter(), if s.p.channels.is_empty() { "Add an instrument first" } else { "Double-click an empty place on a track to start a pattern" }, body.center(), Align2::CENTER_CENTER, 14.0, false, t.dim, body.width());
+    let channel = app.player(s);
+    tools(app, ui, Rect::from_min_max(pos2(rect.left() + 12.0, rect.top() + 7.0), pos2(rect.right() - 14.0, rect.top() + 35.0)), channel, s);
+    let pattern = app.view(s).pattern.and_then(|q| s.p.pattern(q).ok()).cloned();
+    let Some(channel) = channel else {
+        label(ui.painter(), "Notes need a track with an instrument", body.center() - vec2(0.0, 20.0), Align2::CENTER_CENTER, 14.0, false, t.dim, body.width());
+        let plus = button(ui, Rect::from_center_size(body.center() + vec2(0.0, 16.0), vec2(150.0, 30.0)), "first track", "Choose a sound", Kind::Accent, 12.5);
+        Popup::menu(&plus).width(220.0).show(|ui| sound::choices(app, ui, s, None));
         return;
     };
-    let color = s.p.channel(channel).map_or(t.accent, |c| col(c.color));
+    let Some(q) = pattern else {
+        label(ui.painter(), "This track has no notes yet", body.center() - vec2(0.0, 20.0), Align2::CENTER_CENTER, 14.0, false, t.dim, body.width());
+        if button(ui, Rect::from_center_size(body.center() + vec2(0.0, 16.0), vec2(150.0, 30.0)), "first part", "Write some", Kind::Accent, 12.5).clicked() { crate::timeline::new_pattern(app, s, channel, 0.0) }
+        return;
+    };
+    let color = s.p.track(channel).map_or(t.accent, |c| col(c.color));
+    let around = others(app, s, &q);
     let bar = s.p.beats_per_bar as f64;
     let ruler = Rect::from_min_max(body.min + vec2(KEYS, 0.0), pos2(body.right(), body.top() + RULER));
     let force = Rect::from_min_max(pos2(ruler.left(), body.bottom() - FORCE), body.max);
@@ -153,7 +168,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
         v.chosen.clear();
         v.left = 0.0;
         v.scale = ((area.width() - 30.0) / q.length.max(bar) as f32).clamp(10.0, 110.0);
-        let own: Vec<u8> = q.notes.iter().filter(|n| n.channel == channel).map(|n| n.pitch).collect();
+        let own: Vec<u8> = q.notes.iter().map(|n| n.pitch).collect();
         let middle = if own.is_empty() { 62.0 } else { (*own.iter().min().unwrap_or(&60) as f32 + *own.iter().max().unwrap_or(&60) as f32) / 2.0 };
         v.top = (127.0 - middle) * v.row - area.height() / 2.0;
     }
@@ -215,7 +230,8 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
     ui.painter().rect_filled(Rect::from_min_max(body.min, pos2(ruler.left(), ruler.bottom())), 0.0, t.panel);
     lines(&p, Rect::from_min_size(pos2(area.left(), -100.0), vec2(1.0, 1.0)), area, left, scale, bar);
     lines(&rp, ruler, Rect::from_min_max(pos2(ruler.left(), ruler.bottom() - 4.0), ruler.max), left, scale, bar);
-    for c in theory::chords(&q.notes, q.length, bar) {
+    let together: Vec<Note> = q.notes.iter().copied().chain(around.iter().map(|n| n.1)).collect();
+    for c in theory::chords(&together, q.length, bar) {
         if let Some(ch) = c.chord {
             let numeral = s.p.key.and_then(|k| ch.numeral(k)).map_or(String::new(), |n| format!("  {n}"));
             let outside = s.p.key.is_some_and(|k| !ch.classes().iter().all(|n| k.contains(*n)));
@@ -225,11 +241,10 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
 
     // --- notes
     let chosen = app.view(s).roll.chosen.clone();
-    for n in q.notes.iter().filter(|n| n.channel != channel) {
-        let c = s.p.channel(n.channel).map_or(t.dim, |c| col(c.color));
-        p.rect_filled(shape(n), 2.0, alpha(c, 38));
+    for (k, n) in around.iter().filter(|x| shape(&x.1).intersects(area)) {
+        p.rect_filled(shape(n), 2.0, alpha(s.p.track(*k).map_or(t.dim, |c| col(c.color)), 38));
     }
-    for n in q.notes.iter().filter(|n| n.channel == channel) {
+    for n in q.notes.iter() {
         let r = shape(n);
         if !r.intersects(area) { continue; }
         let on = chosen.contains(n);
@@ -253,14 +268,14 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
             let whole = q.length;
             app.drag(s, "end", "Change the length of a pattern", |p| {
                 p.pattern_mut(q.id)?.length = l;
-                p.clips.iter_mut().filter(|c| c.length == whole && matches!(c.content, Content::Pattern { pattern } if pattern == q.id)).for_each(|c| c.length = l);
+                p.clips.iter_mut().filter(|c| c.length == whole && c.pattern() == Some(q.id)).for_each(|c| c.length = l);
                 Ok(())
             });
         }
     }
 
-    if !q.notes.iter().any(|n| n.channel == channel) {
-        let name = s.p.channel(channel).map_or("", |c| c.name.as_str());
+    if q.notes.is_empty() {
+        let name = s.p.track(channel).map_or("", |c| c.name.as_str());
         label(&p, format!("Click anywhere to write a note for {name}. Up is higher, right is later"), area.center(), Align2::CENTER_CENTER, 13.0, false, t.dim, area.width());
     }
 
@@ -271,7 +286,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
     ui.painter().rect_filled(Rect::from_min_max(pos2(body.left(), force.top()), pos2(force.left(), force.bottom())), 0.0, t.panel);
     label(ui.painter(), "Strength", pos2(body.left() + 6.0, force.center().y), Align2::LEFT_CENTER, 9.5, false, t.faint, KEYS - 8.0);
     let y_force = |v: u8| force.bottom() - 3.0 - v as f32 / 127.0 * (FORCE - 10.0);
-    for n in q.notes.iter().filter(|n| n.channel == channel) {
+    for n in q.notes.iter() {
         let (x, y) = (x_of(n.start) + 2.0, y_force(n.velocity));
         let c = if chosen.contains(n) { Color32::from_rgb(255, 240, 226) } else { color };
         fp.line_segment([pos2(x, force.bottom()), pos2(x, y)], Stroke::new(2.0, mix(c, t.bg, 0.25)));
@@ -284,7 +299,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
         let last = at - ui.input(|i| i.pointer.delta());
         let (a, b) = (at.x.min(last.x) - 4.0, at.x.max(last.x) + 4.0);
         // Chosen notes come first where several share a place.
-        let near: Vec<Note> = q.notes.iter().filter(|n| n.channel == channel && (a..=b).contains(&(x_of(n.start) + 2.0)) && n.velocity != new).copied().collect();
+        let near: Vec<Note> = q.notes.iter().filter(|n| (a..=b).contains(&(x_of(n.start) + 2.0)) && n.velocity != new).copied().collect();
         let near: Vec<Note> = if near.iter().any(|n| chosen.contains(n)) { near.into_iter().filter(|n| chosen.contains(n)).collect() } else { near };
         if !near.is_empty() {
             app.drag(s, "force", "Change how hard notes are played", |p| {
@@ -300,7 +315,14 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
 
     // --- the mouse on the notes
     let r = ui.interact(area, ui.scope_id().with("notes"), Sense::click_and_drag());
-    let hit = |at: Pos2| q.notes.iter().rev().filter(|n| n.channel == channel).find(|n| shape(n).expand2(vec2(1.0, 0.0)).contains(at)).map(|n| { let x = shape(n); (*n, at.x > x.right() - 6f32.min(x.width() * 0.35)) });
+    let hit = |at: Pos2| q.notes.iter().rev().find(|n| shape(n).expand2(vec2(1.0, 0.0)).contains(at)).map(|n| { let x = shape(n); (*n, at.x > x.right() - 6f32.min(x.width() * 0.35)) });
+    let mut taken = vec![];
+    for c in s.p.comments.iter().filter(|c| c.spot.pattern == Some(q.id) && !c.done) {
+        let (lo, hi) = c.spot.keys.unwrap_or((0, 127));
+        let spot = Rect::from_min_max(pos2(x_of(c.spot.from), y_of(hi)), pos2(x_of(c.spot.to), y_of(lo) + row));
+        let at = pos2(spot.left() + 8.0, (spot.top() - 9.0).min(area.bottom() - 9.0).max(area.top() + 9.0));
+        if comments::mark(app, ui, &p, at, c, &mut taken, s) { p.rect(spot, 3.0, alpha(t.accent, 30), Stroke::new(1.0, t.accent), StrokeKind::Outside); }
+    }
     if let Some(at) = r.hover_pos() {
         match hit(at) {
             Some((_, true)) => ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal),
@@ -331,7 +353,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
             // An empty place gets a note, which then follows the mouse until let go.
             let g = grid(scale, bar).min(1.0);
             let start = if m.alt { beat_at(at.x) } else { (beat_at(at.x) / g + 1e-6).floor() * g };
-            let n = Note { channel, start: start.max(0.0), length: v.length, pitch: pitch_at(at.y), velocity: v.velocity };
+            let n = Note { start: start.max(0.0), length: v.length, pitch: pitch_at(at.y), velocity: v.velocity };
             v.chosen.clear();
             v.drag = Drag::Move { notes: vec![n], from: at };
             replace(app, s, "Add a note", Some("notes"), vec![n]);
@@ -365,7 +387,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
             let f = Rect::from_two_pos(*from, at);
             p.rect(f, 2.0, alpha(t.accent, 26), Stroke::new(1.0, t.accent), StrokeKind::Inside);
             let mut inside = before.clone();
-            inside.extend(q.notes.iter().filter(|n| n.channel == channel && shape(n).intersects(f) && !before.contains(n)));
+            inside.extend(q.notes.iter().filter(|n| shape(n).intersects(f) && !before.contains(n)));
             app.view(s).roll.chosen = inside;
         }
         Drag::Erase if other => {
@@ -388,7 +410,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
     }
     let rr = ui.interact(ruler, ui.scope_id().with("ruler"), Sense::click_and_drag());
     if let (true, Some(at)) = (rr.clicked() || rr.dragged(), rr.interact_pointer_pos())
-        && let Some(c) = s.p.clips.iter().find(|c| matches!(c.content, Content::Pattern { pattern } if pattern == q.id)) {
+        && let Some(c) = s.p.clips.iter().find(|c| c.pattern() == Some(q.id)) {
             s.live.seek((c.start - c.offset + snap(ui, beat_at(at.x), scale, bar.min(1.0))).max(0.0));
         }
 }
@@ -408,32 +430,45 @@ fn press(app: &mut App, s: &Shown, new: Option<(Id, u8)>) {
     if let Some((c, n)) = new { s.live.key(c, n, Some(velocity)) }
 }
 
-fn tools(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
+fn tools(app: &mut App, ui: &mut Ui, rect: Rect, track: Option<Id>, s: &Shown) {
     let chosen = app.view(s).roll.chosen.clone();
     ui.scope_builder(UiBuilder::new().max_rect(rect).layout(Layout::left_to_right(Align::Center)), |ui| {
+        let Some(track) = track else { return };
         let now = app.view(s).pattern.and_then(|q| s.p.pattern(q).ok()).cloned();
         if let Some(q) = &now {
             let on = s.status.playing && s.status.alone.is_some_and(|a| a.0 == q.id);
             let b = Button::new(RichText::new(if on { "\u{25a0}  Stop" } else { "\u{25b6}  Play" }).color(th().on_accent).family(bold())).fill(th().accent).min_size(vec2(74.0, 26.0));
             if ui.add(b).on_hover_text("Hear this pattern alone, again and again (Space)").clicked() {
                 app.focus = Focus::Roll;
-                if on { s.live.stop() } else { s.live.play_pattern(q.id, 0.0) }
+                if on { s.live.stop() } else { s.live.play_pattern(q.id, Some(track), 0.0) }
             }
         }
-        let name = now.as_ref().map_or("No pattern".into(), |q| q.name.clone());
-        ComboBox::from_id_salt("pattern").selected_text(name).width(190.0).height(360.0).show_ui(ui, |ui| for q in &s.p.patterns {
-            if ui.selectable_label(now.as_ref().is_some_and(|n| n.id == q.id), &q.name).clicked() {
-                let v = app.view(s);
-                v.pattern = Some(q.id);
-                v.roll.fitted = false;
+        let name = |t: Id| s.p.track(t).map_or(RichText::new("?"), |t| RichText::new(&t.name).color(mix(col(t.color), Color32::WHITE, 0.35)));
+        ComboBox::from_id_salt("track").selected_text(name(track)).width(130.0).height(360.0).truncate().show_ui(ui, |ui| for t in s.p.rows().filter(|t| t.instrument().is_some()) {
+            if ui.selectable_label(t.id == track, name(t.id)).clicked() { app.choose(s, t.id) }
+        }).response.on_hover_text("The track whose notes these are");
+        let text = now.as_ref().map_or("No notes".into(), |q| q.name.clone());
+        let on = |q: Id| s.p.clips.iter().any(|c| c.track == track && c.pattern() == Some(q));
+        let loose = |q: Id| !s.p.clips.iter().any(|c| c.pattern() == Some(q));
+        ComboBox::from_id_salt("pattern").selected_text(text).width(150.0).height(360.0).truncate().show_ui(ui, |ui| {
+            for q in s.p.patterns.iter().filter(|q| on(q.id) || loose(q.id)) {
+                let text = if on(q.id) { q.name.clone() } else { format!("{} (not placed)", q.name) };
+                if ui.selectable_label(now.as_ref().is_some_and(|n| n.id == q.id), text).clicked() {
+                    let v = app.view(s);
+                    (v.pattern, v.roll.fitted) = (Some(q.id), false);
+                }
             }
-        });
+            if ui.selectable_label(false, "+ New part after the others").clicked() {
+                let bar = s.p.beats_per_bar as f64;
+                let end = s.p.clips.iter().filter(|c| c.track == track).map(|c| c.end()).fold(0.0, f64::max);
+                crate::timeline::new_pattern(app, s, track, (end / bar - 1e-6).ceil().max(0.0) * bar);
+            }
+        }).response.on_hover_text("The part of this track");
         let Some(q) = now else { return };
         if ui.button("Rename").clicked() { app.dialogs.rename = Some(Rename::Pattern(q.id, q.name.clone())) }
         ui.separator();
-        // With nothing chosen, these work on every note of the instrument.
-        let channel = app.view(s).channel;
-        let scope: Vec<Note> = if chosen.is_empty() { q.notes.iter().filter(|n| Some(n.channel) == channel).copied().collect() } else { chosen.clone() };
+        // With nothing chosen, these work on every note.
+        let scope: Vec<Note> = if chosen.is_empty() { q.notes.clone() } else { chosen.clone() };
         let bar = s.p.beats_per_bar as f64;
         let mut apply: Option<(&str, Vec<Note>)> = None;
         ui.add_enabled_ui(!scope.is_empty(), |ui| {
@@ -456,6 +491,14 @@ fn tools(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
                 apply = Some(("Legato", scope.iter().map(|n| Note { length: starts.iter().find(|x| **x > n.start + 1e-6).map_or(n.length, |x| x - n.start), ..*n }).collect()));
             }
         });
+        ui.separator();
+        if ui.button("Comment").on_hover_text("Leave a remark on the chosen notes, or on this part, for yourself or your assistant").clicked() {
+            let spot = if chosen.is_empty() { Spot { tracks: vec![], pattern: Some(q.id), from: 0.0, to: q.length, keys: None } } else {
+                let (a, b, lo, hi) = chosen.iter().fold((f64::INFINITY, 0f64, 127, 0), |m, n| (m.0.min(n.start), m.1.max(n.end()), m.2.min(n.pitch), m.3.max(n.pitch)));
+                Spot { tracks: vec![], pattern: Some(q.id), from: a, to: b, keys: Some((lo, hi)) }
+            };
+            comments::start(app, s, spot);
+        }
         if let Some((name, new)) = apply {
             app.view(s).roll.chosen = scope;
             replace(app, s, name, None, new);

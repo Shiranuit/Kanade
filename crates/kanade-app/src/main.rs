@@ -8,6 +8,7 @@
 
 mod app;
 mod browser;
+mod comments;
 mod dialogs;
 mod dock;
 mod files;

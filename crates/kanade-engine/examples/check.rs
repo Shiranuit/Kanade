@@ -5,21 +5,19 @@ use std::time::{Duration, Instant};
 
 fn song(font: &str, master: f32) -> Project {
     let mut p = Project::default();
-    let track = p.add_track("All");
-    let q = p.add_pattern("P", 8.0);
     for i in 0..16u8 {
         let sound = if i % 2 == 0 { Instrument::Synth(Synth::default()) } else { Instrument::SoundFont { path: font.into(), bank: 0, program: [77, 106, 107, 48][i as usize / 2 % 4] } };
-        let c = p.add_channel(&format!("C{i}"), sound);
-        let out = p.channels[i as usize].output;
+        let out = p.add_instrument(&format!("C{i}"), sound);
         p.add_effect(out, EffectKind::preset("eq").unwrap(), None).unwrap();
         p.add_effect(out, EffectKind::preset("compressor").unwrap(), None).unwrap();
-        let (notes, _) = notation::melody("D4:1 F4 A4 C5 | [D4 F4 A4]:4", c, 0.0, 90).unwrap();
-        p.pattern_mut(q).unwrap().notes.extend(notes);
+        let (notes, _) = notation::melody("D4:1 F4 A4 C5 | [D4 F4 A4]:4", 0.0, 90).unwrap();
+        let q = p.add_pattern("P", 8.0);
+        p.pattern_mut(q).unwrap().notes = notes;
+        p.add_clip(out, 0.0, 64.0, Content::Pattern { pattern: q }).unwrap();
     }
     p.add_effect(MASTER, EffectKind::preset("reverb").unwrap(), None).unwrap();
     p.add_effect(MASTER, EffectKind::preset("limiter").unwrap(), None).unwrap();
-    p.mixer[0].gain_db = master;
-    p.add_clip(track, 0.0, 64.0, Content::Pattern { pattern: q }).unwrap();
+    p.tracks[0].gain_db = master;
     p
 }
 

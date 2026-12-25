@@ -161,12 +161,12 @@ pub fn harmonize(notes: &[Note], key: Key, length: f64, grid: f64) -> Vec<Chord>
 pub const STYLES: [(&str, &str); 5] = [("held", "Long chords"), ("pulse", "Steady pulse"), ("broken", "One note after another"), ("strum", "Strummed"), ("bass", "Only the bass")];
 
 /// Notes that play a row of chords, each `beats` long, moving the hand as little as possible.
-pub fn play_chords(chords: &[Chord], channel: Id, style: &str, beats: f64, middle: u8, velocity: u8) -> Result<Vec<Note>> {
+pub fn play_chords(chords: &[Chord], style: &str, beats: f64, middle: u8, velocity: u8) -> Result<Vec<Note>> {
     if !(0.25..=64.0).contains(&beats) { return fail("A chord lasts between 0.25 and 64 beats") }
     if !STYLES.iter().any(|s| s.0 == style) { return fail(format!("There is no style \"{style}\". There are: {}", STYLES.map(|s| s.0).join(", "))) }
     let mut out = vec![];
     let mut hand: Vec<u8> = vec![];
-    let mut add = |start: f64, length: f64, pitch: u8, velocity: u8| out.push(Note { channel, start, length, pitch: pitch.min(127), velocity });
+    let mut add = |start: f64, length: f64, pitch: u8, velocity: u8| out.push(Note { start, length, pitch: pitch.min(127), velocity });
     for (i, c) in chords.iter().enumerate() {
         let at = i as f64 * beats;
         let low = middle.saturating_sub(12).max(12);
@@ -201,43 +201,45 @@ pub fn play_chords(chords: &[Chord], channel: Id, style: &str, beats: f64, middl
 pub struct Advice {
     pub beat: f64,
     pub text: String,
-    /// Notes it is about.
-    pub notes: Vec<Note>,
+    /// Notes it is about, with their tracks.
+    pub notes: Vec<(Id, Note)>,
     /// Only a matter of taste, as opposed to something that probably sounds wrong.
     pub taste: bool,
 }
 
 /// Things a teacher might point out. `length` is that of the passage, `bpm` its tempo.
-pub fn look_over(notes: &[Note], key: Option<Key>, length: f64, bar: f64, bpm: f64) -> Vec<Advice> {
+pub fn look_over(all: &[(Id, Note)], key: Option<Key>, length: f64, bar: f64, bpm: f64) -> Vec<Advice> {
     let mut out = vec![];
+    let notes: Vec<Note> = all.iter().map(|n| n.1).collect();
+    let notes = &notes[..];
     let key = key.or_else(|| theory::guess_keys(notes).first().map(|k| k.0));
     let flats = key.is_some_and(|k| k.flats());
     let spans = theory::chords(notes, length, bar);
     if let Some(k) = key {
-        for n in notes.iter().filter(|n| !k.contains(n.pitch)) {
+        for (t, n) in all.iter().filter(|n| !k.contains(n.1.pitch)) {
             // Part of the chord of the moment: borrowed on purpose.
             let meant = spans.iter().any(|s| s.start <= n.start && n.start < s.end && s.chord.is_some_and(|c| c.classes().contains(&(n.pitch % 12)))) && notes.iter().filter(|m| m.start < n.end() && m.end() > n.start).count() > 2;
             let near: Vec<String> = [-1i32, 1].iter().filter_map(|d| u8::try_from(n.pitch as i32 + d).ok()).filter(|p| *p < 128 && k.contains(*p)).map(|p| note_name(p, flats)).collect();
             let text = format!("{} is outside {}", note_name(n.pitch, flats), k.name());
-            out.push(Advice { beat: n.start, text: if meant { format!("{text}, though it fits its chord") } else if near.is_empty() { text } else { format!("{text}. Closest inside: {}", near.join(" or ")) }, notes: vec![*n], taste: meant });
+            out.push(Advice { beat: n.start, text: if meant { format!("{text}, though it fits its chord") } else if near.is_empty() { text } else { format!("{text}. Closest inside: {}", near.join(" or ")) }, notes: vec![(*t, *n)], taste: meant });
         }
     }
     for (beat, text) in theory::clashes(notes, &spans, flats) {
-        let there = notes.iter().filter(|n| n.start <= beat + 0.01 && n.end() > beat + 0.01).copied().collect();
+        let there = all.iter().filter(|n| n.1.start <= beat + 0.01 && n.1.end() > beat + 0.01).copied().collect();
         out.push(Advice { beat, text: format!("Clash: {text}"), notes: there, taste: false });
     }
     // Melodies, one instrument at a time.
-    let mut channels: Vec<Id> = notes.iter().map(|n| n.channel).collect();
-    channels.sort();
-    channels.dedup();
-    for c in channels {
-        let mut line: Vec<Note> = notes.iter().filter(|n| n.channel == c).copied().collect();
+    let mut tracks: Vec<Id> = all.iter().map(|n| n.0).collect();
+    tracks.sort();
+    tracks.dedup();
+    for c in tracks {
+        let mut line: Vec<Note> = all.iter().filter(|n| n.0 == c).map(|n| n.1).collect();
         line.sort_by(|a, b| a.start.total_cmp(&b.start));
         let alone = line.windows(2).filter(|w| w[1].start - w[0].start > 0.02).count() * 10 >= line.len().saturating_sub(1) * 9;
         if !alone || line.len() < 8 { continue }
         let leaps: Vec<&[Note]> = line.windows(2).filter(|w| (w[1].pitch as i32 - w[0].pitch as i32).abs() > 12).collect();
         if let Some(w) = leaps.first() {
-            out.push(Advice { beat: w[1].start, text: format!("{} jump of more than an octave; hard to sing along", if leaps.len() == 1 { "A".into() } else { format!("{} times a", leaps.len()) }), notes: w.to_vec(), taste: true });
+            out.push(Advice { beat: w[1].start, text: format!("{} jump of more than an octave; hard to sing along", if leaps.len() == 1 { "A".into() } else { format!("{} times a", leaps.len()) }), notes: w.iter().map(|n| (c, *n)).collect(), taste: true });
         }
         let seconds = 60.0 / bpm.max(1.0);
         let short = line.iter().filter(|n| n.length * seconds < 0.2).count();
@@ -269,7 +271,7 @@ mod tests {
         c.iter().map(|c| c.name(true)).collect::<Vec<_>>().join(" ")
     }
     fn tune(p: &[u8]) -> Vec<Note> {
-        p.iter().enumerate().map(|(i, p)| Note { channel: 1, start: i as f64, length: 1.0, pitch: *p, velocity: 90 }).collect()
+        p.iter().enumerate().map(|(i, p)| Note { start: i as f64, length: 1.0, pitch: *p, velocity: 90 }).collect()
     }
 
     #[test]
@@ -304,19 +306,19 @@ mod tests {
     fn played_chords_hold_their_notes_and_stay_close() {
         let row: Vec<Chord> = ["Am", "F", "C", "G7"].map(|c| Chord::parse(c).unwrap()).to_vec();
         for (s, _) in STYLES {
-            let n = play_chords(&row, 5, s, 4.0, 62, 90).unwrap();
-            assert!(n.iter().all(|n| n.channel == 5 && n.end() <= 16.001 && row[(n.start / 4.0) as usize].classes().contains(&(n.pitch % 12))), "{s}");
+            let n = play_chords(&row, s, 4.0, 62, 90).unwrap();
+            assert!(n.iter().all(|n| n.end() <= 16.001 && row[(n.start / 4.0) as usize].classes().contains(&(n.pitch % 12))), "{s}");
         }
-        let held = play_chords(&row, 5, "held", 4.0, 62, 90).unwrap();
+        let held = play_chords(&row, "held", 4.0, 62, 90).unwrap();
         assert!(held.iter().filter(|n| n.pitch > 50).all(|n| (50..=78).contains(&n.pitch)), "{held:?}");
-        assert!(play_chords(&row, 5, "loud", 4.0, 62, 90).is_err());
+        assert!(play_chords(&row, "loud", 4.0, 62, 90).is_err());
     }
 
     #[test]
     fn a_wrong_note_is_found() {
-        let mut m = tune(&[62, 65, 69, 67, 65, 64, 62, 60, 62, 65, 69, 70, 69, 67, 65, 62]);
+        let mut m: Vec<(Id, Note)> = tune(&[62, 65, 69, 67, 65, 64, 62, 60, 62, 65, 69, 70, 69, 67, 65, 62]).into_iter().map(|n| (1, n)).collect();
         assert!(look_over(&m, Some(key("D minor")), 16.0, 4.0, 90.0).iter().all(|a| a.taste));
-        m[4].pitch = 66;
+        m[4].1.pitch = 66;
         let a = look_over(&m, Some(key("D minor")), 16.0, 4.0, 90.0);
         assert!(!a[0].taste && a[0].text.contains("outside") && a[0].text.contains("F4 or G4"), "{a:?}");
     }

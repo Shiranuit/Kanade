@@ -25,13 +25,22 @@ pub struct Settings {
     pub input: Option<String>,
     /// Samples per block of sound.
     pub block: Option<u32>,
+    /// Processor cores for exports and other heavy work. Chosen by Kanade when `None`.
+    pub cores: Option<usize>,
     /// How the parts of the window are arranged.
     pub layout: Option<serde_json::Value>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: 0, folders: vec![], plugin_folders: vec![], follow: true, recent: vec![], output: None, input: None, block: None, layout: None }
+        Self { theme: 0, folders: vec![], plugin_folders: vec![], follow: true, recent: vec![], output: None, input: None, block: None, cores: None, layout: None }
+    }
+}
+
+impl Settings {
+    pub fn cores(&self) -> usize {
+        let all = crate::cores::all();
+        self.cores.unwrap_or((all / 2).min(4)).clamp(1, all)
     }
 }
 

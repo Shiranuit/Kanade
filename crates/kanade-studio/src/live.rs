@@ -27,7 +27,7 @@ pub struct Status {
     pub load: f32,
     /// What could not be loaded, or has stopped working.
     pub problems: Vec<String>,
-    /// Which level display belongs to which mixer track, and which unit to which effect.
+    /// Which level display belongs to which track, and which unit to which effect.
     pub meters: Vec<(Id, usize)>,
     pub units: Vec<(Id, usize)>,
 }
@@ -54,8 +54,8 @@ enum Message {
     Record(Option<String>, Option<f64>, mpsc::Sender<Result<String>>),
     RecordEnd(mpsc::Sender<Result<Taken>>),
     Play(Option<f64>),
-    /// Repeats one pattern alone.
-    Pattern(Id, f64),
+    /// Repeats one pattern alone, on a track.
+    Pattern(Id, Option<Id>, f64),
     Stop,
     Seek(f64),
     Key(Id, u8, Option<f32>),
@@ -87,9 +87,9 @@ impl Live {
     pub fn play(&self, from: Option<f64>) {
         self.tell(Message::Play(from));
     }
-    /// Repeats a pattern alone, from a beat inside it.
-    pub fn play_pattern(&self, pattern: Id, from: f64) {
-        self.tell(Message::Pattern(pattern, from));
+    /// Repeats a pattern alone, from a beat inside it. Without a track, the one it is placed on plays it.
+    pub fn play_pattern(&self, pattern: Id, track: Option<Id>, from: f64) {
+        self.tell(Message::Pattern(pattern, track, from));
     }
     pub fn stop(&self) {
         self.tell(Message::Stop);
@@ -97,9 +97,9 @@ impl Live {
     pub fn seek(&self, beat: f64) {
         self.tell(Message::Seek(beat));
     }
-    /// Presses a key on an instrument, or lets go of it when `velocity` is `None`.
-    pub fn key(&self, channel: Id, pitch: u8, velocity: Option<f32>) {
-        self.tell(Message::Key(channel, pitch, velocity));
+    /// Presses a key on a track's instrument, or lets go of it when `velocity` is `None`.
+    pub fn key(&self, track: Id, pitch: u8, velocity: Option<f32>) {
+        self.tell(Message::Key(track, pitch, velocity));
     }
     /// Starts a crashed plugin again.
     pub fn reopen(&self, owner: Id) {
@@ -147,14 +147,32 @@ fn collect(song: &Song, plugins: &Plugins, author: &Author) {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+struct Alone {
+    pattern: Id,
+    track: Id,
+    /// Where the song stood before.
+    back: f64,
+}
+
+/// The track that plays a pattern: the wished one, the one it is placed on, or any with an instrument.
+fn player_of(p: &Project, pattern: Id, wish: Option<Id>) -> Option<Id> {
+    p.pattern(pattern).ok()?;
+    let plays = |t: &Id| p.track(*t).is_ok_and(|t| t.instrument().is_some());
+    wish.filter(plays).or_else(|| p.clips.iter().find(|c| c.pattern() == Some(pattern)).map(|c| c.track)).or_else(|| p.rows().map(|t| t.id).find(plays))
+}
+
 /// The song as it is when only one pattern plays, again and again.
-fn alone(p: &Project, pattern: Id) -> Option<Project> {
-    let length = p.pattern(pattern).ok()?.length;
+fn alone(p: &Project, only: Alone) -> Option<Project> {
+    let length = p.pattern(only.pattern).ok()?.length;
     let mut p = p.clone();
     p.tempo = vec![TempoPoint { beat: 0.0, bpm: p.bpm() }];
-    (p.clips, p.tracks, p.automation) = (vec![], vec![], vec![]);
-    let track = p.add_track("Alone");
-    p.add_clip(track, 0.0, length, Content::Pattern { pattern }).ok()?;
+    (p.clips, p.automation) = (vec![], vec![]);
+    for t in &mut p.tracks {
+        t.solo = false;
+        t.mute &= t.id != only.track;
+    }
+    p.add_clip(only.track, 0.0, length, Content::Pattern { pattern: only.pattern }).ok()?;
     p.loop_range = Some((0.0, length));
     Some(p)
 }
@@ -200,8 +218,8 @@ fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status:
     let mut take: Option<Take> = None;
     let (mut seen, mut waiting, mut looked) = (0, vec![], Instant::now());
     let mut again = false;
-    // The pattern played alone, and where the song stood before.
-    let mut only: Option<(Id, f64)> = None;
+    // The pattern played alone, if any.
+    let mut only: Option<Alone> = None;
     loop {
         let first = match inbox.recv_timeout(Duration::from_millis(20)) {
             Ok(m) => Some(m),
@@ -214,7 +232,7 @@ fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status:
             (s.revision(), s.project().clone())
         };
         if take.is_none() && messages.is_empty() && leave() {
-            return Some(only.map_or_else(|| player.beat(&project), |o| o.1));
+            return Some(only.map_or_else(|| player.beat(&project), |o| o.back));
         }
         let mut messages = messages.into_iter();
         // Everything asked for before a switch happens before it.
@@ -228,29 +246,29 @@ fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status:
         // Only a song that runs straight on can be recorded to.
         let straight = take.as_ref().is_some_and(|t| t.from.is_some());
         match &next {
-            Some(Message::Pattern(id, _)) if project.pattern(*id).is_ok() => only = Some((*id, only.map_or_else(|| player.beat(&project), |o| o.1))),
+            Some(Message::Pattern(id, on, _)) if let Some(track) = player_of(&project, *id, *on) => only = Some(Alone { pattern: *id, track, back: only.map_or_else(|| player.beat(&project), |o| o.back) }),
             Some(Message::Stop | Message::Play(_) | Message::Seek(_) | Message::Record(_, Some(_), _)) => only = None,
-            _ if only.is_some_and(|o| project.pattern(o.0).is_err()) => only = None,
+            _ if only.is_some_and(|o| alone(&project, o).is_none()) => only = None,
             _ => {}
         }
         if was.is_some() && only.is_none() {
             player.stop();
         }
-        let mut heard = only.and_then(|o| alone(&project, o.0)).map(Arc::new).unwrap_or(project.clone());
+        let mut heard = only.and_then(|o| alone(&project, o)).map(Arc::new).unwrap_or(project.clone());
         if (straight || matches!(&next, Some(Message::Record(_, Some(_), _)))) && heard.loop_range.is_some() {
             Arc::make_mut(&mut heard).loop_range = None;
             again |= !straight;
         }
-        if revision != seen || again || was.map(|w| w.0) != only.map(|o| o.0) {
+        if revision != seen || again || was.map(|w| (w.pattern, w.track)) != only.map(|o| (o.pattern, o.track)) {
             player.update(&heard);
-            if let (Some((_, back)), None) = (was, only) {
-                player.seek(&project, back);
+            if let (Some(w), None) = (was, only) {
+                player.seek(&project, w.back);
             }
             (seen, again) = (revision, false);
             let mut s = lock(status);
             s.problems = player.builder.problems.clone();
-            s.meters = project.mixer.iter().filter_map(|t| Some((t.id, player.builder.meter(t.id)?))).collect();
-            s.units = project.mixer.iter().flat_map(|t| &t.effects).filter_map(|e| Some((e.id, player.builder.slot(e.id)?))).collect();
+            s.meters = project.tracks.iter().filter_map(|t| Some((t.id, player.builder.meter(t.id)?))).collect();
+            s.units = project.effects().filter_map(|e| Some((e.id, player.builder.slot(e.id)?))).collect();
         }
         match next {
             None => break,
@@ -260,7 +278,7 @@ fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status:
                 }
                 player.play();
             }
-            Some(Message::Pattern(_, from)) => {
+            Some(Message::Pattern(_, _, from)) => {
                 if only.is_some() {
                     player.seek(&heard, from);
                     player.play();
@@ -316,8 +334,8 @@ fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status:
             }
             s.recording = take.as_ref().map(|t| Recording { device: t.recorder.device.clone(), seconds: t.recorder.seconds(), level: s.recording.as_ref().map_or(0.0, |r| r.level * 0.85).max(t.recorder.level()), with_song: t.from.is_some() });
             s.playing = player.is_playing();
-            match only.and_then(|o| Some((o, alone(&project, o.0)?))) {
-                Some(((id, back), p)) => (s.beat, s.alone) = (back, Some((id, player.beat(&p)))),
+            match only.and_then(|o| Some((o, alone(&project, o)?))) {
+                Some((o, p)) => (s.beat, s.alone) = (o.back, Some((o.pattern, player.beat(&p)))),
                 None => (s.beat, s.alone) = (player.beat(&project), None),
             }
             s.load = player.shared.load.load(Relaxed) as f32 / 1000.0;

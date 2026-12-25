@@ -1,0 +1,118 @@
+//! Heavy work, such as exports, shares as many processor cores as the user allows.
+
+use std::marker::PhantomData;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, Condvar, Mutex};
+
+use crate::lock;
+use crate::settings::Shelf;
+
+pub struct Cores {
+    settings: Arc<Shelf>,
+    used: Mutex<usize>,
+    freed: Condvar,
+}
+
+/// A core in use. Meanwhile its thread gives way to the music and to other programs.
+pub struct Core<'a> {
+    of: &'a Cores,
+    // The priority belongs to the thread, so this must end where it began.
+    _here: PhantomData<*const ()>,
+}
+
+/// How many cores this computer has.
+pub fn all() -> usize {
+    std::thread::available_parallelism().map_or(1, |n| n.get())
+}
+
+impl Cores {
+    pub(crate) fn new(settings: Arc<Shelf>) -> Self {
+        Self { settings, used: Mutex::new(0), freed: Condvar::new() }
+    }
+    pub fn limit(&self) -> usize {
+        self.settings.get().cores()
+    }
+    /// Waits for a free core.
+    pub fn take(&self) -> Core<'_> {
+        let mut used = lock(&self.used);
+        while *used >= self.limit() {
+            // The limit may be raised meanwhile, which nothing announces.
+            used = self.freed.wait_timeout(used, std::time::Duration::from_secs(1)).unwrap_or_else(|e| e.into_inner()).0;
+        }
+        *used += 1;
+        drop(used);
+        Core::new(self)
+    }
+    fn spare(&self) -> Option<Core<'_>> {
+        let mut used = lock(&self.used);
+        if *used >= self.limit() { return None }
+        *used += 1;
+        drop(used);
+        Some(Core::new(self))
+    }
+    /// Works through a list, on several cores when they are free. The results keep their order.
+    pub fn share<T: Sync, R: Send>(&self, list: &[T], work: impl Fn(&T) -> R + Sync) -> Vec<R> {
+        let (next, done) = (AtomicUsize::new(0), Mutex::new(list.iter().map(|_| None).collect::<Vec<Option<R>>>()));
+        let run = || while let Some((i, x)) = { let i = next.fetch_add(1, Relaxed); list.get(i).map(|x| (i, x)) } {
+            let r = work(x);
+            lock(&done)[i] = Some(r);
+        };
+        let _mine = self.take();
+        std::thread::scope(|s| {
+            for _ in 1..self.limit().min(list.len()) {
+                s.spawn(|| if let Some(_core) = self.spare() { run() });
+            }
+            run();
+        });
+        done.into_inner().unwrap_or_else(|e| e.into_inner()).into_iter().flatten().collect()
+    }
+}
+
+impl<'a> Core<'a> {
+    fn new(of: &'a Cores) -> Self {
+        calm(true);
+        Self { of, _here: PhantomData }
+    }
+}
+
+impl Drop for Core<'_> {
+    fn drop(&mut self) {
+        calm(false);
+        *lock(&self.of.used) -= 1;
+        self.of.freed.notify_one();
+    }
+}
+
+fn calm(on: bool) {
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::*;
+        SetThreadPriority(GetCurrentThread(), if on { THREAD_PRIORITY_BELOW_NORMAL } else { THREAD_PRIORITY_NORMAL });
+    }
+    #[cfg(not(windows))]
+    let _ = on;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn never_more_than_allowed() {
+        let shelf = Arc::new(Shelf::open(std::env::temp_dir().join("kanade-cores-none.json")));
+        let cores = Cores::new(shelf);
+        let limit = cores.limit();
+        let (now, most) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let work = |x: &usize| {
+            most.fetch_max(now.fetch_add(1, Relaxed) + 1, Relaxed);
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            now.fetch_sub(1, Relaxed);
+            x * 2
+        };
+        let list: Vec<usize> = (0..40).collect();
+        // Two agents at once share the same cores.
+        std::thread::scope(|s| for _ in 0..2 { s.spawn(|| assert_eq!(cores.share(&list, work), list.iter().map(|x| x * 2).collect::<Vec<_>>())); });
+        assert!(most.load(Relaxed) <= limit, "{} of {limit}", most.load(Relaxed));
+        assert_eq!(*lock(&cores.used), 0);
+    }
+}

@@ -5,6 +5,7 @@ pub mod file;
 pub mod midi;
 pub mod model;
 pub mod notation;
+mod old;
 pub mod session;
 pub mod theory;
 pub mod workspace;

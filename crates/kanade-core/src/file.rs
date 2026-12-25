@@ -7,22 +7,22 @@ use std::sync::Arc;
 
 use zip::write::SimpleFileOptions;
 
-use crate::{Content, EffectKind, Error, Id, Instrument, PluginBlob, PluginRef, Project, Result, fail};
+use crate::{Content, EffectKind, Error, FORMAT, Id, Instrument, PluginBlob, PluginRef, Project, Result, Source, fail, old};
 
 fn problem(e: impl std::fmt::Display) -> Error {
     Error(format!("The song file could not be handled: {e}"))
 }
 
-/// Every plugin in the song with the id of the channel or effect that owns it.
+/// Every plugin in the song with the id of the track or effect that owns it.
 pub fn plugins(p: &Project) -> Vec<(Id, &PluginRef)> {
-    let a = p.channels.iter().filter_map(|c| if let Instrument::Plugin(r) = &*c.instrument { Some((c.id, r)) } else { None });
-    let b = p.mixer.iter().flat_map(|t| &t.effects).filter_map(|e| if let EffectKind::Plugin(r) = &*e.kind { Some((e.id, r)) } else { None });
+    let a = p.tracks.iter().filter_map(|t| if let Some(Instrument::Plugin(r)) = t.instrument().map(|i| &**i) { Some((t.id, r)) } else { None });
+    let b = p.effects().filter_map(|e| if let EffectKind::Plugin(r) = &*e.kind { Some((e.id, r)) } else { None });
     a.chain(b).collect()
 }
 
 pub fn set_plugin_state(p: &mut Project, owner: Id, state: Arc<PluginBlob>) -> bool {
-    if let Some(c) = p.channels.iter_mut().find(|c| c.id == owner) {
-        if let Instrument::Plugin(r) = Arc::make_mut(&mut c.instrument) {
+    if p.track(owner).is_ok() {
+        if let Ok(Instrument::Plugin(r)) = p.sound_mut(owner) {
             r.state = state;
             return true;
         }
@@ -36,9 +36,10 @@ pub fn set_plugin_state(p: &mut Project, owner: Id, state: Arc<PluginBlob>) -> b
 
 /// Runs `f` on every file the song needs.
 fn each_path(p: &mut Project, mut f: impl FnMut(&mut PathBuf)) {
-    for c in &mut p.channels {
-        if matches!(&*c.instrument, Instrument::Sampler { .. } | Instrument::SoundFont { .. }) {
-            match Arc::make_mut(&mut c.instrument) {
+    for t in &mut p.tracks {
+        let Source::Instrument(i) = &mut t.source else { continue };
+        if matches!(&**i, Instrument::Sampler { .. } | Instrument::SoundFont { .. }) {
+            match Arc::make_mut(i) {
                 Instrument::Sampler { zones, .. } => zones.iter_mut().for_each(|z| f(&mut z.path)),
                 Instrument::SoundFont { path, .. } => f(path),
                 _ => {}
@@ -110,10 +111,13 @@ pub fn load(path: &Path, cache: &Path) -> Result<Project> {
     let mut zip = zip::ZipArchive::new(std::fs::File::open(path).map_err(|e| Error(format!("Could not open {}: {e}", path.display())))?).map_err(problem)?;
     let mut text = String::new();
     zip.by_name("song.json").map_err(|_| Error("This is not a Kanade song".into()))?.read_to_string(&mut text)?;
-    let mut p: Project = serde_json::from_str(&text).map_err(problem)?;
-    if p.format > 1 {
-        return fail("This song was made with a newer version of Kanade");
-    }
+    #[derive(serde::Deserialize)]
+    struct Head { format: u32 }
+    let mut p: Project = match serde_json::from_str::<Head>(&text).map_err(problem)?.format {
+        FORMAT => serde_json::from_str(&text).map_err(problem)?,
+        1 => old::upgrade(serde_json::from_str(&text).map_err(problem)?),
+        _ => return fail("This song was made with a newer version of Kanade"),
+    };
     let mut read = |name: String| -> Result<Vec<u8>> {
         let mut data = vec![];
         if let Ok(mut f) = zip.by_name(&name) {

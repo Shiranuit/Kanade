@@ -3,7 +3,7 @@
 use std::fmt::Write;
 
 use kanade_core::theory::note_name;
-use kanade_core::{Content, EffectKind, Id, Instrument, Note, Pattern, Project};
+use kanade_core::{Comment, Content, Effect, EffectKind, Id, Instrument, MASTER, Note, Pattern, Project, Source, Track};
 
 /// 12.5 instead of 12.500, 3 instead of 3.0.
 pub fn num(x: f64) -> String {
@@ -52,7 +52,7 @@ fn round(v: &mut serde_json::Value) {
 
 pub fn overview(p: &Project) -> String {
     let mut s = String::new();
-    let name = |id: Id| p.mixer_track(id).map_or("?", |t| t.name.as_str());
+    let name = |id: Id| p.track(id).map_or("?", |t| t.name.as_str());
     let bar = p.beats_per_bar as f64;
     let end = p.end();
     let _ = writeln!(s, "\"{}\", {} beats per bar, key {}, {} beats = {} bars = {} s", p.name, p.beats_per_bar, p.key.map_or("not set".into(), |k| k.name()), num(end), num(end / bar), num(p.clock().seconds(end)));
@@ -66,52 +66,54 @@ pub fn overview(p: &Project) -> String {
     if !p.notes.is_empty() {
         let _ = writeln!(s, "Notes: {}", p.notes);
     }
-    s += "\nINSTRUMENTS\n";
-    for c in &p.channels {
-        let kind = match &*c.instrument {
-            Instrument::Synth(_) => "synth".into(),
-            Instrument::Sampler { zones, .. } => format!("sampler, {} recordings", zones.len()),
-            Instrument::SoundFont { path, bank, program } => format!("soundfont {} {bank}:{program}", path.file_name().unwrap_or_default().to_string_lossy()),
-            Instrument::Plugin(r) => format!("plugin {}", r.name),
+    let chain = |s: &mut String, list: &[Effect]| for e in list {
+        let _ = writeln!(s, "      effect [{}] {}{}{}", e.id, effect(&e.kind), if e.mix != 1.0 { format!(" mix {}", num(e.mix as f64)) } else { String::new() }, if e.enabled { "" } else { " OFF" });
+    };
+    let strip = |s: &mut String, t: &Track| {
+        let kind = match &t.source {
+            Source::Instrument(i) => format!(" ({})", instrument(i)),
+            Source::Recordings => " (recordings)".into(),
+            Source::Bus => String::new(),
         };
-        let _ = writeln!(s, "  [{}] {} ({kind}) {} -> mixer {}{}", c.id, c.name, level(c.gain_db, c.pan), name(c.output), flags(c.mute, c.solo));
-    }
-    s += "\nPATTERNS\n";
-    for q in &p.patterns {
-        let mut parts: Vec<String> = vec![];
-        for c in &p.channels {
-            let n = q.notes.iter().filter(|n| n.channel == c.id).count();
-            if n > 0 {
-                parts.push(format!("{} {n}", c.name));
-            }
+        let to = t.output.map_or(String::new(), |o| format!(" -> {}", name(o)));
+        let _ = writeln!(s, "  [{}] {}{kind} {}{to}{}", t.id, t.name, level(t.gain_db, t.pan), flags(t.mute, t.solo));
+        for x in &t.sends {
+            let _ = writeln!(s, "      send {} dB -> {}", num(x.gain_db as f64), name(x.to));
         }
-        let used = p.clips.iter().filter(|c| matches!(c.content, Content::Pattern { pattern } if pattern == q.id)).count();
-        let _ = writeln!(s, "  [{}] {}: {} beats, notes: {}; placed {used} times", q.id, q.name, num(q.length), if parts.is_empty() { "none".into() } else { parts.join(", ") });
-    }
-    s += "\nPLAYLIST (positions in beats)\n";
-    for t in &p.tracks {
-        let _ = writeln!(s, "  [{}] {}{}", t.id, t.name, flags(t.mute, t.solo));
+        chain(s, &t.effects);
+    };
+    s += "\nTRACKS (what is placed on them, in beats)\n";
+    for t in p.rows() {
+        strip(&mut s, t);
         let mut clips: Vec<_> = p.clips.iter().filter(|c| c.track == t.id).collect();
         clips.sort_by(|a, b| a.start.total_cmp(&b.start));
         for c in clips {
             let what = match &c.content {
                 Content::Pattern { pattern } => p.pattern(*pattern).map_or("?".into(), |q| q.name.clone()),
-                Content::Audio { path, gain_db, output, .. } => format!("{} {} dB -> mixer {}", path.file_name().unwrap_or_default().to_string_lossy(), num(*gain_db as f64), name(*output)),
+                Content::Audio { path, gain_db, semitones, reverse, .. } => {
+                    let mut w = path.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    if *gain_db != 0.0 { let _ = write!(w, " {} dB", num(*gain_db as f64)); }
+                    if *semitones != 0.0 { let _ = write!(w, " {} semitones", num(*semitones as f64)); }
+                    if *reverse { w += " backwards" }
+                    w
+                }
             };
             let offset = if c.offset != 0.0 { format!(" skipping {}", num(c.offset)) } else { String::new() };
             let _ = writeln!(s, "      [{}] {} to {}: {what}{offset}{}", c.id, num(c.start), num(c.end()), flags(c.mute, false));
+            chain(&mut s, c.effects());
         }
     }
-    s += "\nMIXER\n";
-    for t in &p.mixer {
-        let to = t.output.map_or(String::new(), |o| format!(" -> {}", name(o)));
-        let _ = writeln!(s, "  [{}] {} {}{to}{}", t.id, t.name, level(t.gain_db, t.pan), flags(t.mute, t.solo));
-        for x in &t.sends {
-            let _ = writeln!(s, "      send {} dB -> {}", num(x.gain_db as f64), name(x.to));
-        }
-        for e in &t.effects {
-            let _ = writeln!(s, "      [{}] {}{}{}", e.id, effect(&e.kind), if e.mix != 1.0 { format!(" mix {}", num(e.mix as f64)) } else { String::new() }, if e.enabled { "" } else { " OFF" });
-        }
+    s += "\nSHARED TRACKS AND MASTER\n";
+    p.tracks.iter().filter(|t| t.is_bus() && t.id != MASTER).chain(p.track(MASTER)).for_each(|t| strip(&mut s, t));
+    s += "\nPATTERNS\n";
+    for q in &p.patterns {
+        let used = p.clips.iter().filter(|c| c.pattern() == Some(q.id)).count();
+        let _ = writeln!(s, "  [{}] {}: {} beats, {} notes; {}", q.id, q.name, num(q.length), q.notes.len(), if used == 0 { "NOT PLACED, so not heard".into() } else { format!("placed {used} times") });
+    }
+    let open: Vec<&Comment> = p.comments.iter().filter(|c| !c.done).collect();
+    if !open.is_empty() {
+        s += "\nOPEN COMMENTS (answer with comment_write)\n";
+        open.iter().for_each(|c| s += &comment(p, c));
     }
     if !p.automation.is_empty() {
         s += "\nAUTOMATION\n";
@@ -122,9 +124,34 @@ pub fn overview(p: &Project) -> String {
     s
 }
 
+pub fn instrument(i: &Instrument) -> String {
+    match i {
+        Instrument::Synth(_) => "synth".into(),
+        Instrument::Sampler { zones, .. } => format!("sampler, {} recordings", zones.len()),
+        Instrument::SoundFont { path, bank, program } => format!("soundfont {} {bank}:{program}", path.file_name().unwrap_or_default().to_string_lossy()),
+        Instrument::Plugin(r) => format!("plugin {}", r.name),
+    }
+}
+
+/// A comment with its answers, and what it is about.
+pub fn comment(p: &Project, c: &Comment) -> String {
+    let x = &c.spot;
+    let mut place: Vec<String> = x.tracks.iter().filter_map(|t| p.track(*t).ok()).map(|t| format!("{} [{}]", t.name, t.id)).collect();
+    if let Some(q) = x.pattern.and_then(|q| p.pattern(q).ok()) { place.push(format!("in pattern {} [{}]", q.name, q.id)) }
+    if place.is_empty() { place.push("the whole song".into()) }
+    let mut s = format!("  [{}] {}, beats {} to {}", c.id, place.join(", "), num(x.from), num(x.to));
+    let flats = p.key.is_some_and(|k| k.flats());
+    if let Some((a, b)) = x.keys { let _ = write!(s, ", keys {} to {}", note_name(a, flats), note_name(b, flats)); }
+    s += if c.done { " (DONE)\n" } else { "\n" };
+    for r in &c.thread {
+        let _ = writeln!(s, "      {}: {}", r.agent.as_deref().unwrap_or("User"), r.text);
+    }
+    s
+}
+
 /// Notes in the same notation that `pattern_write` reads. Overlapping voices get lines of their own.
-pub fn melody(q: &Pattern, channel: Id, beats_per_bar: u32, flats: bool) -> Vec<String> {
-    let mut notes: Vec<&Note> = q.notes.iter().filter(|n| n.channel == channel).collect();
+pub fn melody(q: &Pattern, beats_per_bar: u32, flats: bool) -> Vec<String> {
+    let mut notes: Vec<&Note> = q.notes.iter().collect();
     notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
     // Notes that start and end together form a chord.
     let mut groups: Vec<(f64, f64, u8, Vec<u8>)> = vec![];
