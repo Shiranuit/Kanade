@@ -1,7 +1,7 @@
 //! One song's sound. A thread of its own follows every change to the song.
 
 use std::collections::HashMap;
-use std::sync::atomic::Ordering::Relaxed;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
@@ -40,6 +40,15 @@ pub struct Status {
     pub run: Option<(Id, f64)>,
     /// The order of sections that plays, and how many beats of it are over.
     pub order: Option<(Id, f64)>,
+    /// The version that is heard in place of the song. 0 is the song itself, made as loud as another.
+    pub other: Option<Id>,
+}
+
+/// Another version to hear in place of the song.
+#[derive(Debug, Clone)]
+pub struct Heard {
+    pub id: Id,
+    pub song: Arc<Project>,
 }
 
 #[derive(Debug, Clone)]
@@ -89,6 +98,7 @@ enum Message {
     Scene(Option<Id>, When, f64),
     Run(Id),
     Order(Id),
+    Hear(Option<Heard>),
     /// Answers once the newest version of the song is playing.
     Ready(mpsc::Sender<Vec<String>>),
 }
@@ -98,14 +108,16 @@ pub struct Live {
     pub plugins: Plugins,
     status: Arc<Mutex<Status>>,
     shared: Arc<Mutex<Option<Arc<Shared>>>>,
+    /// Another version is heard, so its plugins say nothing about the song.
+    away: Arc<AtomicBool>,
 }
 
 impl Live {
     pub(crate) fn start(song: Arc<Song>, shelf: Arc<Shelf>, kept: Arc<Kept>) -> Arc<Self> {
         let (send, inbox) = mpsc::channel();
-        let live = Arc::new(Self { send: Mutex::new(send), plugins: Plugins::default(), status: Arc::default(), shared: Arc::default() });
-        let (plugins, status, shared) = (live.plugins.clone(), live.status.clone(), live.shared.clone());
-        std::thread::spawn(move || run(&song, &inbox, &plugins, &status, &shared, &shelf, &kept));
+        let live = Arc::new(Self { send: Mutex::new(send), plugins: Plugins::default(), status: Arc::default(), shared: Arc::default(), away: Arc::default() });
+        let (plugins, status, shared, away) = (live.plugins.clone(), live.status.clone(), live.shared.clone(), live.away.clone());
+        std::thread::spawn(move || run(&song, &inbox, &plugins, &status, &shared, &shelf, &kept, &away));
         live
     }
 
@@ -150,6 +162,11 @@ impl Live {
     pub fn order(&self, order: Id) {
         self.tell(Message::Order(order));
     }
+    /// Goes on with another version at the same place, or with the song itself.
+    pub fn hear(&self, other: Option<Heard>) {
+        self.away.store(other.is_some(), Relaxed);
+        self.tell(Message::Hear(other));
+    }
     pub(crate) fn look_again(&self) {
         self.tell(Message::LookAgain);
     }
@@ -178,7 +195,7 @@ impl Live {
 
     /// Brings settings changed inside plugins into the song.
     pub(crate) fn collect(&self, song: &Song, author: &Author) {
-        collect(song, &self.plugins, author);
+        if !self.away.load(Relaxed) { collect(song, &self.plugins, author) }
     }
 }
 
@@ -200,6 +217,8 @@ fn collect(song: &Song, plugins: &Plugins, author: &Author) {
 enum What {
     Pattern { pattern: Id, track: Id },
     Order(Id),
+    /// Another version of the song.
+    Other(Id),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -221,6 +240,7 @@ fn alone(p: &Project, what: What) -> Option<Project> {
     let (pattern, track) = match what {
         What::Pattern { pattern, track } => (pattern, track),
         What::Order(id) => return Some(p.with_order(id).ok()?.0),
+        What::Other(_) => return None,
     };
     let length = p.pattern(pattern).ok()?.length;
     let mut p = p.clone();
@@ -279,7 +299,7 @@ fn staging(p: &Project, run: Id, rate: u32) -> Option<Stage> {
     Some(Stage::new(p.scene_gains(first.scene).ok()?, changes, Some(samples(last, at))))
 }
 
-fn run(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status: &Mutex<Status>, shared: &Mutex<Option<Arc<Shared>>>, shelf: &Shelf, kept: &Kept) {
+fn run(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status: &Mutex<Status>, shared: &Mutex<Option<Arc<Shared>>>, shelf: &Shelf, kept: &Kept, away: &AtomicBool) {
     let mut beat = 0.0;
     loop {
         let wanted = shelf.sound();
@@ -291,11 +311,11 @@ fn run(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status: 
                     (s.device, s.rate) = (player.device.clone(), player.rate);
                 }
                 // Ends when another sound output is chosen, or for good.
-                match play(song, inbox, plugins, status, player, beat, kept, || shelf.sound() != wanted) {
+                match play(song, inbox, plugins, status, player, beat, kept, away, || shelf.sound() != wanted) {
                     Some(b) => beat = b,
                     None => break,
                 }
-                collect(song, plugins, &Author::User);
+                if !away.load(Relaxed) { collect(song, plugins, &Author::User) }
                 plugins.clear();
             }
             Err(e) => {
@@ -315,7 +335,7 @@ fn run(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status: 
 }
 
 /// Follows the song until it is closed, or until `leave`. Then returns the place it stands at.
-fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status: &Mutex<Status>, mut player: Player, beat: f64, kept: &Kept, leave: impl Fn() -> bool) -> Option<f64> {
+fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status: &Mutex<Status>, mut player: Player, beat: f64, kept: &Kept, away: &AtomicBool, leave: impl Fn() -> bool) -> Option<f64> {
     player.seek(song.lock().project(), beat);
     let mut take: Option<Take> = None;
     let (mut seen, mut waiting, mut looked) = (0, vec![], Instant::now());
@@ -326,6 +346,7 @@ fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status:
     let mut only: Option<Alone> = None;
     // The song made for it, for one version of the song.
     let mut made: Option<(u64, What, Option<Arc<Project>>)> = None;
+    let mut other: Option<Heard> = None;
     let mut staged: Option<Staged> = None;
     let mut on_stage = false;
     let mut began = Instant::now();
@@ -357,22 +378,36 @@ fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status:
         }
         again |= matches!(next, Some(Message::LookAgain));
         let was = only;
+        let mut turn: Option<f64> = None;
         // Only a song that runs straight on can be recorded to.
         let straight = take.as_ref().is_some_and(|t| t.from.is_some());
         match &next {
             Some(Message::Pattern(id, on, _)) if let Some(track) = player_of(&project, *id, *on) => only = Some(Alone { what: What::Pattern { pattern: *id, track }, back: only.map_or_else(|| player.beat(&project), |o| o.back) }),
             Some(Message::Order(id)) if project.with_order(*id).is_ok() => only = Some(Alone { what: What::Order(*id), back: only.map_or_else(|| player.beat(&project), |o| o.back) }),
+            Some(Message::Hear(x)) => {
+                let new = x.as_ref().map(|h| Alone { what: What::Other(h.id), back: 0.0 });
+                // Where it stands goes on in the other version.
+                let there = only.filter(|o| matches!(o.what, What::Other(_))).and_then(|_| made.as_ref()?.2.clone()).unwrap_or(project.clone());
+                let song = x.as_ref().map_or(project.clone(), |h| h.song.clone());
+                if there.tempo != song.tempo && !only.is_some_and(|o| !matches!(o.what, What::Other(_))) { turn = Some(player.beat(&there)) }
+                if new.is_some() || only.is_some_and(|o| matches!(o.what, What::Other(_))) { only = new }
+                (other, made) = (x.clone(), None);
+                again = true;
+            }
+            Some(Message::Stop | Message::Play(_) | Message::Seek(_)) if only.is_some_and(|o| matches!(o.what, What::Other(_))) => {}
             Some(Message::Stop | Message::Play(_) | Message::Seek(_) | Message::Record(_, Some(_), _)) => only = None,
             None if only.is_some_and(|o| matches!(o.what, What::Order(_))) && began.elapsed() > Duration::from_millis(500) && !player.is_playing() => only = None,
             _ => {}
         }
         if let Some(o) = only {
-            if made.as_ref().is_none_or(|m| (m.0, m.1) != (revision, o.what)) { made = Some((revision, o.what, alone(&project, o.what).map(Arc::new))) }
+            if made.as_ref().is_none_or(|m| (m.0, m.1) != (revision, o.what)) { made = Some((revision, o.what, if let What::Other(_) = o.what { other.as_ref().map(|h| h.song.clone()) } else { alone(&project, o.what).map(Arc::new) })) }
             if made.as_ref().is_some_and(|m| m.2.is_none()) { only = None }
         }
-        if was.is_some() && only.is_none() {
+        let apart = |o: Option<Alone>| o.filter(|o| !matches!(o.what, What::Other(_)));
+        if apart(was).is_some() && apart(only).is_none() {
             player.stop();
         }
+        if !matches!(only, Some(Alone { what: What::Other(_), .. })) { away.store(false, Relaxed) }
         // What becomes of the scenes: `None` leaves them, `Some(None)` ends them.
         let mut stage: Option<Option<Stage>> = None;
         let present = |p: &Project| { let g = p.present_levels(); p.layers.iter().zip(g).map(|(l, x)| (l.id, if x.on { kanade_engine::gain(x.gain_db) } else { 0.0 })).collect::<Vec<_>>() };
@@ -428,21 +463,22 @@ fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status:
             // Alone, a pattern is heard whatever the scene says.
             if only.is_some() { stage = Some(None); staged = None; on_stage = false; }
             player.update(&heard, stage);
-            if let (Some(w), None) = (was, only) {
+            if let (Some(w), None) = (apart(was), apart(only)) {
                 player.seek(&project, w.back);
             }
+            if let Some(b) = turn { player.seek(&heard, b) }
             (seen, again) = (revision, false);
             let mut s = lock(status);
             s.problems = player.builder.problems.clone();
             s.resting = resting;
-            s.meters = project.tracks.iter().filter_map(|t| Some((t.id, player.builder.meter(t.id)?))).collect();
-            s.units = project.effects().filter_map(|e| Some((e.id, player.builder.slot(e.id)?))).collect();
+            s.meters = heard.tracks.iter().filter_map(|t| Some((t.id, player.builder.meter(t.id)?))).collect();
+            s.units = heard.effects().filter_map(|e| Some((e.id, player.builder.slot(e.id)?))).collect();
         }
         match next {
             None => break,
             Some(Message::Play(from)) => {
                 if let Some(b) = from {
-                    player.seek(&project, b);
+                    player.seek(&heard, b);
                 }
                 player.play();
             }
@@ -460,7 +496,7 @@ fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status:
                 }
             }
             Some(Message::Stop) => player.stop(),
-            Some(Message::Seek(b)) => player.seek(&project, b),
+            Some(Message::Seek(b)) => player.seek(&heard, b),
             Some(Message::Key(channel, pitch, velocity)) => player.key(channel, pitch, velocity),
             Some(Message::Ready(answer)) => waiting.push(answer),
             Some(Message::Run(_)) => {
@@ -470,7 +506,7 @@ fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status:
                     began = Instant::now();
                 }
             }
-            Some(Message::Reopen(_) | Message::Wake(_) | Message::LookAgain | Message::Scene(..)) => {}
+            Some(Message::Reopen(_) | Message::Wake(_) | Message::LookAgain | Message::Scene(..) | Message::Hear(_)) => {}
             Some(Message::Record(input, from, answer)) => {
                 let _ = answer.send(if take.is_some() { fail("A recording is running already") } else {
                     Recorder::start(input.as_deref()).map(|recorder| {
@@ -516,10 +552,11 @@ fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status:
             }
             s.recording = take.as_ref().map(|t| Recording { device: t.recorder.device.clone(), seconds: t.recorder.seconds(), level: s.recording.as_ref().map_or(0.0, |r| r.level * 0.85).max(t.recorder.level()), with_song: t.from.is_some() });
             s.playing = player.is_playing();
-            (s.alone, s.order) = (None, None);
+            (s.alone, s.order, s.other) = (None, None, None);
             s.beat = match only.and_then(|o| Some((o, made.as_ref()?.2.clone()?))) {
                 Some((Alone { what: What::Pattern { pattern, .. }, back }, p)) => { s.alone = Some((pattern, player.beat(&p))); back }
                 Some((Alone { what: What::Order(id), .. }, p)) => { let at = player.beat(&p); s.order = Some((id, at)); project.order_place(id, at) }
+                Some((Alone { what: What::Other(id), .. }, p)) => { s.other = Some(id); player.beat(&p) }
                 None => player.beat(&project),
             };
             s.run = staged.as_ref().and_then(|x| x.run).map(|r| {
@@ -537,7 +574,7 @@ fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status:
         }
         if looked.elapsed() > Duration::from_millis(700) {
             looked = Instant::now();
-            collect(song, plugins, &Author::User);
+            if !away.load(Relaxed) { collect(song, plugins, &Author::User) }
             let n = awake.len();
             awake.retain(|t, until| {
                 let open = |id: Id| plugins.get(id).is_some_and(|r| r.window_open());

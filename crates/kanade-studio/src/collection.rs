@@ -353,7 +353,7 @@ impl Studio {
 
     /// The collection a song belongs to, once it is saved there.
     pub fn collection_of(&self, song: kanade_core::SongId) -> Result<Collection> {
-        let path = self.song(song)?.lock().path.clone();
+        let path = self.song(self.main_of(song))?.lock().path.clone();
         path.as_deref().and_then(Collection::around).ok_or_else(|| Error("This song is in no collection. Save it into the folder of one first".into()))
     }
     /// The style sheet a song follows, if its collection has it.

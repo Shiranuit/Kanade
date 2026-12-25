@@ -61,6 +61,11 @@ pub fn overview(p: &Project) -> String {
         let _ = writeln!(s, "Sections: {}", p.sections().iter().map(|m| format!("{} at beat {} for {} bars{}", m.name, num(m.from), num((m.to - m.from) / bar), m.role.map_or(String::new(), |r| format!(" ({})", r.name())))).collect::<Vec<_>>().join(", "));
     }
     for o in &p.orders { let _ = writeln!(s, "Order [{}] {}: {}", o.id, o.name, o.sections.join(", ")); }
+    for c in &p.choices {
+        let _ = writeln!(s, "Alternatives [{}] {}, beats {} to {} on {}: {}", c.id, c.name, num(c.from), num(c.to), c.tracks.iter().map(|t| name(*t)).collect::<Vec<_>>().join(", "), c.options.iter().enumerate().map(|(i, o)| if i == c.now { format!("{} (HEARD)", o.name) } else { o.name.clone() }).collect::<Vec<_>>().join(", "));
+    }
+    if !p.versions.is_empty() { let _ = writeln!(s, "Versions: {}", p.versions.iter().map(|v| format!("[{}] {}", v.id, v.name)).collect::<Vec<_>>().join(", ")); }
+    if p.ask { s += "THE USER WANTS TO BE ASKED: what assistants change here becomes a proposal and waits for an answer. Say with `proposal` when it is ready\n"; }
     if !p.exits.is_empty() {
         let _ = writeln!(s, "May be left at beats {}", p.exits.iter().map(|x| num(*x)).collect::<Vec<_>>().join(", "));
     }

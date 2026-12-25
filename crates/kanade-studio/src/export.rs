@@ -86,6 +86,23 @@ pub fn export(s: &Studio, song: SongId, r: &Recipe, path: &Path, overwrite: bool
 
 /// The same for a song that need not be open.
 pub fn export_project(s: &Studio, p: &Project, r: &Recipe, path: &Path, overwrite: bool, mut progress: impl FnMut(f32) -> bool + Send) -> Result<String> {
+    export_all(s, p, r, path, overwrite, &mut progress)
+}
+
+fn export_all(s: &Studio, p: &Project, r: &Recipe, path: &Path, overwrite: bool, progress: &mut (dyn FnMut(f32) -> bool + Send)) -> Result<String> {
+    if let Some(n) = &r.each {
+        let c = p.choices.iter().find(|c| c.name.eq_ignore_ascii_case(n)).ok_or_else(|| kanade_core::Error(format!("There are no alternatives for \"{n}\"")))?;
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+        let ending = path.extension().unwrap_or_default().to_string_lossy().into_owned();
+        let (mut t, n) = (String::new(), c.options.len() as f32);
+        for (i, o) in c.options.iter().enumerate() {
+            let mut q = p.clone();
+            q.switch(c.id, i)?;
+            let file = path.with_file_name(format!("{stem} - {}.{ending}", safe(&o.name)));
+            t += &format!("{}: {}", o.name, export_all(s, &q, &Recipe { each: None, ..r.clone() }, &file, overwrite, &mut |x| progress((i as f32 + x) / n))?);
+        }
+        return Ok(t);
+    }
     if !r.sections { return Ok(write_part(s, p, r, path, overwrite, None, progress)?.0) }
     if r.order.is_some() || r.run.is_some() { return fail("Export either the sections on their own, or an order of them or a run of scenes") }
     let all = p.sections();

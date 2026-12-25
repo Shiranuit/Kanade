@@ -9,6 +9,8 @@ pub type SongId = u32;
 
 pub struct Song {
     pub id: SongId,
+    /// For a proposal: the song it is about. It is listed nowhere.
+    pub of: Option<SongId>,
     session: Mutex<Session>,
 }
 
@@ -42,26 +44,30 @@ impl Workspace {
         Self { songs: RwLock::new((1, vec![])), cache }
     }
 
-    fn add(&self, project: Project, path: Option<PathBuf>) -> Arc<Song> {
+    fn add(&self, project: Project, path: Option<PathBuf>, of: Option<SongId>) -> Arc<Song> {
         let mut songs = self.songs.write().unwrap_or_else(|e| e.into_inner());
         // Checked again under the lock: two agents may open the same file at once.
         if let Some(s) = path.as_ref().and_then(|p| songs.1.iter().find(|s| s.lock().path.as_ref().is_some_and(|q| same_file(p, q)))) {
             return s.clone();
         }
-        let song = Arc::new(Song { id: songs.0, session: Mutex::new(Session::new(project, path)) });
+        let song = Arc::new(Song { id: songs.0, of, session: Mutex::new(Session::new(project, path)) });
         songs.0 += 1;
         songs.1.push(song.clone());
         song
     }
 
     pub fn create(&self, project: Project) -> Arc<Song> {
-        self.add(project, None)
+        self.add(project, None, None)
+    }
+    /// A copy of a song to work on apart from it.
+    pub fn create_draft(&self, project: Project, of: SongId) -> Arc<Song> {
+        self.add(project, None, Some(of))
     }
 
     /// Opens a file. A song that is already open is shared rather than opened twice.
     pub fn open(&self, path: &Path) -> Result<Arc<Song>> {
         if let Some(s) = self.at(path) { return Ok(s) }
-        Ok(self.add(self.read(path)?, Some(path.to_owned())))
+        Ok(self.add(self.read(path)?, Some(path.to_owned()), None))
     }
 
     /// The open song that is kept in this file.
@@ -78,16 +84,14 @@ impl Workspace {
     }
 
     pub fn songs(&self) -> Vec<Arc<Song>> {
-        self.songs.read().unwrap_or_else(|e| e.into_inner()).1.clone()
+        self.songs.read().unwrap_or_else(|e| e.into_inner()).1.iter().filter(|s| s.of.is_none()).cloned().collect()
     }
 
     pub fn song(&self, id: SongId) -> Result<Arc<Song>> {
+        if let Some(s) = self.songs.read().unwrap_or_else(|e| e.into_inner()).1.iter().find(|s| s.id == id) { return Ok(s.clone()) }
         let songs = self.songs();
-        match songs.iter().find(|s| s.id == id) {
-            Some(s) => Ok(s.clone()),
-            None if songs.is_empty() => fail("No song is open"),
-            None => fail(format!("There is no open song {id}. Open: {}", songs.iter().map(|s| format!("{} ({})", s.id, s.project().name)).collect::<Vec<_>>().join(", "))),
-        }
+        if songs.is_empty() { return fail("No song is open") }
+        fail(format!("There is no open song {id}. Open: {}", songs.iter().map(|s| format!("{} ({})", s.id, s.project().name)).collect::<Vec<_>>().join(", ")))
     }
 
     /// Saves where it was saved before, or to `path`.

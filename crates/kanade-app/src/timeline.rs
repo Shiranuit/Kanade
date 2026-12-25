@@ -490,6 +490,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
             }
         }
     }
+    crate::versions::marks(app, &ui, &p, s, |t| rows.iter().position(|k| k.id == t).map(|i| Rangef::new(y_of(i), y_of(i) + row - 1.0)), x_of);
     let mut taken = vec![];
     for c in s.p.comments.iter().filter(|c| !c.done) {
         let on = &c.spot;
@@ -825,6 +826,14 @@ fn menu(app: &mut App, ui: &mut Ui, s: &Shown, clip: Option<Id>, beat: f64, trac
         tracks.sort();
         tracks.dedup();
         comments::start(app, s, Spot { tracks, pattern: None, from: list.iter().map(|c| c.start).fold(f64::INFINITY, f64::min), to: list.iter().map(|c| c.end()).fold(0.0, f64::max), keys: None });
+        ui.close();
+    }
+    if ui.button("Try alternatives here").on_hover_text("Keeps what is here and gives you a copy to change. You can switch between them, and keep one").clicked() {
+        let list: Vec<&Clip> = s.p.clips.iter().filter(|c| ids.contains(&c.id)).collect();
+        let mut tracks: Vec<Id> = list.iter().map(|c| c.track).collect();
+        tracks.sort();
+        tracks.dedup();
+        crate::versions::begin(app, s, tracks, list.iter().map(|c| c.start).fold(f64::INFINITY, f64::min), list.iter().map(|c| c.end()).fold(0.0, f64::max));
         ui.close();
     }
     ui.separator();

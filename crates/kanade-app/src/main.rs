@@ -24,6 +24,7 @@ mod sound;
 mod timeline;
 #[cfg(test)]
 mod trial;
+mod versions;
 
 use std::path::PathBuf;
 use std::process::{Command, ExitCode, Stdio};

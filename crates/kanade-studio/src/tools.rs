@@ -38,7 +38,7 @@ Chord rows: `chords`, such as Am F C G, with a `style`; `compose` suggests some 
 Drum text: `X..x o...`, one character per step: X accent, x normal, o soft, `.` nothing.
 
 GOOD HABITS
-Read the song with song_read before changing it. Check harmony with `harmony`, and find faults with `check`. Look closer with `listen`: it measures loudness and tone balance and returns a picture of the sound. Every change is one undoable step. Real instruments need varied strength, breathing space and small timing differences (pattern_shape humanize). Give each instrument its own register, and place it near or far with level, EQ and a send to a shared reverb. The user can leave comments on parts of the song: song_read lists the open ones, comments_read shows the notes they are about. Do what they ask, answer with comment_write what you changed, and leave closing them to the user. You can also leave comments yourself, to ask or to point something out. Save with song_save; unsaved work is only kept as a recovery copy.
+Read the song with song_read before changing it. Check harmony with `harmony`, and find faults with `check`. Look closer with `listen`: it measures loudness and tone balance and returns a picture of the sound. Every change is one undoable step. Before larger changes keep a `version`; offer several ideas for a part as `alternatives`. Real instruments need varied strength, breathing space and small timing differences (pattern_shape humanize). Give each instrument its own register, and place it near or far with level, EQ and a send to a shared reverb. The user can leave comments on parts of the song: song_read lists the open ones, comments_read shows the notes they are about. Do what they ask, answer with comment_write what you changed, and leave closing them to the user. You can also leave comments yourself, to ask or to point something out. Save with song_save; unsaved work is only kept as a recovery copy.
 Long work, such as an export: give any tool `background`: true and it answers at once with a job number for `jobs`, so other work can go on.
 Plugins may take a while to load. If one waits for the user, open its window with plugin_window and tell the user.";
 
@@ -258,6 +258,96 @@ pub struct SongChange {
     pub remove_recipe: Option<String>,
     /// Style sheet of its collection to follow; `check` compares with it. "" for none.
     pub style: Option<String>,
+    /// Assistants make proposals instead of changing the song. Only the user can turn this off again.
+    pub ask_first: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum VersionDo {
+    /// Remember the song as it is, under `name`.
+    Keep,
+    List,
+    /// What differs between `version` and the song, or `beside`.
+    Compare,
+    /// Hear `version` in place of the song, from the same place on and equally loud. Without `version`, the song itself again.
+    Hear,
+    /// Make the song what it was. The versions stay, and it can be undone.
+    GoBack,
+    Rename,
+    Remove,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct VersionArgs {
+    pub song: SongId,
+    pub action: VersionDo,
+    pub name: Option<String>,
+    pub version: Option<Which>,
+    /// Another version to compare with, instead of the song as it is.
+    pub beside: Option<Which>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct VaryArgs {
+    /// How many to make.
+    pub count: Option<usize>,
+    /// How different, from 0 to 1.
+    pub much: Option<f64>,
+    /// The same number gives the same variations.
+    pub seed: Option<u64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct Alternatives {
+    pub song: SongId,
+    /// Name of the place, such as "Ending". Made when there is none: then give `tracks`, `from` and `to`.
+    pub place: Which,
+    pub tracks: Option<Vec<Which>>,
+    pub from: Option<f64>,
+    pub to: Option<f64>,
+    /// Name of a new alternative. It is heard from now on, and other tools change it where it lies. It begins as a copy of the present one.
+    pub add: Option<String>,
+    /// Begin it empty instead.
+    #[serde(default)]
+    pub empty: bool,
+    /// Make variations of the notes of the present one, each as an alternative.
+    pub vary: Option<VaryArgs>,
+    /// Hear this one, by its name or its number from 1.
+    pub choose: Option<String>,
+    pub remove: Option<String>,
+    /// Give the present one another name.
+    pub rename: Option<String>,
+    /// Decide for the one that is heard; the others go.
+    #[serde(default)]
+    pub keep: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ProposalDo {
+    /// What waits for an answer.
+    List,
+    /// Your proposal is complete. Say in `text` what it is for.
+    Ready,
+    /// Give your proposal up.
+    Withdraw,
+    /// Only the user can accept or refuse.
+    Accept,
+    Refuse,
+    /// Only for the user: hear the song with the proposal.
+    Hear,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ProposalArgs {
+    pub song: SongId,
+    pub action: ProposalDo,
+    pub text: Option<String>,
+    /// Number of the proposal, from the list.
+    pub proposal: Option<SongId>,
+    /// Numbers of single changes, from the list. All without it.
+    pub changes: Option<Vec<usize>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -937,6 +1027,7 @@ pub enum Panel {
     Comments,
     Layers,
     Collection,
+    Versions,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -1053,6 +1144,8 @@ pub struct Export {
     pub order: Option<String>,
     /// Write every section as files of its own, named after `path`.
     pub sections: Option<bool>,
+    /// Write every alternative of this place, by its name, as a file of its own.
+    pub each: Option<String>,
     /// 48000 unless given.
     pub rate: Option<u32>,
     /// 16, 24 or 32 for WAV, 16 or 24 for FLAC. 24 unless given.
@@ -1204,6 +1297,11 @@ impl Server {
             song = a.get("song").and_then(|s| serde_json::from_value(s.clone()).ok());
         }
         let by = Author::Agent(self.who.get().cloned().unwrap_or("Agent".into()).into());
+        // An assistant that must ask first works on a copy, and need not know.
+        if let (Some(id), Some(a)) = (song, &mut request.arguments) {
+            let looks = Self::tool_router().get(&request.name).and_then(|t| t.annotations.as_ref()?.read_only_hint) == Some(true);
+            a.insert("song".into(), self.studio.place_of_work(id, &by, &request.name, looks).into());
+        }
         context.extensions.insert(Call { by, what: request.name.to_string(), song, background, direct: false });
     }
 }
@@ -1260,6 +1358,7 @@ fn recipe(p: &Project, a: &Export, shared: impl FnOnce(&str) -> Option<Recipe>) 
     if let Some(x) = &a.run { r.run = name(x) }
     if let Some(x) = &a.order { r.order = name(x) }
     if let Some(x) = a.sections { r.sections = x }
+    if let Some(x) = &a.each { r.each = name(x) }
     if let Some(x) = a.rate { r.rate = x }
     if let Some(x) = a.bits { r.bits = x }
     if let Some(x) = a.quality { r.quality = x }
@@ -1471,6 +1570,10 @@ impl Server {
                         [a, b] if a >= 0.0 && b > a => Some((a, b)),
                         _ => return fail("loop_beats must be [from, to]"),
                     };
+                }
+                if let Some(x) = a.ask_first {
+                    if !x && p.ask && *by != Author::User { return fail("Only the user can turn this off") }
+                    p.ask = x;
                 }
                 if let Some(x) = a.style { p.style = Some(x.trim().to_owned()).filter(|x| !x.is_empty()) }
                 if let Some(n) = a.remove_recipe {
@@ -2039,6 +2142,127 @@ impl Server {
         self.run(call, move |s, _| {
             let c = folder_of(s, &a.folder, a.song)?;
             Ok(s.export_collection(&c, &a.to, a.recipe.as_deref(), a.all)?.into())
+        })
+        .await
+    }
+
+    #[tool(description = "Named versions of a song: keep one before larger changes, hear two in turn at equal loudness, see what differs, go back")]
+    async fn version(&self, Parameters(a): Parameters<VersionArgs>, call: Call) -> Out {
+        self.run(call, move |s, by| {
+            let main = s.main_of(a.song);
+            let of = |w: &Option<Which>| -> Result<Id> {
+                let p = s.song(a.song)?.project();
+                find(w.as_ref().ok_or_else(|| Error("Give `version`".into()))?, p.versions.iter().map(|v| (v.id, v.name.as_str())), "version")
+            };
+            let only = |what: &str| if main != a.song { fail(format!("The user wants to be asked, so versions cannot be {what}")) } else { Ok(()) };
+            let name = a.name.as_deref().map(str::trim).filter(|n| !n.is_empty());
+            Ok(match a.action {
+                VersionDo::Keep => {
+                    s.current(main)?;
+                    let name = name.ok_or_else(|| Error("Give `name`".into()))?;
+                    let id = s.edit(main, by, &format!("Keep the version {name}"), |p| Ok(p.keep_version(name)))?;
+                    if main != a.song { s.place_of_work(main, by, "version", true); }
+                    format!("Version [{id}] {name} is kept with the song")
+                }
+                VersionDo::List => {
+                    let p = s.song(a.song)?.project();
+                    let list: Vec<String> = p.versions.iter().map(|v| format!("[{}] {}: {} differences to now", v.id, v.name, differences(&v.song, &p).len())).collect();
+                    if list.is_empty() { "No versions are kept".into() } else { list.join("\n") }
+                }
+                VersionDo::Compare => {
+                    let old = s.version_song(a.song, of(&a.version)?)?;
+                    let new = match &a.beside { Some(_) => s.version_song(a.song, of(&a.beside)?)?, None => s.current(a.song)? };
+                    let list: Vec<String> = differences(&old, &new).into_iter().map(|c| format!("- {}", c.text)).collect();
+                    let (x, y) = (s.loudness_of(&old)?, s.loudness_of(&new)?);
+                    format!("{}\nLoudness {x:.1} LUFS, then {y:.1}", if list.is_empty() { "Nothing differs".into() } else { list.join("\n") })
+                }
+                VersionDo::Hear => {
+                    let id = a.version.is_some().then(|| of(&a.version)).transpose()?;
+                    s.hear(a.song, id.map(|i| Ok::<_, Error>((i, s.version_song(a.song, i)?))).transpose()?)?;
+                    s.live(a.song)?.ready();
+                    if id.is_some() { "This version is heard in place of the song, at the same place. Start with `playback`" } else { "The song itself is heard again" }.into()
+                }
+                VersionDo::GoBack => {
+                    let id = of(&a.version)?;
+                    s.current(a.song)?;
+                    s.edit(a.song, by, "Go back to a version", |p| p.go_back(id))?;
+                    "The song is what it was".into()
+                }
+                VersionDo::Rename => {
+                    let (id, name) = (of(&a.version)?, name.ok_or_else(|| Error("Give `name`".into()))?);
+                    only("renamed")?;
+                    s.edit(main, by, "Rename a version", |p| { if let Some(v) = p.versions.iter_mut().find(|v| v.id == id) { Arc::make_mut(v).name = name.into() } Ok(()) })?;
+                    "Renamed".into()
+                }
+                VersionDo::Remove => {
+                    let id = of(&a.version)?;
+                    only("removed")?;
+                    s.edit(main, by, "Remove a version", |p| { p.versions.retain(|v| v.id != id); Ok(()) })?;
+                    "Removed".into()
+                }
+            }.into())
+        })
+        .await
+    }
+
+    #[tool(description = "Several alternatives for some bars of some tracks: add one, switch between them, make variations of the notes, keep one. Only the chosen one is heard; `export` can write each")]
+    async fn alternatives(&self, Parameters(a): Parameters<Alternatives>, call: Call) -> Out {
+        self.run(call, move |s, by| {
+            finite(&[a.from, a.to])?;
+            let t = s.edit(a.song, by, "Change alternatives", |p| {
+                let known = find(&a.place, p.choices.iter().map(|c| (c.id, c.name.as_str())), "place with alternatives");
+                let id = match (known, &a.place, &a.tracks) {
+                    (Ok(id), ..) => id,
+                    (Err(_), Which::Name(n), Some(l)) if !n.trim().is_empty() => {
+                        let tracks = l.iter().map(|w| track(p, w)).collect::<Result<Vec<_>>>()?;
+                        let (Some(from), Some(to)) = (a.from, a.to) else { return fail("Give `from` and `to` in beats") };
+                        p.add_choice(n.trim(), tracks, from, to)?
+                    }
+                    (Err(e), ..) => return Err(e),
+                };
+                let named = |p: &Project, n: &str| -> Result<usize> {
+                    let c = p.choice(id)?;
+                    c.options.iter().position(|o| o.name.eq_ignore_ascii_case(n.trim())).or(n.trim().parse::<usize>().ok().and_then(|i| i.checked_sub(1)).filter(|i| *i < c.options.len())).ok_or_else(|| Error(format!("{} has no alternative \"{n}\". There are: {}", c.name, c.options.iter().map(|o| o.name.as_str()).collect::<Vec<_>>().join(", "))))
+                };
+                if let Some(n) = &a.choose { let i = named(p, n)?; p.switch(id, i)? }
+                if let Some(n) = &a.add { p.add_option(id, n.trim(), a.empty)?; }
+                if let Some(v) = &a.vary { p.add_variations(id, v.count.unwrap_or(3).clamp(1, 16), v.much.unwrap_or(0.4), v.seed.unwrap_or(1))? }
+                if let Some(n) = a.rename { let c = p.choice_mut(id)?; let i = c.now; c.options[i].name = n }
+                if let Some(n) = &a.remove { let i = named(p, n)?; p.remove_option(id, i)? }
+                if a.keep { p.keep_choice(id)? }
+                let Ok(c) = p.choice(id) else { return Ok("Decided. The others are gone".into()) };
+                let on: Vec<String> = p.clips.iter().filter(|x| c.tracks.contains(&x.track) && x.start >= c.from - 1e-6 && x.end() <= c.to + 1e-6).map(|x| match x.pattern().and_then(|q| p.pattern(q).ok()) { Some(q) => format!("clip [{}] with pattern [{}] {}", x.id, q.id, q.name), None => format!("clip [{}]", x.id) }).collect();
+                Ok(format!("Alternatives [{id}] {}: {}\nHeard now: {}", c.name, c.options.iter().enumerate().map(|(i, o)| format!("{}. {}{}", i + 1, o.name, if i == c.now { " (HEARD)" } else { "" })).collect::<Vec<_>>().join(", "), if on.is_empty() { "nothing".into() } else { on.join(", ") }))
+            })?;
+            Ok(t.into())
+        })
+        .await
+    }
+
+    #[tool(description = "When the user wants to be asked first, your changes to a song are a proposal: say here when it is ready and what it is for, or give it up. The user hears it and accepts or refuses, also in part")]
+    async fn proposal(&self, Parameters(a): Parameters<ProposalArgs>, call: Call) -> Out {
+        use crate::drafts;
+        self.run(call, move |s, by| {
+            let all = s.proposals(a.song);
+            let mine = || s.draft_of(a.song, by).ok_or_else(|| Error("You have no proposal for this song. It begins with your first change".into()));
+            let one = || -> Result<&drafts::Proposal> {
+                if *by != Author::User { return fail("Only the user can answer proposals") }
+                match (a.proposal, &all[..]) { (Some(i), l) => l.iter().find(|p| p.id == i).ok_or_else(|| Error(format!("There is no proposal {i}"))), (None, [one]) => Ok(one), _ => fail("Say which `proposal`") }
+            };
+            let parts = |p: &drafts::Proposal| a.changes.as_ref().map(|l| drafts::picked(p, l)).transpose();
+            Ok(match a.action {
+                ProposalDo::List => if all.is_empty() { "Nothing waits for an answer".into() } else { all.iter().map(drafts::words).collect::<String>() },
+                ProposalDo::Ready => {
+                    let id = mine()?;
+                    s.describe_draft(id, true, a.text.clone())?;
+                    let t = s.proposals(a.song).iter().filter(|p| p.id == id).map(drafts::words).collect::<String>();
+                    format!("The user sees it now\n{t}")
+                }
+                ProposalDo::Withdraw => { s.refuse(mine()?, None)?; "Given up. The song is as it was".into() }
+                ProposalDo::Accept => { let p = one()?; s.accept(p.id, parts(p)?.as_deref())?; "Accepted".into() }
+                ProposalDo::Refuse => { let p = one()?; s.refuse(p.id, parts(p)?.as_deref())?; "Refused".into() }
+                ProposalDo::Hear => { let p = one()?; s.hear(a.song, Some((p.id, p.song.clone())))?; "The song is heard with the proposal".into() }
+            }.into())
         })
         .await
     }

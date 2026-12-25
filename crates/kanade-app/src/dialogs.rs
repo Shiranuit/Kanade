@@ -24,6 +24,11 @@ pub enum Rename {
     /// Keep a pattern or the sound of a track in a collection, under this name.
     Theme(Collection, Id, String),
     Sound(Collection, Id, String),
+    /// Keep the song as a version, under this name.
+    Keep(String),
+    Version(Id, String),
+    /// One of the alternatives of a place.
+    Alternative(Id, usize, String),
 }
 
 #[derive(Default)]
@@ -283,7 +288,7 @@ fn keys_page(ui: &mut Ui) {
 
 fn rename(app: &mut App, ui: &Ui, s: &Shown) {
     let Some(mut r) = app.dialogs.rename.take() else { return };
-    let keeps = matches!(r, Rename::Theme(..) | Rename::Sound(..));
+    let keeps = matches!(r, Rename::Theme(..) | Rename::Sound(..) | Rename::Keep(..));
     let (title, text) = match &mut r {
         Rename::Track(_, x) => ("Track", x),
         Rename::Layer(_, x) => ("Layer", x),
@@ -295,6 +300,8 @@ fn rename(app: &mut App, ui: &Ui, s: &Shown) {
         Rename::Collection(_, x) => ("Collection", x),
         Rename::Theme(_, _, x) => ("Theme", x),
         Rename::Sound(_, _, x) => ("Sound", x),
+        Rename::Keep(x) | Rename::Version(_, x) => ("Version", x),
+        Rename::Alternative(_, _, x) => ("Alternative", x),
     };
     let (mut ok, mut no) = (false, false);
     no |= modal(ui, "rename", 320.0, |ui| {
@@ -320,6 +327,7 @@ fn rename(app: &mut App, ui: &Ui, s: &Shown) {
             Rename::Collection(c, x) => { c.head.name = std::mem::take(x); c.save() }
             Rename::Theme(c, i, x) => app.studio.keep_theme(&kanade_core::Author::User, c, s.id, *i, x.trim(), ""),
             Rename::Sound(c, i, x) => app.studio.keep_sound(c, s.id, *i, x.trim(), ""),
+            Rename::Keep(x) => app.studio.current(s.id).and_then(|_| app.studio.edit(s.id, &kanade_core::Author::User, "Keep a version", |p| Ok(p.keep_version(x.trim())))).map(|_| ()),
             _ => { app.edit(s, "Rename", |p| {
                 match &r {
                     Rename::Layer(i, x) => p.layer_mut(*i)?.name = x.clone(),
@@ -329,6 +337,8 @@ fn rename(app: &mut App, ui: &Ui, s: &Shown) {
                     Rename::Pattern(i, x) => p.pattern_mut(*i)?.name = x.clone(),
                     Rename::Marker(at, x) => p.rename_marker(*at, x),
                     Rename::Order(i, x) => p.order_mut(*i)?.name = x.clone(),
+                    Rename::Version(i, x) => if let Some(v) = p.versions.iter_mut().find(|v| v.id == *i) { std::sync::Arc::make_mut(v).name = x.clone() },
+                    Rename::Alternative(c, i, x) => if let Some(o) = p.choice_mut(*c)?.options.get_mut(*i) { o.name = x.clone() },
                     _ => {}
                 }
                 Ok(())
@@ -419,6 +429,14 @@ fn export(app: &mut App, ui: &Ui, s: &Shown) {
                         for x in &s.p.orders { pick(ui, format!("The order {}", x.name), "The sections one after another in this order", (Some(&x.name), None, None, false)) }
                         for x in &s.p.scenes { pick(ui, format!("The scene {}", x.name), "", (None, None, Some(&x.name), false)) }
                         for x in &s.p.runs { pick(ui, format!("The run {}", x.name), "Scenes one after another, as one piece", (None, Some(&x.name), None, false)) }
+                    });
+                    ui.end_row();
+                }
+                if !s.p.choices.is_empty() {
+                    ui.label("Alternatives");
+                    ComboBox::from_id_salt("each").width(260.0).selected_text(r.each.as_ref().map_or("The chosen ones".into(), |n| format!("Each one of {n}"))).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut r.each, None, "The chosen ones");
+                        for c in &s.p.choices { ui.selectable_value(&mut r.each, Some(c.name.clone()), format!("Each one of {}", c.name)).on_hover_text("A file for each, named after it"); }
                     });
                     ui.end_row();
                 }

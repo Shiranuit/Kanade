@@ -26,6 +26,7 @@ pub enum Tab {
     Comments,
     Layers,
     Collection,
+    Versions,
 }
 
 /// Which part of the window Delete, Ctrl+A and the like act on.
@@ -163,6 +164,7 @@ pub struct App {
     pub going: crate::layers::Going,
     pub orders: crate::sections::Orders,
     pub shelf: crate::collection::Shelf,
+    pub versions: crate::versions::Versions,
     jobs: u64,
     toasts: Vec<(String, bool, Instant)>,
     title: String,
@@ -277,6 +279,7 @@ impl App {
             going: Default::default(),
             orders: Default::default(),
             shelf: Default::default(),
+            versions: Default::default(),
             jobs: 0,
             toasts: vec![],
             title: String::new(),
@@ -430,6 +433,7 @@ impl App {
                 Panel::Comments => Tab::Comments,
                 Panel::Layers => Tab::Layers,
                 Panel::Collection => Tab::Collection,
+                Panel::Versions => Tab::Versions,
             }).or(v.tab);
         }
     }
@@ -1044,6 +1048,7 @@ impl App {
                     "orders" => self.orders.open = true,
                     "layers" => v.tab = Some(Tab::Layers),
                     "collection" => v.tab = Some(Tab::Collection),
+                    "versions" => v.tab = Some(Tab::Versions),
                     "comments" => v.tab = Some(Tab::Comments),
                     "helper" => v.tab = Some(Tab::Helper),
                     "out" => self.layout.take_out(Tab::Mixer),
@@ -1108,6 +1113,7 @@ impl App {
             self.settle(s);
             self.keys(s);
             self.read_levels(s);
+            self.proposals(s);
         }
         let title = s.as_ref().map_or("Kanade".into(), |s| format!("{} - Kanade", s.p.name));
         if title != self.title {

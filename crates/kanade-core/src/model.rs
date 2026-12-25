@@ -6,7 +6,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::theory::Key;
-use crate::{Error, Order, Recipe, Role, Run, Scene, Result, fail};
+use crate::{Choice, Error, Order, Recipe, Role, Run, Scene, Result, fail};
 
 pub type Id = u32;
 /// The mixer track everything ends up in.
@@ -537,7 +537,27 @@ pub struct Project {
     pub scenes: Vec<Scene>,
     #[serde(default)]
     pub runs: Vec<Run>,
+    /// Assistants do not change this song: they make proposals.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ask: bool,
+    /// Places with several alternatives.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choices: Vec<Choice>,
+    /// How the song was at some time. Kept as files of their own beside it.
+    #[serde(skip)]
+    pub versions: Vec<Arc<Version>>,
     pub next_id: Id,
+}
+
+/// The song as it was at some time, under a name.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Version {
+    pub id: Id,
+    pub name: String,
+    /// Seconds since 1970.
+    pub at: u64,
+    /// Has no versions itself.
+    pub song: Arc<Project>,
 }
 
 /// The version of the song format written now.
@@ -564,6 +584,9 @@ impl Default for Project {
             markers: vec![],
             exits: vec![],
             orders: vec![],
+            ask: false,
+            choices: vec![],
+            versions: vec![],
             loop_range: None,
             next_id: MASTER + 1,
         }
@@ -823,10 +846,9 @@ impl Project {
     }
     /// Removes clips, and patterns that were heard nowhere else.
     pub fn remove_clips(&mut self, ids: &[Id]) {
-        let used = |p: &Self, q: Id| p.clips.iter().any(|c| c.pattern() == Some(q));
         let shown: Vec<Id> = self.clips.iter().filter(|c| ids.contains(&c.id)).filter_map(|c| c.pattern()).collect();
         self.clips.retain(|c| !ids.contains(&c.id));
-        let gone: Vec<Id> = shown.into_iter().filter(|q| !used(self, *q)).collect();
+        let gone: Vec<Id> = shown.into_iter().filter(|q| !self.is_used(*q)).collect();
         self.patterns.retain(|q| !gone.contains(&q.id));
         self.tidy();
     }
@@ -877,6 +899,24 @@ impl Project {
         Ok(())
     }
 
+    /// Remembers the song as it is, under a name.
+    pub fn keep_version(&mut self, name: &str) -> Id {
+        let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let song = Arc::new(Self { versions: vec![], ..self.clone() });
+        let id = self.new_id();
+        self.versions.push(Arc::new(Version { id, name: name.into(), at, song }));
+        id
+    }
+    pub fn version(&self, id: Id) -> Result<&Arc<Version>> {
+        self.versions.iter().find(|v| v.id == id).ok_or_else(|| Error(format!("There is no version {id}")))
+    }
+    /// Makes the song what it was. The versions stay.
+    pub fn go_back(&mut self, id: Id) -> Result<()> {
+        let song = self.version(id)?.song.clone();
+        *self = Self { versions: std::mem::take(&mut self.versions), next_id: self.next_id.max(song.next_id), ask: self.ask, ..(*song).clone() };
+        Ok(())
+    }
+
     /// Drops automation and comments whose subject is gone.
     pub fn tidy(&mut self) {
         let tracks: Vec<Id> = self.tracks.iter().map(|t| t.id).collect();
@@ -896,6 +936,11 @@ impl Project {
         let scenes: Vec<Id> = self.scenes.iter().map(|s| s.id).collect();
         self.runs.iter_mut().for_each(|r| r.passages.retain(|x| scenes.contains(&x.scene)));
         let patterns: Vec<Id> = self.patterns.iter().map(|q| q.id).collect();
+        for c in &mut self.choices {
+            c.tracks.retain(|t| tracks.contains(t));
+            for o in &mut c.options { o.clips.retain(|x| c.tracks.contains(&x.track) && x.pattern().is_none_or(|q| patterns.contains(&q))) }
+        }
+        self.choices.retain(|c| !c.tracks.is_empty());
         self.comments.retain_mut(|c| {
             let all = c.spot.tracks.is_empty();
             c.spot.tracks.retain(|t| tracks.contains(t));

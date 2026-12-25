@@ -22,7 +22,9 @@ pub fn is_song(path: &Path) -> bool {
 pub fn plugins(p: &Project) -> Vec<(Id, &PluginRef)> {
     let a = p.tracks.iter().filter_map(|t| if let Some(Instrument::Plugin(r)) = t.instrument().map(|i| &**i) { Some((t.id, r)) } else { None });
     let b = p.effects().filter_map(|e| if let EffectKind::Plugin(r) = &*e.kind { Some((e.id, r)) } else { None });
-    a.chain(b).collect()
+    // Recordings that are not heard at the moment have effects too.
+    let c = p.choices.iter().flat_map(|c| &c.options).flat_map(|o| &o.clips).flat_map(|c| c.effects()).filter_map(|e| if let EffectKind::Plugin(r) = &*e.kind { Some((e.id, r)) } else { None });
+    a.chain(b).chain(c).collect()
 }
 
 pub fn set_plugin_state(p: &mut Project, owner: Id, state: Arc<PluginBlob>) -> bool {
@@ -31,7 +33,7 @@ pub fn set_plugin_state(p: &mut Project, owner: Id, state: Arc<PluginBlob>) -> b
             r.state = state;
             return true;
         }
-    } else if let Ok(e) = p.effect_mut(owner)
+    } else if let Some(e) = p.tracks.iter_mut().flat_map(|t| &mut t.effects).chain(p.clips.iter_mut().chain(p.choices.iter_mut().flat_map(|c| &mut c.options).flat_map(|o| &mut o.clips)).flat_map(|c| c.effects_mut().into_iter().flatten())).find(|e| e.id == owner)
         && let EffectKind::Plugin(r) = Arc::make_mut(&mut e.kind) {
             r.state = state;
             return true;
@@ -51,53 +53,70 @@ pub fn each_path(p: &mut Project, mut f: impl FnMut(&mut PathBuf)) {
             }
         }
     }
-    for c in &mut p.clips {
+    for c in p.clips.iter_mut().chain(p.choices.iter_mut().flat_map(|c| &mut c.options).flat_map(|o| &mut o.clips)) {
         if let Content::Audio { path, .. } = &mut c.content {
             f(path);
         }
     }
 }
 
+/// A version, as it is listed in the file.
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Kept {
+    id: Id,
+    name: String,
+    at: u64,
+}
+
 /// Saves the song. With `collect`, its samples travel inside the file.
 pub fn save(project: &Project, path: &Path, collect: bool) -> Result<()> {
-    let mut p = project.clone();
+    // The song first, then its versions, each in a folder of its own.
+    let mut all: Vec<(String, Project)> = std::iter::once((String::new(), project.clone())).chain(project.versions.iter().map(|v| (format!("versions/{}/", v.id), (*v.song).clone()))).collect();
     let base = path.parent().map(Path::to_owned).unwrap_or_default();
     let mut samples: BTreeMap<PathBuf, String> = BTreeMap::new();
     if collect {
         let mut missing = vec![];
-        each_path(&mut p, |f| {
+        for (_, p) in &mut all { each_path(p, |f| {
             let n = samples.len();
             let name = samples.entry(f.clone()).or_insert_with(|| format!("samples/{n:04}-{}", f.file_name().unwrap_or_default().to_string_lossy())).clone();
             if !f.is_file() {
                 missing.push(f.display().to_string());
             }
             *f = PathBuf::from(name);
-        });
+        }) }
         if !missing.is_empty() {
+            missing.sort();
             missing.dedup();
             return fail(format!("These files are missing, so they cannot be packed: {}", missing.join(", ")));
         }
     } else {
         // Files beside the song are stored relative to it, so the folder can move.
-        each_path(&mut p, |f| {
+        for (_, p) in &mut all { each_path(p, |f| {
             if let Ok(r) = f.strip_prefix(&base)
                 && !base.as_os_str().is_empty() {
                     *f = r.to_owned();
                 }
-        });
+        }) }
     }
     let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
     let packed = SimpleFileOptions::default().large_file(true);
     let plain = packed.compression_method(zip::CompressionMethod::Stored);
-    zip.start_file("song.json", packed).map_err(problem)?;
-    zip.write_all(&serde_json::to_vec_pretty(&p).map_err(problem)?)?;
-    for (id, r) in plugins(&p) {
+    if !project.versions.is_empty() {
+        let list: Vec<Kept> = project.versions.iter().map(|v| Kept { id: v.id, name: v.name.clone(), at: v.at }).collect();
+        zip.start_file("versions.json", packed).map_err(problem)?;
+        zip.write_all(&serde_json::to_vec_pretty(&list).map_err(problem)?)?;
+    }
+    for (folder, p) in &all {
+    zip.start_file(format!("{folder}song.json"), packed).map_err(problem)?;
+    zip.write_all(&serde_json::to_vec_pretty(p).map_err(problem)?)?;
+    for (id, r) in plugins(p) {
         for (kind, data) in [("component", &r.state.component), ("controller", &r.state.controller)] {
             if !data.is_empty() {
-                zip.start_file(format!("plugins/{id}.{kind}"), packed).map_err(problem)?;
+                zip.start_file(format!("{folder}plugins/{id}.{kind}"), packed).map_err(problem)?;
                 zip.write_all(data)?;
             }
         }
+    }
     }
     for (file, name) in &samples {
         zip.start_file(name.as_str(), plain).map_err(problem)?;
@@ -114,27 +133,32 @@ pub fn save(project: &Project, path: &Path, collect: bool) -> Result<()> {
 /// Opens a song. Packed samples are unpacked into `cache`.
 pub fn load(path: &Path, cache: &Path) -> Result<Project> {
     let mut zip = zip::ZipArchive::new(std::fs::File::open(path).map_err(|e| Error(format!("Could not open {}: {e}", path.display())))?).map_err(problem)?;
-    let mut text = String::new();
-    zip.by_name("song.json").map_err(|_| Error("This is not a Kanade song".into()))?.read_to_string(&mut text)?;
-    #[derive(serde::Deserialize)]
-    struct Head { format: u32 }
-    let mut p: Project = match serde_json::from_str::<Head>(&text).map_err(problem)?.format {
-        FORMAT => serde_json::from_str(&text).map_err(problem)?,
-        1 => old::upgrade(serde_json::from_str(&text).map_err(problem)?),
-        _ => return fail("This song was made with a newer version of Kanade"),
-    };
-    let mut read = |name: String| -> Result<Vec<u8>> {
+    let read = |zip: &mut Archive, name: &str| -> Result<Vec<u8>> {
         let mut data = vec![];
-        if let Ok(mut f) = zip.by_name(&name) {
-            f.read_to_end(&mut data)?;
-        }
+        if let Ok(mut f) = zip.by_name(name) { f.read_to_end(&mut data)?; }
         Ok(data)
     };
-    let owners: Vec<Id> = plugins(&p).iter().map(|x| x.0).collect();
-    for id in owners {
-        let state = PluginBlob { component: read(format!("plugins/{id}.component"))?, controller: read(format!("plugins/{id}.controller"))? };
-        set_plugin_state(&mut p, id, Arc::new(state));
-    }
+    let one = |zip: &mut Archive, folder: &str| -> Result<Project> {
+        let text = read(zip, &format!("{folder}song.json"))?;
+        if text.is_empty() { return fail("This is not a Kanade song") }
+        #[derive(serde::Deserialize)]
+        struct Head { format: u32 }
+        let mut p: Project = match serde_json::from_slice::<Head>(&text).map_err(problem)?.format {
+            FORMAT => serde_json::from_slice(&text).map_err(problem)?,
+            1 => old::upgrade(serde_json::from_slice(&text).map_err(problem)?),
+            _ => return fail("This song was made with a newer version of Kanade"),
+        };
+        let owners: Vec<Id> = plugins(&p).iter().map(|x| x.0).collect();
+        for id in owners {
+            let state = PluginBlob { component: read(zip, &format!("{folder}plugins/{id}.component"))?, controller: read(zip, &format!("{folder}plugins/{id}.controller"))? };
+            set_plugin_state(&mut p, id, Arc::new(state));
+        }
+        Ok(p)
+    };
+    let mut p = one(&mut zip, "")?;
+    let list = read(&mut zip, "versions.json")?;
+    let list: Vec<Kept> = if list.is_empty() { vec![] } else { serde_json::from_slice(&list).map_err(problem)? };
+    let mut versions = list.into_iter().map(|v| Ok((one(&mut zip, &format!("versions/{}/", v.id))?, v))).collect::<Result<Vec<_>>>()?;
     let base = path.parent().map(Path::to_owned).unwrap_or_default();
     let stem = path.file_stem().unwrap_or_default();
     let names: Vec<String> = zip.file_names().filter(|n| n.starts_with("samples/")).map(str::to_owned).collect();
@@ -150,11 +174,20 @@ pub fn load(path: &Path, cache: &Path) -> Result<Project> {
         std::fs::create_dir_all(target.parent().unwrap_or(&inside))?;
         std::io::copy(&mut f, &mut std::fs::File::create(&target)?)?;
     }
-    each_path(&mut p, |f| {
+    let home = |p: &mut Project| each_path(p, |f| {
         if f.is_relative() {
             let packed = names.iter().any(|n| Path::new(n) == f);
             *f = if packed { inside.join(&*f) } else { base.join(&*f) };
         }
     });
+    home(&mut p);
+    versions.iter_mut().for_each(|v| home(&mut v.0));
+    // Notes that have not changed since are kept once.
+    for (q, _) in &mut versions {
+        for x in &mut q.patterns { if let Some(same) = p.patterns.iter().find(|y| y == &&*x) { *x = same.clone() } }
+    }
+    p.versions = versions.into_iter().map(|(song, v)| Arc::new(crate::Version { id: v.id, name: v.name, at: v.at, song: Arc::new(song) })).collect();
     Ok(p)
 }
+
+type Archive = zip::ZipArchive<std::fs::File>;

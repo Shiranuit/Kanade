@@ -40,7 +40,7 @@ fn place(p: &Project, x: &Spot) -> String {
     format!("{}{}, {bars}{keys}", if names.is_empty() { "Whole song".into() } else { names.join(", ") }, if more > 0 { format!(" and {more} more") } else { String::new() })
 }
 
-fn ago(at: u64) -> String {
+pub fn ago(at: u64) -> String {
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
     match now.saturating_sub(at) {
         0..60 => "now".into(),
@@ -159,7 +159,7 @@ pub fn show(app: &mut App, ui: &mut Ui, r: Rect, s: &Shown) {
             let chosen = app.view(s).thread == Some(c.id);
             let x = card(chosen).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                let title = RichText::new(format!("{}{}", if c.done { "\u{2714} " } else { "" }, place(&s.p, &c.spot))).size(11.5).color(t.dim);
+                let title = RichText::new(format!("{}{}", if c.done { "Done: " } else { "" }, place(&s.p, &c.spot))).size(11.5).color(t.dim);
                 if ui.add(Label::new(title).truncate().sense(Sense::click())).on_hover_cursor(CursorIcon::PointingHand).on_hover_text("Go there").clicked() { go(app, s, &c.spot) }
                 thread(ui, c);
                 let mut answer = false;

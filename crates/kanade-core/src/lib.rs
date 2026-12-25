@@ -7,6 +7,8 @@ pub mod model;
 pub mod notation;
 mod old;
 pub mod arrange;
+pub mod change;
+pub mod choice;
 pub mod recipe;
 pub mod session;
 pub mod theory;
@@ -14,6 +16,8 @@ pub mod workspace;
 
 pub use model::*;
 pub use arrange::{Order, Passage, Role, Run, Scene, SceneLevel, Section};
+pub use change::{Change, Part, differences};
+pub use choice::{Alternative, Choice, Dice, vary};
 pub use recipe::{Echo, Recipe, Stretch};
 pub use session::{Author, Session};
 pub use workspace::{Song, SongId, Workspace};

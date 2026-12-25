@@ -3,6 +3,7 @@
 pub mod check;
 pub mod collection;
 pub mod cores;
+pub mod drafts;
 pub mod export;
 pub mod jobs;
 pub mod kept;
@@ -22,7 +23,7 @@ use kanade_core::{Author, Project, Result, Song, Source, SongId, Workspace, file
 use kanade_engine::{Rendered, Request, Sample, render};
 use kanade_plugins::Plugins;
 
-pub use live::{Live, Recording, Status, When};
+pub use live::{Heard, Live, Recording, Status, When};
 pub use settings::{Settings, Shelf};
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -42,6 +43,10 @@ pub struct Studio {
     pub kept: Arc<kept::Kept>,
     recovery: PathBuf,
     copied: Mutex<HashMap<SongId, u64>>,
+    /// Proposals that wait for an answer.
+    drafts: Mutex<Vec<drafts::Draft>>,
+    /// How loud songs are, for a few that were measured lately.
+    measured: Mutex<Vec<(Arc<Project>, f64)>>,
     /// What was read from files that are not open, with their age and size.
     facts: Mutex<HashMap<PathBuf, (std::time::SystemTime, u64, collection::Facts)>>,
 }
@@ -78,7 +83,7 @@ pub fn home() -> PathBuf {
 impl Studio {
     pub fn new(home: &Path) -> Arc<Self> {
         let settings = Arc::new(Shelf::open(home.join("settings.json")));
-        let studio = Arc::new(Self { workspace: Workspace::new(home.join("samples")), cores: cores::Cores::new(settings.clone()), jobs: Default::default(), kept: Arc::new(kept::Kept::new(home.join("kept"), settings.clone())), settings, view: Mutex::default(), recordings: home.join("recordings"), live: Mutex::default(), recovery: home.join("recovery"), copied: Mutex::default(), facts: Mutex::default() });
+        let studio = Arc::new(Self { workspace: Workspace::new(home.join("samples")), cores: cores::Cores::new(settings.clone()), jobs: Default::default(), kept: Arc::new(kept::Kept::new(home.join("kept"), settings.clone())), settings, view: Mutex::default(), recordings: home.join("recordings"), live: Mutex::default(), recovery: home.join("recovery"), copied: Mutex::default(), facts: Mutex::default(), drafts: Mutex::default(), measured: Mutex::default() });
         let weak = Arc::downgrade(&studio);
         std::thread::spawn(move || {
             let (mut seen, mut failed) = Default::default();
@@ -158,8 +163,11 @@ impl Studio {
 
     pub fn close(&self, id: SongId, discard: bool) -> Result<()> {
         self.current(id)?;
+        let open: Vec<SongId> = self.proposals(id).into_iter().filter(|p| !p.changes.is_empty() || discard).map(|p| p.id).collect();
+        if !open.is_empty() && !discard { return kanade_core::fail("The song has a proposal that nobody has answered") }
         self.workspace.close(id, discard)?;
         // Taken out first: ending the sound takes a moment and must not hold up others.
+        for d in open { let _ = self.end_draft(d); }
         let old = lock(&self.live).remove(&id);
         drop(old);
         self.drop_copy(id);

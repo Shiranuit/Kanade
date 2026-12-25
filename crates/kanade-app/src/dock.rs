@@ -9,7 +9,7 @@ use crate::app::{App, Shown, Tab};
 use crate::look::*;
 use crate::{browser, collection, comments, helper, layers, mixer, roll, sound, timeline};
 
-pub const ALL: [Tab; 9] = [Tab::Playlist, Tab::Roll, Tab::Mixer, Tab::Sound, Tab::Layers, Tab::Browser, Tab::Collection, Tab::Helper, Tab::Comments];
+pub const ALL: [Tab; 10] = [Tab::Playlist, Tab::Roll, Tab::Mixer, Tab::Sound, Tab::Layers, Tab::Browser, Tab::Collection, Tab::Helper, Tab::Comments, Tab::Versions];
 
 impl Tab {
     pub fn name(self) -> &'static str {
@@ -21,6 +21,7 @@ impl Tab {
             Self::Layers => "Layers",
             Self::Browser => "Browser",
             Self::Collection => "Collection",
+            Self::Versions => "Versions",
             Self::Helper => "Helper",
             Self::Comments => "Comments",
         }
@@ -33,6 +34,7 @@ impl Tab {
             Self::Sound => "What the chosen track sounds like (F7)",
             Self::Layers => "Groups of tracks, heard and exported as one (F8)",
             Self::Browser => "Instruments, effects and sounds to drag into the song",
+            Self::Versions => "What assistants propose, how the song was before, and alternatives for parts of it",
             Self::Collection => "Songs that belong together, and the melodies, sounds and styles they share",
             Self::Helper => "Ideas for chords, and a look over your notes",
             Self::Comments => "What you and your assistant say about parts of the song",
@@ -79,7 +81,8 @@ impl Layout {
     /// Beside the parts it usually lies with.
     fn put(&mut self, t: Tab) {
         let friends: &[Tab] = match t {
-            Tab::Comments => &[Tab::Helper, Tab::Browser],
+            Tab::Comments => &[Tab::Versions, Tab::Helper, Tab::Browser],
+            Tab::Versions => &[Tab::Comments, Tab::Helper, Tab::Browser],
             Tab::Collection => &[Tab::Browser, Tab::Helper, Tab::Comments],
             Tab::Browser | Tab::Helper => &[Tab::Browser, Tab::Collection, Tab::Helper, Tab::Comments],
             Tab::Playlist => &[],
@@ -91,7 +94,7 @@ impl Layout {
             Some((node, _)) => { main.set_focused_node(node); main.push_to_focused_leaf(t); }
             None if main.is_empty() => main.push_to_first_leaf(t),
             None => match t {
-                Tab::Browser | Tab::Collection | Tab::Helper | Tab::Comments => { main.split_left(NodeIndex::root(), 0.17, vec![t]); }
+                Tab::Browser | Tab::Collection | Tab::Helper | Tab::Comments | Tab::Versions => { main.split_left(NodeIndex::root(), 0.17, vec![t]); }
                 Tab::Playlist => { main.split_above(NodeIndex::root(), 0.5, vec![t]); }
                 _ => { main.split_below(NodeIndex::root(), 0.55, vec![t]); }
             },
@@ -135,6 +138,7 @@ fn draw(app: &mut App, ui: &mut Ui, t: Tab, s: &Shown) {
         Tab::Layers => layers::show(app, &mut c, rect, s),
         Tab::Helper => helper::show(app, &mut c, rect, s),
         Tab::Comments => comments::show(app, &mut c, rect, s),
+        Tab::Versions => crate::versions::show(app, &mut c, rect, s),
     }
 }
 
