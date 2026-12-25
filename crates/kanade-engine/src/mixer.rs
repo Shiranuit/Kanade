@@ -16,6 +16,8 @@ pub struct Shared {
     /// Samples from the start of the song.
     pub position: AtomicI64,
     pub playing: AtomicBool,
+    /// Samples played since scenes began to run.
+    pub staged: AtomicI64,
     /// When the start of the song was heard, had it played without a jump. On the clock of `devices::now`.
     pub origin: AtomicI64,
     /// Share of the available time spent making sound, in thousandths.
@@ -31,7 +33,7 @@ pub struct Shared {
 impl Default for Shared {
     fn default() -> Self {
         let zeros = |n| (0..n).map(|_| AtomicU32::new(0)).collect();
-        Self { position: AtomicI64::new(0), playing: AtomicBool::new(false), origin: AtomicI64::new(0), load: AtomicU32::new(0), peaks: zeros(SLOTS * 2), reduction: zeros(SLOTS), scope: zeros(SCOPE * 2), scope_at: AtomicUsize::new(0), watch: AtomicUsize::new(usize::MAX) }
+        Self { position: AtomicI64::new(0), playing: AtomicBool::new(false), staged: AtomicI64::new(0), origin: AtomicI64::new(0), load: AtomicU32::new(0), peaks: zeros(SLOTS * 2), reduction: zeros(SLOTS), scope: zeros(SCOPE * 2), scope_at: AtomicUsize::new(0), watch: AtomicUsize::new(usize::MAX) }
     }
 }
 
@@ -131,6 +133,8 @@ impl Mixer {
                     }
                 }
             }
+            if new.stage.is_none() && !new.unstage { new.stage = old.stage.take() }
+            else if let (Some(s), Some(o)) = (&mut new.stage, &old.stage) { s.follow(o) }
             for l in &mut new.layers {
                 if let Some(o) = old.layers.iter().find(|o| o.id == l.id) { l.now = o.now }
             }
@@ -272,6 +276,13 @@ impl Mixer {
         // Levels glide towards their value at the end of the block, so they are always on time.
         self.automate(&mut plan, if going { end } else { place });
 
+        if let Some(s) = &mut plan.stage && s.step(n, self.position, going) { self.stop(); }
+        for l in &mut plan.layers {
+            let (from, to) = plan.stage.as_ref().and_then(|s| s.level(l.id)).unwrap_or((l.now, l.target));
+            (l.from, l.step) = (from, (to - from) / n as f32);
+            l.now = to;
+        }
+
         for c in &mut plan.channels {
             let Some(Some(unit)) = self.units.get_mut(c.unit) else { continue };
             let [l, r] = &mut self.scratch;
@@ -313,7 +324,7 @@ impl Mixer {
                     f.now = f.mix;
                 }
             }
-            let layer = t.layer.map_or((1.0, 0.0), |l| { let l = &plan.layers[l]; (l.now, (l.target - l.now) / n as f32) });
+            let layer = t.layer.map_or((1.0, 0.0), |l| { let l = &plan.layers[l]; (l.from, l.step) });
             for side in 0..2 {
                 let step = (t.target[side] - t.now[side]) / n as f32;
                 let mut whole = layer.0;
@@ -341,6 +352,10 @@ impl Mixer {
         }
         if self.playing {
             self.position = end;
+            if let Some(s) = &mut plan.stage {
+                s.passed(end);
+                self.shared.staged.store(s.played, Relaxed);
+            }
             // A few seconds for the last notes to fade.
             if self.stop_at_end && plan.loop_range.is_none_or(|l| self.position > l.1) && self.position > plan.end + (self.rate * 4.0) as i64 {
                 self.playing = false;

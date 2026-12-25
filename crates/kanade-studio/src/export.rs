@@ -95,10 +95,26 @@ pub fn export(s: &Studio, song: SongId, r: &Recipe, path: &Path, overwrite: bool
         return fail("Choose what to write: the whole song, its layers or its tracks");
     }
     let p = s.current(song)?;
+    let mut given = None;
+    let p = match (&r.run, &r.scene) {
+        (Some(n), _) => {
+            let run = p.runs.iter().find(|x| x.name.eq_ignore_ascii_case(n)).ok_or_else(|| kanade_core::Error(format!("There is no run of scenes \"{n}\"")))?.id;
+            let (q, beats) = p.with_run(run)?;
+            given = Some((0.0, beats));
+            std::sync::Arc::new(q)
+        }
+        (None, Some(n)) => {
+            let scene = p.scenes.iter().find(|x| x.name.eq_ignore_ascii_case(n)).ok_or_else(|| kanade_core::Error(format!("There is no scene \"{n}\"")))?.id;
+            let mut q = (*p).clone();
+            q.apply_scene(scene)?;
+            std::sync::Arc::new(q)
+        }
+        _ => p,
+    };
     if r.layers && p.layers.is_empty() {
         return fail("This song has no layers yet. Put its tracks into layers first");
     }
-    let range = range(&p, r.part)?;
+    let range = match given { Some(x) => Some(x), None => range(&p, r.part)? };
     let (from, to) = range.unwrap_or((0.0, p.end()));
     let clock = p.clock();
     let samples = |beat: f64| ((clock.seconds(beat) - clock.seconds(from)) * rate as f64).round() as usize;
@@ -228,6 +244,8 @@ pub fn export(s: &Studio, song: SongId, r: &Recipe, path: &Path, overwrite: bool
             "name": p.name,
             "author": p.author,
             "recipe": r.name,
+            "scene": r.scene,
+            "run": r.run,
             "tempo": tempo_here,
             "tempo_changes": p.tempo.iter().filter(|t| t.beat > from && inside(t.beat)).map(|t| with(t.beat, "tempo", t.bpm.into())).collect::<Vec<_>>(),
             "beats_per_bar": p.beats_per_bar,

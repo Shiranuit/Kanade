@@ -100,6 +100,7 @@ fn check(p: &Project) -> kanade_core::Result<()> {
     sane("master", p.tracks.first().is_some_and(|t| t.id == MASTER))?;
     for m in &p.tracks {
         for to in m.sends.iter().map(|s| s.to).chain(m.output) { sane("shared track", p.track(to)?.source == Source::Bus)?; }
+        for q in p.runs.iter().flat_map(|r| &r.passages) { p.scene(q.scene)?; sane("length of a passage", q.beats > 0.0)?; }
         if let Some(l) = m.layer { p.layer(l)?; sane("layer of a shared track", !m.is_bus())?; }
         sane("level", m.gain_db.is_finite() && m.pan.abs() <= 1.0 && m.effects.iter().all(|e| (0.0..=1.0).contains(&e.mix)))?;
     }

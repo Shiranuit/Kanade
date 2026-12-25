@@ -30,7 +30,7 @@ use crate::{Studio, View, mapping};
 const GUIDE: &str = "Kanade is a music studio. Several songs can be open at once, and several agents can work at the same time: every tool takes `song`, the number that song_create, song_open or songs_list gives. Work only on your own song unless asked otherwise.
 
 HOW A SONG IS BUILT
-Each track has one sound, one level and its own effects: an instrument, or recordings. Patterns hold notes; a pattern placed on a track is played by that track's instrument. Shared tracks only collect sound from others, such as one reverb (\"Hall\") that several tracks send to; everything ends in \"Master\". Tracks can be grouped into layers, such as rhythm, melody or voices, to be heard, levelled and exported as one. Times are in beats (quarter notes) from 0; levels in dB; pan from -1 to 1. Things can be named by their number or by their exact name.
+Each track has one sound, one level and its own effects: an instrument, or recordings. Patterns hold notes; a pattern placed on a track is played by that track's instrument. Shared tracks only collect sound from others, such as one reverb (\"Hall\") that several tracks send to; everything ends in \"Master\". Tracks can be grouped into layers, such as rhythm, melody or voices, to be heard, levelled and exported as one. Scenes are named states of the layers, such as calm or full, and can follow each other in a run. Times are in beats (quarter notes) from 0; levels in dB; pan from -1 to 1. Things can be named by their number or by their exact name.
 
 NOTES
 Melody text: `D5:1.5 E5:.5 | F5 r:2 A5@110 [D4 F4 A4]:4`. A note, `:` length in beats (kept until changed), `@` strength 1-127 for that note, `r` a rest, [ ] a chord, `|` only for reading. C4 is middle C (60).
@@ -80,6 +80,12 @@ fn pattern(p: &Project, w: &Which) -> Result<Id> {
 }
 fn track(p: &Project, w: &Which) -> Result<Id> {
     find(w, p.tracks.iter().map(|c| (c.id, c.name.as_str())), "track")
+}
+fn scene(p: &Project, w: &Which) -> Result<Id> {
+    find(w, p.scenes.iter().map(|c| (c.id, c.name.as_str())), "scene")
+}
+fn run_of(p: &Project, w: &Which) -> Result<Id> {
+    find(w, p.runs.iter().map(|c| (c.id, c.name.as_str())), "run of scenes")
 }
 /// All notes of the song or of one pattern, with the tracks that play them, and their length.
 fn notes_of(p: &Project, w: &Option<Which>) -> Result<(Vec<(Id, Note)>, f64)> {
@@ -508,6 +514,65 @@ pub struct LayerChange {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct SceneLayer {
+    pub layer: Which,
+    pub on: Option<bool>,
+    pub gain_db: Option<f32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SceneChange {
+    pub song: SongId,
+    pub scene: Which,
+    /// Exactly these layers play.
+    pub play: Option<Vec<Which>>,
+    /// Single layers to change.
+    #[serde(default)]
+    pub levels: Vec<SceneLayer>,
+    /// Take the layers as they are in the song now.
+    #[serde(default)]
+    pub from_layers: bool,
+    /// Also set the layers of the song the way the scene says.
+    #[serde(default)]
+    pub set_layers: bool,
+    pub rename: Option<String>,
+    #[serde(default)]
+    pub remove: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ScenePassage {
+    pub scene: Which,
+    /// How long: bars, beats or seconds (which become whole bars).
+    pub bars: Option<f64>,
+    pub beats: Option<f64>,
+    pub seconds: Option<f64>,
+    /// Beats that the change to it takes. At once without it.
+    pub fade: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SceneRun {
+    pub song: SongId,
+    /// Made when none has this name.
+    pub run: Which,
+    /// Replaces all.
+    pub passages: Option<Vec<ScenePassage>>,
+    pub rename: Option<String>,
+    #[serde(default)]
+    pub remove: bool,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SceneWhen {
+    Now,
+    NextBar,
+    /// The next marker, or where the loop starts again.
+    NextSection,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Aim {
     /// dB.
@@ -616,6 +681,14 @@ pub struct Playback {
     pub notes: Option<Vec<String>>,
     /// Track whose instrument plays the notes or the pattern.
     pub track: Option<Which>,
+    /// Go to this scene, while playing or not. "" goes back to the layers as they are in the song.
+    pub scene: Option<Which>,
+    /// When to go there. Now unless given.
+    pub when: Option<SceneWhen>,
+    /// Beats that the change takes.
+    pub fade: Option<f64>,
+    /// Play this run of scenes.
+    pub run: Option<Which>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -751,6 +824,8 @@ pub struct Listen {
     /// Hear these tracks alone.
     #[serde(default)]
     pub solo: Vec<Which>,
+    /// Hear a scene.
+    pub scene: Option<Which>,
     /// Leave out the picture.
     #[serde(default)]
     pub no_picture: bool,
@@ -807,6 +882,10 @@ pub struct Export {
     pub to: Option<f64>,
     /// Only the part that is looped in the song.
     pub loop_only: Option<bool>,
+    /// Only the layers of this scene, by its name.
+    pub scene: Option<String>,
+    /// A run of scenes, as one piece, by its name.
+    pub run: Option<String>,
     /// 48000 unless given.
     pub rate: Option<u32>,
     /// 16, 24 or 32 for WAV, 16 or 24 for FLAC. 24 unless given.
@@ -1001,6 +1080,9 @@ fn recipe(p: &Project, a: &Export) -> Result<Recipe> {
     if let Some((from, to)) = part(p, a.from, a.to)? { r.part = Stretch::Beats { from, to } }
     if let Some(x) = a.loop_only { r.part = if x { Stretch::Loop } else { Stretch::Whole } }
     if let Some(x) = &a.path { r.ending = x.extension().unwrap_or_default().to_string_lossy().to_lowercase() }
+    let name = |n: &String| Some(n.clone()).filter(|n| !n.is_empty());
+    if let Some(x) = &a.scene { r.scene = name(x) }
+    if let Some(x) = &a.run { r.run = name(x) }
     if let Some(x) = a.rate { r.rate = x }
     if let Some(x) = a.bits { r.bits = x }
     if let Some(x) = a.quality { r.quality = x }
@@ -1671,6 +1753,83 @@ impl Server {
         .await
     }
 
+    #[tool(description = "Make or change a scene: a named state of the layers, such as calm (only strings) or full (all). Hear it with `playback`, export it with `export`. A new one takes the layers as they are, unless `play` or `levels` say otherwise")]
+    async fn scene_change(&self, Parameters(a): Parameters<SceneChange>, call: Call) -> Out {
+        self.run(call, move |s, by| {
+            let t = s.edit(a.song, by, if a.remove { "Remove a scene" } else { "Change a scene" }, |p| {
+                if p.layers.is_empty() { return fail("Scenes are states of layers. Put tracks into layers first, with layer_change") }
+                let id = match (&a.scene, scene(p, &a.scene)) {
+                    (_, Ok(id)) => id,
+                    (Which::Name(n), Err(_)) if !a.remove && !n.trim().is_empty() => p.add_scene(n.trim()),
+                    (_, Err(e)) => return Err(e),
+                };
+                if a.remove { return p.remove_scene(id).map(|_| "Removed".to_owned()) }
+                if a.from_layers { p.scene_mut(id)?.levels = p.present_levels() }
+                let mut levels = p.scene(id)?.levels.clone();
+                for l in p.present_levels() { if !levels.iter().any(|x| x.layer == l.layer) { levels.push(l) } }
+                if let Some(list) = &a.play {
+                    let ids = list.iter().map(|w| layer(p, w)).collect::<Result<Vec<_>>>()?;
+                    levels.iter_mut().for_each(|l| l.on = ids.contains(&l.layer));
+                }
+                for x in &a.levels {
+                    let id = layer(p, &x.layer)?;
+                    let l = levels.iter_mut().find(|l| l.layer == id).ok_or_else(|| Error("Unknown layer".into()))?;
+                    l.on = x.on.unwrap_or(l.on || x.gain_db.is_some());
+                    if let Some(g) = x.gain_db { l.gain_db = g.min(24.0) }
+                }
+                let x = p.scene_mut(id)?;
+                x.levels = levels;
+                if let Some(n) = a.rename { x.name = n }
+                if a.set_layers { p.apply_scene(id)? }
+                let x = p.scene(id)?;
+                let on: Vec<&str> = x.levels.iter().filter(|l| l.on).filter_map(|l| p.layer(l.layer).ok()).map(|l| l.name.as_str()).collect();
+                Ok(format!("Scene [{id}] {} plays {}", x.name, if on.is_empty() { "nothing".into() } else { on.join(", ") }))
+            })?;
+            Ok(t.into())
+        })
+        .await
+    }
+
+    #[tool(description = "Write a run of scenes: one after another, with fades, while the looped part of the song (or all of it) repeats underneath. Such as 8 bars calm, then full, then only strings. Hear it with `playback`, write it to one file with `export`")]
+    async fn scene_run(&self, Parameters(a): Parameters<SceneRun>, call: Call) -> Out {
+        self.run(call, move |s, by| {
+            let t = s.edit(a.song, by, if a.remove { "Remove a run of scenes" } else { "Change a run of scenes" }, |p| {
+                let known = run_of(p, &a.run);
+                if a.remove {
+                    let id = known?;
+                    p.runs.retain(|r| r.id != id);
+                    return Ok("Removed".to_owned());
+                }
+                let bar = p.beats_per_bar as f64;
+                let speed = p.clock().bpm_at(p.body().0) / 60.0;
+                let list = a.passages.as_ref().map(|l| l.iter().map(|x| {
+                    finite(&[x.bars, x.beats, x.seconds, x.fade])?;
+                    let beats = match (x.bars, x.beats, x.seconds) {
+                        (Some(b), None, None) => b * bar,
+                        (None, Some(b), None) => b,
+                        // To whole bars, as that is where music changes.
+                        (None, None, Some(t)) => (t * speed / bar).round().max(1.0) * bar,
+                        _ => return fail("Give every passage `bars`, `beats` or `seconds`"),
+                    };
+                    if !(beats > 0.0 && beats <= 100_000.0) { return fail("A passage must last some time") }
+                    Ok(kanade_core::Passage { scene: scene(p, &x.scene)?, beats, fade: x.fade.unwrap_or(0.0).clamp(0.0, beats) })
+                }).collect::<Result<Vec<_>>>()).transpose()?;
+                let id = match (known, &a.run, list) {
+                    (Ok(id), _, None) => id,
+                    (Ok(id), _, Some(l)) => { p.run_mut(id)?.passages = l; id }
+                    (Err(_), Which::Name(n), Some(l)) if !n.trim().is_empty() => p.add_run(n.trim(), l),
+                    (Err(e), ..) => return Err(e),
+                };
+                if let Some(n) = a.rename { p.run_mut(id)?.name = n }
+                let r = p.run(id)?;
+                let beats: f64 = r.passages.iter().map(|x| x.beats).sum();
+                Ok(format!("Run [{id}] {} has {} passages and lasts {} bars, about {:.0} s", r.name, r.passages.len(), num(beats / bar), beats / speed))
+            })?;
+            Ok(t.into())
+        })
+        .await
+    }
+
     #[tool(description = "Let a level, pan, send, effect mix or plugin parameter change over time. Replaces earlier points for the same thing")]
     async fn automation_set(&self, Parameters(a): Parameters<Automate>, call: Call) -> Out {
         self.run(call, move |s, by| {
@@ -1848,6 +2007,21 @@ impl Server {
                 l.play_pattern(q, on, a.beat.unwrap_or(0.0).max(0.0));
                 return Ok("Repeating the pattern until it is stopped".into());
             }
+            let p = s.song(a.song)?.project();
+            if let (Action::Play, Some(r)) = (&a.action, &a.run) {
+                let id = run_of(&p, r)?;
+                p.with_run(id)?;
+                l.ready();
+                l.run(id);
+                return Ok("Playing the run of scenes".into());
+            }
+            if let Some(x) = &a.scene {
+                let id = if matches!(x, Which::Name(n) if n.is_empty()) { None } else { Some(scene(&p, x)?) };
+                let when = match a.when { None | Some(SceneWhen::Now) => crate::When::Now, Some(SceneWhen::NextBar) => crate::When::NextBar, Some(SceneWhen::NextSection) => crate::When::NextSection };
+                finite(&[a.fade])?;
+                l.scene(id, when, a.fade.unwrap_or(0.0).clamp(0.0, 1000.0));
+                if a.beat.is_none() && l.status().playing { return Ok("The scene changes".into()) }
+            }
             match a.action {
                 Action::Play => {
                     l.ready();
@@ -1863,6 +2037,7 @@ impl Server {
                 Action::Stop => "Stopped".to_string(),
                 Action::Status => format!("{} at beat {}, {:.0}% of the available time used", if st.playing { "Playing" } else { "Stopped" }, num(st.beat), st.load * 100.0),
             };
+            if let Some(x) = st.scene.and_then(|i| p.scene(i).ok()) { let _ = write!(t, ", scene {}", x.name); }
             let _ = write!(t, " (output: {})", st.device);
             if !st.problems.is_empty() {
                 let _ = write!(t, "\nPROBLEMS: {}", st.problems.join("; "));
@@ -2066,8 +2241,12 @@ impl Server {
             let p = s.song(a.song)?.project();
             let range = part(&p, a.from, a.to)?;
             let solo = a.solo.iter().map(|w| track(&p, w)).collect::<Result<Vec<_>>>()?;
+            let on = a.scene.as_ref().map(|w| scene(&p, w)).transpose()?;
             let ids: Vec<Id> = p.tracks.iter().map(|t| t.id).filter(|i| *i != MASTER).collect();
-            let r = s.render(a.song, &Request { range, tail: if range.is_some() { 0.5 } else { 6.0 }, stems: ids, ..Default::default() }, |p| p.tracks.iter_mut().filter(|t| solo.contains(&t.id)).for_each(|t| t.solo = true))?;
+            let r = s.render(a.song, &Request { range, tail: if range.is_some() { 0.5 } else { 6.0 }, stems: ids, ..Default::default() }, |p| {
+                if let Some(x) = on { let _ = p.apply_scene(x); }
+                p.tracks.iter_mut().filter(|t| solo.contains(&t.id)).for_each(|t| t.solo = true)
+            })?;
             let mut t = format!("{} s heard\n{}\nTracks, loudness in LUFS / peak in dB:", num(r.sound[0].len() as f64 / r.rate as f64), describe(&r.sound, r.rate)?);
             let levels = s.cores.share(&r.stems, |x| sound::loudness(&x.1, r.rate));
             for ((id, _), l) in r.stems.iter().zip(levels) {

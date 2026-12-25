@@ -6,7 +6,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::theory::Key;
-use crate::{Error, Recipe, Result, fail};
+use crate::{Error, Recipe, Run, Scene, Result, fail};
 
 pub type Id = u32;
 /// The mixer track everything ends up in.
@@ -518,6 +518,10 @@ pub struct Project {
     /// Ways to export this song.
     #[serde(default)]
     pub recipes: Vec<Recipe>,
+    #[serde(default)]
+    pub scenes: Vec<Scene>,
+    #[serde(default)]
+    pub runs: Vec<Run>,
     pub next_id: Id,
 }
 
@@ -537,7 +541,7 @@ impl Default for Project {
             key: None,
             tracks: vec![master],
             layers: vec![],
-            recipes: vec![],
+            recipes: vec![], scenes: vec![], runs: vec![],
             patterns: vec![],
             clips: vec![],
             comments: vec![],
@@ -866,6 +870,9 @@ impl Project {
             Target::EffectMix { effect } => effects.contains(&effect),
             Target::PluginParam { owner, .. } => tracks.contains(&owner) || effects.contains(&owner),
         });
+        self.scenes.iter_mut().for_each(|s| s.levels.retain(|l| layers.contains(&l.layer)));
+        let scenes: Vec<Id> = self.scenes.iter().map(|s| s.id).collect();
+        self.runs.iter_mut().for_each(|r| r.passages.retain(|x| scenes.contains(&x.scene)));
         let patterns: Vec<Id> = self.patterns.iter().map(|q| q.id).collect();
         self.comments.retain_mut(|c| {
             let all = c.spot.tracks.is_empty();

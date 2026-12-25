@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use kanade_core::{Author, Content, Error, Id, Project, Result, Song, TempoPoint, fail, file};
-use kanade_engine::{Player, Recorder, Sample, Shared};
+use kanade_engine::{Change, Cue, Player, Recorder, Sample, Shared, Stage};
 use kanade_plugins::Plugins;
 
 use crate::kept::Kept;
@@ -34,6 +34,10 @@ pub struct Status {
     pub units: Vec<(Id, usize)>,
     /// Frozen tracks whose kept sound is played now, so their instruments and effects are not loaded.
     pub resting: Vec<Id>,
+    /// The scene that is on, or comes next.
+    pub scene: Option<Id>,
+    /// The run of scenes that plays, and how many beats of it are over.
+    pub run: Option<(Id, f64)>,
 }
 
 #[derive(Debug, Clone)]
@@ -54,6 +58,15 @@ struct Take {
     first: Option<f64>,
 }
 
+/// When to go to another scene.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum When {
+    Now,
+    NextBar,
+    /// The next marker, or where the loop starts again.
+    NextSection,
+}
+
 enum Message {
     Record(Option<String>, Option<f64>, mpsc::Sender<Result<String>>),
     RecordEnd(mpsc::Sender<Result<Taken>>),
@@ -68,6 +81,9 @@ enum Message {
     Wake(Id),
     /// Kept sounds have changed.
     LookAgain,
+    /// Goes to a scene, or back to the layers as they are.
+    Scene(Option<Id>, When, f64),
+    Run(Id),
     /// Answers once the newest version of the song is playing.
     Ready(mpsc::Sender<Vec<String>>),
 }
@@ -116,6 +132,14 @@ impl Live {
     /// Loads what belongs to a frozen track again, for a while: to change it, or to play it by hand.
     pub fn wake(&self, owner: Id) {
         self.tell(Message::Wake(owner));
+    }
+    /// Goes to a scene, with a fade in beats. `None` goes back to the layers as they are.
+    pub fn scene(&self, scene: Option<Id>, when: When, fade: f64) {
+        self.tell(Message::Scene(scene, when, fade));
+    }
+    /// Plays a run of scenes from its beginning.
+    pub fn run(&self, run: Id) {
+        self.tell(Message::Run(run));
     }
     pub(crate) fn look_again(&self) {
         self.tell(Message::LookAgain);
@@ -183,6 +207,7 @@ fn alone(p: &Project, only: Alone) -> Option<Project> {
     let mut p = p.clone();
     p.tempo = vec![TempoPoint { beat: 0.0, bpm: p.bpm() }];
     (p.clips, p.automation) = (vec![], vec![]);
+    p.layers.iter_mut().for_each(|l| (l.mute, l.solo) = (false, false));
     for t in &mut p.tracks {
         t.solo = false;
         t.mute &= t.id != only.track;
@@ -190,6 +215,48 @@ fn alone(p: &Project, only: Alone) -> Option<Project> {
     p.add_clip(only.track, 0.0, length, Content::Pattern { pattern: only.pattern }).ok()?;
     p.loop_range = Some((0.0, length));
     Some(p)
+}
+
+/// Scenes that decide about the layers at the moment.
+#[derive(Debug, Clone, PartialEq)]
+struct Staged {
+    scene: Id,
+    run: Option<Id>,
+    /// What was last sent, to notice changes.
+    gains: Vec<(Id, f32)>,
+}
+
+/// The sample at which a change is to come.
+fn cue(p: &Project, when: When, beat: f64, playing: bool, rate: u32) -> Cue {
+    let bar = p.beats_per_bar as f64;
+    let ahead = beat + 0.03;
+    let turn = p.loop_range.filter(|l| beat < l.1).map(|l| l.1);
+    let at = match when {
+        _ if !playing => return Cue::Now,
+        When::Now => return Cue::Now,
+        When::NextBar => Some((ahead / bar).ceil() * bar),
+        When::NextSection => p.markers.iter().map(|m| m.beat).filter(|b| *b > ahead).min_by(f64::total_cmp).or(Some((ahead / bar).ceil() * bar).filter(|_| turn.is_none())),
+    };
+    let at = [at, turn].into_iter().flatten().min_by(f64::total_cmp).unwrap_or(ahead);
+    Cue::At((p.clock().seconds(at) * rate as f64).round() as i64)
+}
+
+/// Everything a run of scenes does, from its beginning.
+fn staging(p: &Project, run: Id, rate: u32) -> Option<Stage> {
+    let r = p.run(run).ok()?;
+    let clock = p.clock();
+    let (a, b) = p.body();
+    let (round, whole) = (clock.seconds(b) - clock.seconds(a), b - a);
+    // Seconds of playing after some beats of the run, over as many repeats as that takes.
+    let after = |x: f64| (x / whole).floor() * round + clock.seconds(a + x % whole) - clock.seconds(a);
+    let samples = |x: f64, y: f64| ((after(y) - after(x)) * rate as f64).round() as i64;
+    let first = r.passages.first()?;
+    let (mut changes, mut at, mut last) = (vec![], 0.0, 0.0);
+    for x in &r.passages {
+        changes.push(Change { cue: if at == 0.0 { Cue::Now } else { Cue::After(samples(last, at)) }, fade: samples(at, at + if at == 0.0 { 0.0 } else { x.fade }), levels: p.scene_gains(x.scene).ok()? });
+        (last, at) = (at, at + x.beats);
+    }
+    Some(Stage::new(p.scene_gains(first.scene).ok()?, changes, Some(samples(last, at))))
 }
 
 fn run(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status: &Mutex<Status>, shared: &Mutex<Option<Arc<Shared>>>, shelf: &Shelf, kept: &Kept) {
@@ -237,6 +304,9 @@ fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status:
     let mut awake: HashMap<Id, Instant> = HashMap::new();
     // The pattern played alone, if any.
     let mut only: Option<Alone> = None;
+    let mut staged: Option<Staged> = None;
+    let mut on_stage = false;
+    let mut began = Instant::now();
     loop {
         let first = match inbox.recv_timeout(Duration::from_millis(20)) {
             Ok(m) => Some(m),
@@ -276,18 +346,61 @@ fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status:
         if was.is_some() && only.is_none() {
             player.stop();
         }
+        // What becomes of the scenes: `None` leaves them, `Some(None)` ends them.
+        let mut stage: Option<Option<Stage>> = None;
+        let present = |p: &Project| { let g = p.present_levels(); p.layers.iter().zip(g).map(|(l, x)| (l.id, if x.on { kanade_engine::gain(x.gain_db) } else { 0.0 })).collect::<Vec<_>>() };
+        match &next {
+            Some(Message::Scene(Some(id), when, fade)) if let Ok(gains) = project.scene_gains(*id) => {
+                let now = player.beat(&project);
+                let clock = project.clock();
+                let fade = ((clock.seconds(now + fade.max(0.0)) - clock.seconds(now)) * player.rate as f64) as i64;
+                let change = Change { cue: cue(&project, *when, now, player.is_playing(), player.rate), fade, levels: gains.clone() };
+                stage = Some(Some(Stage::new(present(&project), vec![change], None)));
+                staged = Some(Staged { scene: *id, run: None, gains });
+            }
+            Some(Message::Run(id)) if let Some(s) = staging(&project, *id, player.rate) => {
+                only = None;
+                stage = Some(Some(s));
+                staged = Some(Staged { scene: project.run(*id).map_or(0, |r| r.passages[0].scene), run: Some(*id), gains: vec![] });
+            }
+            Some(Message::Scene(None, ..)) => staged = None,
+            // A run ends when something else is asked for.
+            Some(Message::Stop | Message::Play(Some(_)) | Message::Seek(_) | Message::Pattern(..) | Message::Record(..)) if staged.as_ref().is_some_and(|x| x.run.is_some()) => { player.stop(); staged = None }
+            None if staged.as_ref().is_some_and(|x| x.run.is_some()) && began.elapsed() > Duration::from_millis(500) && !player.is_playing() => staged = None,
+            _ => {}
+        }
+        if let Some(x) = &mut staged && x.run.is_none() && stage.is_none() {
+            match project.scene_gains(x.scene) {
+                // The scene was changed while it is on.
+                Ok(g) if g != x.gains => {
+                    x.gains = g.clone();
+                    stage = Some(Some(Stage::new(present(&project), vec![Change { cue: Cue::Now, fade: 0, levels: g }], None)));
+                }
+                Ok(_) => {}
+                Err(_) => staged = None,
+            }
+        }
+        if staged.is_none() && on_stage { stage = Some(None) }
+        on_stage = staged.is_some();
         let mut heard = only.and_then(|o| alone(&project, o)).map(Arc::new).unwrap_or(project.clone());
         if (straight || matches!(&next, Some(Message::Record(_, Some(_), _)))) && heard.loop_range.is_some() {
             Arc::make_mut(&mut heard).loop_range = None;
             again |= !straight;
         }
-        if revision != seen || again || was.map(|w| (w.pattern, w.track)) != only.map(|o| (o.pattern, o.track)) {
+        if revision != seen || again || stage.is_some() || was.map(|w| (w.pattern, w.track)) != only.map(|o| (o.pattern, o.track)) {
             let resting = if heard.tracks.iter().any(|t| t.frozen) {
                 let (p, list) = kept.rest(&heard, player.rate, |t| awake.contains_key(&t));
                 heard = Arc::new(p);
                 list
             } else { vec![] };
-            player.update(&heard);
+            if staged.is_some() && only.is_none() {
+                let p = Arc::make_mut(&mut heard);
+                if staged.as_ref().is_some_and(|x| x.run.is_some()) { p.loop_range = Some(project.body()) }
+                p.layers_open();
+            }
+            // Alone, a pattern is heard whatever the scene says.
+            if only.is_some() { stage = Some(None); staged = None; on_stage = false; }
+            player.update(&heard, stage);
             if let (Some(w), None) = (was, only) {
                 player.seek(&project, w.back);
             }
@@ -316,7 +429,14 @@ fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status:
             Some(Message::Seek(b)) => player.seek(&project, b),
             Some(Message::Key(channel, pitch, velocity)) => player.key(channel, pitch, velocity),
             Some(Message::Ready(answer)) => waiting.push(answer),
-            Some(Message::Reopen(_) | Message::Wake(_) | Message::LookAgain) => {}
+            Some(Message::Run(_)) => {
+                if staged.is_some() {
+                    player.seek(&project, project.body().0);
+                    player.play();
+                    began = Instant::now();
+                }
+            }
+            Some(Message::Reopen(_) | Message::Wake(_) | Message::LookAgain | Message::Scene(..)) => {}
             Some(Message::Record(input, from, answer)) => {
                 let _ = answer.send(if take.is_some() { fail("A recording is running already") } else {
                     Recorder::start(input.as_deref()).map(|recorder| {
@@ -366,6 +486,16 @@ fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status:
                 Some((o, p)) => (s.beat, s.alone) = (o.back, Some((o.pattern, player.beat(&p)))),
                 None => (s.beat, s.alone) = (player.beat(&project), None),
             }
+            s.run = staged.as_ref().and_then(|x| x.run).map(|r| {
+                let (a, b) = project.body();
+                let clock = project.clock();
+                let (t, round) = (player.shared.staged.load(Relaxed) as f64 / player.rate as f64, clock.seconds(b) - clock.seconds(a));
+                (r, (t / round).floor() * (b - a) + clock.beat(clock.seconds(a) + t % round) - a)
+            });
+            s.scene = staged.as_ref().map(|x| match s.run {
+                Some((r, at)) => project.run(r).ok().and_then(|r| { let mut end = 0.0; r.passages.iter().find(|x| { end += x.beats; at < end }).map(|x| x.scene) }).unwrap_or(x.scene),
+                None => x.scene,
+            });
             s.load = player.shared.load.load(Relaxed) as f32 / 1000.0;
             waiting.drain(..).for_each(|a: mpsc::Sender<Vec<String>>| drop(a.send(s.problems.clone())));
         }

@@ -41,6 +41,10 @@ pub struct Recipe {
     /// Level of the whole song in LUFS. Separate files change by as much as the song does, so they still fit together.
     pub loudness: Option<f64>,
     pub part: Stretch,
+    /// Only the layers of this scene, by its name.
+    pub scene: Option<String>,
+    /// A run of scenes in place of the song, by its name.
+    pub run: Option<String>,
     pub echo: Echo,
     /// The finished song.
     pub mix: bool,
@@ -60,6 +64,6 @@ pub struct Recipe {
 
 impl Default for Recipe {
     fn default() -> Self {
-        Self { name: String::new(), ending: "wav".into(), rate: 48000, bits: 24, quality: 0.7, loudness: None, part: Stretch::Whole, echo: Echo::Keep, mix: true, layers: false, tracks: false, master: false, describe: false, tags: vec![], place: None }
+        Self { name: String::new(), ending: "wav".into(), rate: 48000, bits: 24, quality: 0.7, loudness: None, part: Stretch::Whole, scene: None, run: None, echo: Echo::Keep, mix: true, layers: false, tracks: false, master: false, describe: false, tags: vec![], place: None }
     }
 }

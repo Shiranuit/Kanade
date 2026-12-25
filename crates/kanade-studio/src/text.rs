@@ -89,6 +89,17 @@ pub fn overview(p: &Project) -> String {
             let _ = writeln!(s, "  [{}] {} {} dB{}{}: {}", l.id, l.name, num(l.gain_db as f64), flags(l.mute, l.solo), if l.needed { " NEEDED" } else { "" }, p.rows().filter(|t| t.layer == Some(l.id)).map(|t| t.name.as_str()).collect::<Vec<_>>().join(", "));
         }
     }
+    let of = |id: kanade_core::Id| p.scene(id).map_or("?", |s| s.name.as_str());
+    if !p.scenes.is_empty() {
+        s += "\nSCENES (which layers play)\n";
+        for x in &p.scenes {
+            let list: Vec<String> = x.levels.iter().filter(|l| l.on).filter_map(|l| Some(format!("{}{}", p.layer(l.layer).ok()?.name, if l.gain_db == 0.0 { String::new() } else { format!(" {} dB", num(l.gain_db as f64)) }))).collect();
+            let _ = writeln!(s, "  [{}] {}: {}", x.id, x.name, if list.is_empty() { "nothing".into() } else { list.join(", ") });
+        }
+        for r in &p.runs {
+            let _ = writeln!(s, "  run [{}] {}: {}", r.id, r.name, r.passages.iter().map(|x| format!("{} for {} beats{}", of(x.scene), num(x.beats), if x.fade > 0.0 { format!(" (fade {})", num(x.fade)) } else { String::new() })).collect::<Vec<_>>().join(", then "));
+        }
+    }
     if !p.recipes.is_empty() {
         let _ = writeln!(s, "\nEXPORT RECIPES: {}", p.recipes.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(", "));
     }

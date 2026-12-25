@@ -10,6 +10,7 @@ use crate::effects;
 use crate::gain;
 use crate::instruments::{FontUnit, SamplerData, SamplerUnit, SynthUnit};
 use crate::sample::{Library, Sample};
+use crate::stage::Stage;
 use crate::unit::{Context, Spec, Unit};
 
 /// How many instruments and effects a song may have.
@@ -89,6 +90,9 @@ pub(crate) struct LayerPlan {
     pub id: Id,
     pub target: f32,
     pub now: f32,
+    /// Level at the start of this block, and how much it changes with each sample.
+    pub from: f32,
+    pub step: f32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -138,6 +142,10 @@ pub struct Plan {
     /// Sorted so that sound only ever flows forward; the master is last.
     pub(crate) tracks: Vec<TrackPlan>,
     pub(crate) layers: Vec<LayerPlan>,
+    /// Levels that scenes decide about. One that is on stays on when the next plan has none.
+    pub(crate) stage: Option<Stage>,
+    /// The scenes are over: the layers decide again.
+    pub(crate) unstage: bool,
     pub(crate) notes: Vec<NotePlan>,
     pub(crate) audio: Vec<AudioPlan>,
     pub(crate) automation: Vec<AutoPlan>,
@@ -316,6 +324,8 @@ impl Builder {
             channels: vec![],
             tracks: vec![],
             layers: vec![],
+            stage: None,
+            unstage: false,
             notes: vec![],
             audio: vec![],
             automation: vec![],
@@ -389,7 +399,7 @@ impl Builder {
             plan.tracks.push(TrackPlan { id: t.id, meter, effects: fx, target, now: target, edges, layer: t.layer.and_then(|l| p.layers.iter().position(|x| x.id == l)) });
             late.push(latency);
         }
-        plan.layers = p.layers.iter().map(|l| LayerPlan { id: l.id, target: gain(l.gain_db), now: gain(l.gain_db) }).collect();
+        plan.layers = p.layers.iter().map(|l| LayerPlan { id: l.id, target: gain(l.gain_db), now: gain(l.gain_db), from: 0.0, step: 0.0 }).collect();
         plan.latency = *late.last().unwrap_or(&0);
 
         let instruments = plan.channels.len();

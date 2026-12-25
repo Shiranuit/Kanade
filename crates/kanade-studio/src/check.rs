@@ -234,6 +234,12 @@ pub fn check(s: &Studio, song: SongId, w: &Wish, progress: impl FnMut(f32) -> bo
     }
     alone.clear();
 
+    for x in &p.scenes {
+        for l in p.layers.iter().filter(|l| l.needed && x.levels.iter().any(|v| v.layer == l.id && !v.on)) {
+            say(false, format!("The scene {} leaves out {}, which the others rely on", x.name, l.name), vec![], from, to);
+        }
+    }
+
     // --- the seam of a loop
     let looped = w.looped.unwrap_or(p.loop_range.is_some() || p.recipes.iter().any(|r| r.echo != Echo::Keep));
     if looped {

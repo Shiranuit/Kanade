@@ -11,6 +11,7 @@ use rtrb::{Consumer, Producer, RingBuffer};
 use crate::devices::{self, Wanted};
 use crate::mixer::{Mixer, Shared};
 use crate::plan::{Builder, Host, Plan};
+use crate::stage::Stage;
 use crate::unit::Event;
 
 enum Command {
@@ -130,9 +131,11 @@ impl Player {
         let _ = self.commands.push(c);
     }
 
-    /// Plays this version of the song from now on.
-    pub fn update(&mut self, project: &Project) {
-        let plan = self.builder.plan(project);
+    /// Plays this version of the song from now on. `stage` lets scenes decide about the layers, or no longer (`Some(None)`).
+    pub fn update(&mut self, project: &Project, stage: Option<Option<Stage>>) {
+        let mut plan = self.builder.plan(project);
+        plan.unstage = matches!(stage, Some(None));
+        plan.stage = stage.flatten();
         self.latency = plan.latency;
         self.send(Command::Plan(plan));
     }

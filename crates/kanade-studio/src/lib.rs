@@ -21,7 +21,7 @@ use kanade_core::{Author, Project, Result, Song, Source, SongId, Workspace, file
 use kanade_engine::{Rendered, Request, Sample, render};
 use kanade_plugins::Plugins;
 
-pub use live::{Live, Recording, Status};
+pub use live::{Live, Recording, Status, When};
 pub use settings::{Settings, Shelf};
 
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {

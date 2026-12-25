@@ -183,7 +183,7 @@ pub fn upgrade(mut o: Song) -> Project {
     // Names tell tracks apart, and a strip often had the name of its instrument.
     let names: Vec<String> = all.iter().filter(|t| t.source != Source::Bus).map(|t| t.name.clone()).collect();
     all.iter_mut().filter(|t| t.source == Source::Bus && names.contains(&t.name)).for_each(|t| t.name += " (shared)");
-    let mut p = Project { format: FORMAT, name: o.name, author: o.author, notes: o.notes, tempo: o.tempo, beats_per_bar: o.beats_per_bar, key: o.key, tracks: all, layers: vec![], recipes: vec![], patterns, clips, comments: vec![], automation, markers: o.markers, loop_range: o.loop_range, next_id: next };
+    let mut p = Project { format: FORMAT, name: o.name, author: o.author, notes: o.notes, tempo: o.tempo, beats_per_bar: o.beats_per_bar, key: o.key, tracks: all, layers: vec![], recipes: vec![], scenes: vec![], runs: vec![], patterns, clips, comments: vec![], automation, markers: o.markers, loop_range: o.loop_range, next_id: next };
     p.tidy();
     p
 }

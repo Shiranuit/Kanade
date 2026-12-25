@@ -271,3 +271,55 @@ fn layers_add_up_to_the_song_and_loop_exactly() {
     drop(a);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn scenes_change_the_layers() {
+    let (channel, dir, studio) = setup("scenes");
+    serve::start(studio.clone(), channel.clone()).unwrap();
+    let mut a = Agent::new(&channel, "Scenes");
+    let s = song(&mut a, json!({"name": "Tide", "bpm": 120}));
+    assert!(a.no("scene_change", json!({"song": s, "scene": "Calm"})).contains("layers first"));
+    for (n, l, note) in [("High", "Melody", "A5:8"), ("Deep", "Low", "A2:8")] {
+        a.ok("track_add", json!({"song": s, "name": n, "kind": "synth", "settings": {"wave": "sine", "blend": 0, "voices": 1, "cutoff_hz": 18000, "filter_octaves": 0, "amp": {"attack": 0.0, "decay": 0.01, "sustain": 1.0, "release": 0.01}}, "layer": l}));
+        a.ok("pattern_write", json!({"song": s, "parts": [{"pattern": n, "track": n, "melody": note}]}));
+    }
+    assert!(a.ok("scene_change", json!({"song": s, "scene": "Calm", "play": ["Low"]})).contains("plays Low"));
+    a.ok("scene_change", json!({"song": s, "scene": "Full", "play": ["Low", "Melody"], "levels": [{"layer": "Low", "gain_db": -6}]}));
+    let t = a.ok("scene_run", json!({"song": s, "run": "Show", "passages": [{"scene": "Calm", "bars": 3}, {"scene": "Full", "beats": 8, "fade": 4}, {"scene": "Calm", "seconds": 4}]}));
+    assert!(t.contains("3 passages and lasts 7 bars, about 14 s"), "{t}");
+    let t = a.ok("song_read", json!({"song": s}));
+    assert!(t.contains("Full: Melody, Low -6 dB") && t.contains("Calm for 12 beats, then Full for 8 beats (fade 4), then Calm for 8 beats"), "{t}");
+
+    // One file: seven bars of a song that has two.
+    let file = dir.join("show.wav");
+    a.ok("export", json!({"song": s, "path": file, "run": "Show", "bits": 32, "echo": "own_file", "description": true, "save_as": "Show"}));
+    let x = read(&file);
+    assert_eq!(x[0].len(), 14 * 48000);
+    // How much of a pitch there is around a second.
+    let of = |x: &[f32], hz: f64, at: f64| { let (mut a, mut b) = (0.0, 0.0); let n = 4800; for i in 0..n { let t = i as f64 / 48000.0; let v = x[(at * 48000.0) as usize + i] as f64; a += v * (t * hz * std::f64::consts::TAU).sin(); b += v * (t * hz * std::f64::consts::TAU).cos(); } (a * a + b * b).sqrt() / n as f64 * 2.0 };
+    let high = [3.0, 6.95, 8.5, 11.0].map(|t| of(&x[0], 880.0, t));
+    assert!(high[0] < 1e-3 && high[2] > 0.02 && high[1] > high[2] * 0.3 && high[1] < high[2] * 0.7 && high[3] < 1e-3, "{high:?}");
+    let low = [3.0, 9.0].map(|t| of(&x[0], 110.0, t));
+    assert!((low[1] / low[0] - 0.501).abs() < 0.02, "a quarter of the power: {low:?}");
+    let d: Value = serde_json::from_slice(&std::fs::read(dir.join("show.json")).unwrap()).unwrap();
+    assert_eq!((d["sections"][1]["name"].as_str(), d["sections"][1]["bar"].as_f64(), d["run"].as_str()), (Some("Full"), Some(4.0), Some("Show")));
+
+    // Live: at once, on the next bar, and as a run.
+    let status = |a: &mut Agent| a.ok("playback", json!({"song": s, "action": "status"}));
+    a.ok("playback", json!({"song": s, "action": "play", "scene": "Calm"}));
+    assert!(status(&mut a).contains("scene Calm"));
+    a.ok("playback", json!({"song": s, "action": "play", "scene": "Full", "when": "next_bar", "fade": 1}));
+    assert!(status(&mut a).contains("scene Full"));
+    a.ok("playback", json!({"song": s, "action": "play", "scene": ""}));
+    a.ok("playback", json!({"song": s, "action": "play", "run": "Show"}));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    let l = studio.live(s as _).unwrap();
+    assert!(l.status().run.is_some_and(|r| r.1 > 0.1 && r.1 < 4.0) && l.status().playing, "{:?}", l.status().run);
+    a.ok("playback", json!({"song": s, "action": "stop"}));
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(l.status().run.is_none() && l.status().scene.is_none());
+    a.ok("scene_change", json!({"song": s, "scene": "Full", "remove": true}));
+    assert!(a.ok("song_read", json!({"song": s})).contains("Calm for 12 beats, then Calm for 8 beats"));
+    drop(a);
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -14,6 +14,8 @@ use crate::look::*;
 pub enum Rename {
     Track(Id, String),
     Layer(Id, String),
+    Scene(Id, String),
+    Run(Id, String),
     Pattern(Id, String),
     Marker(f64, String),
 }
@@ -277,6 +279,8 @@ fn rename(app: &mut App, ui: &Ui, s: &Shown) {
     let (title, text) = match &mut r {
         Rename::Track(_, x) => ("Track", x),
         Rename::Layer(_, x) => ("Layer", x),
+        Rename::Scene(_, x) => ("Scene", x),
+        Rename::Run(_, x) => ("Run of scenes", x),
         Rename::Pattern(_, x) => ("Pattern", x),
         Rename::Marker(_, x) => ("Marker", x),
     };
@@ -303,6 +307,8 @@ fn rename(app: &mut App, ui: &Ui, s: &Shown) {
         app.edit(s, "Rename", |p| {
             match &r {
                 Rename::Layer(i, x) => p.layer_mut(*i)?.name = x.clone(),
+                Rename::Scene(i, x) => p.scene_mut(*i)?.name = x.clone(),
+                Rename::Run(i, x) => p.run_mut(*i)?.name = x.clone(),
                 Rename::Track(i, x) => p.track_mut(*i)?.name = x.clone(),
                 Rename::Pattern(i, x) => p.pattern_mut(*i)?.name = x.clone(),
                 Rename::Marker(at, x) => if let Some(m) = p.markers.iter_mut().find(|m| m.beat == *at) { m.name = x.clone() },
@@ -379,8 +385,19 @@ fn export(app: &mut App, ui: &Ui, s: &Shown) {
                     if ui.add(TextEdit::singleline(&mut text).hint_text("calm, night").desired_width(260.0)).changed() { r.tags = text.split(',').map(|w| w.trim_start().to_owned()).collect() }
                     ui.end_row();
                 }
+                if !s.p.scenes.is_empty() {
+                    ui.label("Play");
+                    let now = match (&r.run, &r.scene) { (Some(n), _) => format!("The run {n}"), (_, Some(n)) => format!("The scene {n}"), _ => "The song as it is".into() };
+                    ComboBox::from_id_salt("scene").width(260.0).selected_text(now).show_ui(ui, |ui| {
+                        if ui.selectable_label(r.run.is_none() && r.scene.is_none(), "The song as it is").clicked() { (r.run, r.scene) = (None, None) }
+                        for x in &s.p.scenes { if ui.selectable_label(r.scene.as_ref() == Some(&x.name), format!("The scene {}", x.name)).clicked() { (r.run, r.scene) = (None, Some(x.name.clone())) } }
+                        for x in &s.p.runs { if ui.selectable_label(r.run.as_ref() == Some(&x.name), format!("The run {}", x.name)).on_hover_text("Scenes one after another, as one piece").clicked() { (r.run, r.scene) = (Some(x.name.clone()), None) } }
+                    });
+                    ui.end_row();
+                }
                 ui.label("Part");
                 ui.horizontal(|ui| {
+                    if r.run.is_some() { ui.label(RichText::new("All of the run").color(t.dim)); return }
                     ui.selectable_value(&mut r.part, Stretch::Whole, "All of it");
                     let part = ui.add_enabled(s.p.loop_range.is_some(), Button::selectable(r.part == Stretch::Loop, "The looped part"));
                     if part.clicked() { r.part = Stretch::Loop }
