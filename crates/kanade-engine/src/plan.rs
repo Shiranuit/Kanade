@@ -11,6 +11,7 @@ use crate::gain;
 use crate::instruments::{FontUnit, SamplerData, SamplerUnit, SynthUnit};
 use crate::sample::{Library, Sample};
 use crate::stage::Stage;
+use crate::patch::PatchUnit;
 use crate::unit::{Context, Spec, Unit};
 
 /// How many instruments and effects a song may have.
@@ -239,10 +240,12 @@ impl Builder {
                 Instrument::Plugin(p) => format!("plugin {} {}", p.path.display(), p.class),
                 // The player keeps a hold of its font, so another font needs another player.
                 Instrument::SoundFont { path, .. } => format!("font {}", path.display()),
+                Instrument::Patch(x) => build_of(x),
                 i => i.kind().into(),
             },
             Settings::Effect(e) => match &**e {
                 EffectKind::Plugin(p) => format!("plugin {} {}", p.path.display(), p.class),
+                EffectKind::Patch(x) => build_of(x),
                 e => format!("effect {}", e.name()),
             },
         };
@@ -253,6 +256,7 @@ impl Builder {
                     Instrument::Synth(s) => Some(Spec::Synth(s.clone())),
                     Instrument::Sampler { zones, envelope } => Some(Spec::Sampler(self.sampler(zones, envelope))),
                     Instrument::SoundFont { bank, program, .. } => Some(Spec::SoundFont { bank: *bank, program: *program }),
+                    Instrument::Patch(_) => Some(Spec::Patch(new.clone())),
                     Instrument::Plugin(p) => {
                         self.host.restore(id, p);
                         None
@@ -284,9 +288,11 @@ impl Builder {
                 Instrument::Sampler { zones, envelope } => Ok(Box::new(SamplerUnit::new(self.sampler(zones, envelope), rate as f32))),
                 Instrument::SoundFont { path, bank, program } => self.library.font(path).and_then(|f| Ok(Box::new(FontUnit::new(&f, *bank, *program, rate)?) as Box<dyn Unit>)),
                 Instrument::Plugin(p) => self.host.open(id, p, rate, self.offline),
+                Instrument::Patch(x) => PatchUnit::new(x, rate as f32, false).map(|u| Box::new(u) as Box<dyn Unit>),
             },
             Settings::Effect(e) => match &**e {
                 EffectKind::Plugin(p) => self.host.open(id, p, rate, self.offline),
+                EffectKind::Patch(x) => PatchUnit::new(x, rate as f32, true).map(|u| Box::new(u) as Box<dyn Unit>),
                 _ => Ok(effects::build(e, rate as f32).unwrap_or(Box::new(Missing { instrument }))),
             },
         };
@@ -545,4 +551,11 @@ fn audible(p: &Project) -> (Set<(Id, Id)>, Option<Set<Id>>) {
     let (into, onward) = (grow(solo.clone(), false), grow(solo, true));
     let open = edges.iter().copied().filter(|(a, b)| onward.contains(a) || into.contains(b)).collect();
     (open, Some(into.into_iter().collect()))
+}
+
+/// How a patch is built, apart from where its knobs stand: with the same build, a running one can go on.
+fn build_of(x: &kanade_core::Patch) -> String {
+    let mut x = x.clone();
+    for k in &mut x.knobs { k.value = 0.0 }
+    format!("patch {x:?}")
 }

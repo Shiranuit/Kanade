@@ -303,3 +303,44 @@ fn recordings_can_be_cut_turned_and_changed_alone() {
     q.track_mut(track).unwrap().mute = true;
     assert_eq!(peak(&play(&q).sound[0]), 0.0, "its track still rules over it");
 }
+
+fn patch(x: &str) -> Patch {
+    serde_json::from_str(x).unwrap()
+}
+fn with_patch(x: &str, pitch: u8, length: f64) -> Project {
+    let mut p = synth(plain(), pitch, 0.0, length);
+    let t = p.tracks[1].id;
+    p.set_sound(t, Instrument::Patch(patch(x))).unwrap();
+    p
+}
+
+#[test]
+fn a_patch_sounds_as_it_is_described() {
+    let tone = r#"{"parts": [{"name": "env", "part": "envelope", "attack": 0.001, "decay": 0.1, "sustain": 1, "release": 0.02}, {"name": "tone", "part": "wave", "shape": "sine", "hz": "hz * 2"}], "out": "tone * env"}"#;
+    let r = play(&with_patch(tone, 57, 2.0));
+    near(level(&r.sound[0][24000..72000], 440.0), 0.32, 0.01, "an octave above A3");
+    assert!(peak(&r.sound[0][RATE as usize * 2 + 9600..]) < 0.001, "ends with its envelope");
+
+    // A string is in tune, high and low, and goes on to ring by itself.
+    let string = r#"{"parts": [{"name": "env", "part": "envelope", "attack": 0.0005, "decay": 0.01, "sustain": 0, "release": 0.01}, {"name": "air", "part": "noise"},
+        {"name": "string", "part": "delay", "input": "air * env", "seconds": "1 / hz", "feedback": 0.995, "damping": 0.3, "longest": 0.05}], "out": "string"}"#;
+    for (pitch, hz) in [(45, 110f32), (69, 440.0), (93, 1760.0)] {
+        let x = play(&with_patch(string, pitch, 3.0)).sound[0][4800..52800].to_vec();
+        let best = (-60i32..=60).map(|c| (level(&x, hz * 2f32.powf(c as f32 / 1200.0)), c)).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
+        assert!(best.1.abs() <= 5 && best.0 > 1e-6, "{hz} Hz is off by {} cents, level {}", best.1, best.0);
+    }
+}
+
+#[test]
+fn a_patch_can_be_an_effect() {
+    let (mut p, t) = with_audio(wav("patched", RATE, &sine(RATE, 440.0, 2.0, 0.5)), 2.0);
+    let e = p.add_effect(t, EffectKind::Patch(patch(r#"{"knobs": [{"name": "much", "value": 0.5}], "parts": [{"name": "same", "part": "slow", "input": "left", "seconds": 0}], "out": "left * much", "right": "left / 0 + sqrt(0 - 1) + min(right, same) * 0.25"}"#)), None).unwrap();
+    let r = play(&p);
+    near(level(&r.sound[0][4800..86400], 440.0), 0.25, 0.002, "left");
+    near(level(&r.sound[1][4800..86400], 440.0), 0.125, 0.002, "right");
+    // Its knobs can be moved over time, from 0 at their lowest to 1 at their highest.
+    p.automation.push(Automation { id: 900, target: Target::PluginParam { owner: e, param: 0 }, points: vec![(0.0, 0.0), (1.0, 0.0), (1.01, 1.0)] });
+    let r = play(&p);
+    assert!(peak(&r.sound[0][9600..45000]) < 0.001);
+    near(level(&r.sound[0][57600..86400], 440.0), 0.5, 0.004, "turned up");
+}

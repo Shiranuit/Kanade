@@ -107,6 +107,7 @@ pub fn show(app: &mut App, ui: &mut Ui, s: Option<&Shown>) {
     settings(app, ui);
     let Some(s) = s else { return };
     crate::sections::window(app, ui.ctx(), s);
+    crate::scripts::window(app, ui.ctx(), s);
     rename(app, ui, s);
     details(app, ui, s);
     export(app, ui, s);
@@ -437,6 +438,16 @@ fn export(app: &mut App, ui: &Ui, s: &Shown) {
                     ComboBox::from_id_salt("each").width(260.0).selected_text(r.each.as_ref().map_or("The chosen ones".into(), |n| format!("Each one of {n}"))).show_ui(ui, |ui| {
                         ui.selectable_value(&mut r.each, None, "The chosen ones");
                         for c in &s.p.choices { ui.selectable_value(&mut r.each, Some(c.name.clone()), format!("Each one of {}", c.name)).on_hover_text("A file for each, named after it"); }
+                    });
+                    ui.end_row();
+                }
+                if r.describe {
+                    ui.label("Its form");
+                    let own: Vec<String> = app.studio.scripts().into_iter().filter(|x| !x.built_in).map(|x| x.name).collect();
+                    ComboBox::from_id_salt("shape").width(260.0).selected_text(r.shape.as_ref().map_or("Kanade's own".into(), |n| format!("Made by the script {n}"))).show_ui(ui, |ui| {
+                        ui.selectable_value(&mut r.shape, None, "Kanade's own");
+                        for n in &own { ui.selectable_value(&mut r.shape, Some(n.clone()), n); }
+                        if own.is_empty() { ui.label(RichText::new("Write a script of your own to give it another form").color(t.dim)); }
                     });
                     ui.end_row();
                 }

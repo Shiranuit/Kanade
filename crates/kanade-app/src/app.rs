@@ -27,6 +27,7 @@ pub enum Tab {
     Layers,
     Collection,
     Versions,
+    Scripts,
 }
 
 /// Which part of the window Delete, Ctrl+A and the like act on.
@@ -165,6 +166,7 @@ pub struct App {
     pub orders: crate::sections::Orders,
     pub shelf: crate::collection::Shelf,
     pub versions: crate::versions::Versions,
+    pub scripts: crate::scripts::Scripts,
     jobs: u64,
     toasts: Vec<(String, bool, Instant)>,
     title: String,
@@ -280,6 +282,7 @@ impl App {
             orders: Default::default(),
             shelf: Default::default(),
             versions: Default::default(),
+            scripts: Default::default(),
             jobs: 0,
             toasts: vec![],
             title: String::new(),
@@ -434,6 +437,7 @@ impl App {
                 Panel::Layers => Tab::Layers,
                 Panel::Collection => Tab::Collection,
                 Panel::Versions => Tab::Versions,
+                Panel::Scripts => Tab::Scripts,
             }).or(v.tab);
         }
     }
@@ -1048,6 +1052,7 @@ impl App {
                     "orders" => self.orders.open = true,
                     "layers" => v.tab = Some(Tab::Layers),
                     "collection" => v.tab = Some(Tab::Collection),
+                    "scripts" => v.tab = Some(Tab::Scripts),
                     "versions" => v.tab = Some(Tab::Versions),
                     "comments" => v.tab = Some(Tab::Comments),
                     "helper" => v.tab = Some(Tab::Helper),

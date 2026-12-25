@@ -199,6 +199,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
     label(&p, "To hear it, press the piano keys in the piano roll", pos2(name.right() + 20.0, rect.top() + 21.0), Align2::LEFT_CENTER, 12.0, false, t.faint, (rect.right() - 300.0 - name.right()).max(1.0));
     match &**sound {
         Instrument::Synth(x) => synth(app, ui, main, c, x, s),
+        Instrument::Patch(x) => patch(app, ui, main, c, x, s),
         Instrument::Sampler { zones, envelope } => sampler(app, ui, main, c, zones, envelope, s),
         Instrument::SoundFont { path, bank, program } => font(app, ui, main, c, (path, *bank, *program), s),
         Instrument::Plugin(x) => {
@@ -432,6 +433,34 @@ fn sampler(app: &mut App, ui: &mut Ui, r: Rect, c: &Track, zones: &[Zone], env: 
             Ok(())
         });
     }
+}
+
+/// A sound made of small parts: its knobs, and what it is made of.
+fn patch(app: &mut App, ui: &mut Ui, r: Rect, c: &Track, now: &kanade_core::Patch, s: &Shown) {
+    let t = th();
+    let (a, b) = r.split_left_right_at_x(r.left() + r.width() * 0.6);
+    let g = group(ui, a.with_max_x(a.right() - 5.0), &now.name);
+    let mut x = now.clone();
+    let mut changed = false;
+    let across = ((g.width() / 92.0) as usize).max(1);
+    for (i, (name, value, range)) in mixer::patch_knobs(&mut x).into_iter().enumerate() {
+        let cell = Rect::from_min_size(g.min + vec2((i % across) as f32 * 92.0, (i / across) as f32 * 88.0), vec2(90.0, 84.0));
+        if cell.bottom() > g.bottom() + 8.0 { break }
+        changed |= named_knob(ui, ("patch", c.id, i), cell, name, value, &range, col(c.color)).changed();
+    }
+    if now.knobs.is_empty() { label(ui.painter(), "It has no knobs", g.center(), Align2::CENTER_CENTER, 12.5, false, t.dim, g.width()); }
+    if changed { app.drag(s, &format!("sound {}", c.id), &format!("Change the sound of {}", c.name), |p| { *p.sound_mut(c.id)? = Instrument::Patch(x); Ok(()) }); }
+    let g = group(ui, b.with_min_x(b.left() + 5.0), "MADE OF");
+    ui.scope_builder(UiBuilder::new().max_rect(g), |ui| {
+        if ui.button("See and change how it is made...").clicked() { crate::scripts::write(app, c.id, now) }
+        ScrollArea::vertical().auto_shrink(false).show(ui, |ui| for q in &now.parts {
+            let v = serde_json::to_value(&q.kind).unwrap_or_default();
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(&q.name).size(12.0).family(bold()));
+                ui.label(RichText::new(v["part"].as_str().unwrap_or("")).size(12.0).color(t.dim));
+            });
+        });
+    });
 }
 
 fn font(app: &mut App, ui: &mut Ui, r: Rect, c: &Track, (path, bank, program): (&PathBuf, u8, u8), s: &Shown) {

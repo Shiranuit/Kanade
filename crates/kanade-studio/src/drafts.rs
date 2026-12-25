@@ -34,7 +34,7 @@ pub struct Proposal {
 }
 
 /// Tools that always mean the song itself, never a proposal for it.
-const ITSELF: [&str; 10] = ["comment_write", "comments_read", "song_save", "song_close", "show", "collection", "collection_export", "proposal", "jobs", "settings"];
+pub(crate) const ITSELF: [&str; 10] = ["comment_write", "comments_read", "song_save", "song_close", "show", "collection", "collection_export", "proposal", "jobs", "settings"];
 /// Tools that change nothing, though they do something.
 const HARMLESS: [&str; 6] = ["plugin_window", "export", "midi_export", "playback", "history", "listen"];
 
@@ -197,7 +197,15 @@ impl Studio {
     }
 
     pub fn main_of(&self, song: SongId) -> SongId {
-        self.workspace.song(song).ok().and_then(|s| s.of).unwrap_or(song)
+        let mut song = song;
+        while let Some(of) = self.workspace.song(song).ok().and_then(|s| s.of) { song = of }
+        song
+    }
+    /// Ends the copy of a song that something worked on.
+    pub(crate) fn drop_copy_song(&self, id: SongId) {
+        let old = lock(&self.live).remove(&id);
+        drop(old);
+        let _ = self.workspace.close(id, true);
     }
 }
 

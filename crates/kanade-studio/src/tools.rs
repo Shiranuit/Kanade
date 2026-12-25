@@ -38,7 +38,7 @@ Chord rows: `chords`, such as Am F C G, with a `style`; `compose` suggests some 
 Drum text: `X..x o...`, one character per step: X accent, x normal, o soft, `.` nothing.
 
 GOOD HABITS
-Read the song with song_read before changing it. Check harmony with `harmony`, and find faults with `check`. Look closer with `listen`: it measures loudness and tone balance and returns a picture of the sound. Every change is one undoable step. Before larger changes keep a `version`; offer several ideas for a part as `alternatives`. Real instruments need varied strength, breathing space and small timing differences (pattern_shape humanize). Give each instrument its own register, and place it near or far with level, EQ and a send to a shared reverb. The user can leave comments on parts of the song: song_read lists the open ones, comments_read shows the notes they are about. Do what they ask, answer with comment_write what you changed, and leave closing them to the user. You can also leave comments yourself, to ask or to point something out. Save with song_save; unsaved work is only kept as a recovery copy.
+Read the song with song_read before changing it. Check harmony with `harmony`, and find faults with `check`. Look closer with `listen`: it measures loudness and tone balance and returns a picture of the sound. Every change is one undoable step. Before larger changes keep a `version`; offer several ideas for a part as `alternatives`. For many similar changes or calculated notes and curves write a `script`; a `patch` makes a sound of your own. Real instruments need varied strength, breathing space and small timing differences (pattern_shape humanize). Give each instrument its own register, and place it near or far with level, EQ and a send to a shared reverb. The user can leave comments on parts of the song: song_read lists the open ones, comments_read shows the notes they are about. Do what they ask, answer with comment_write what you changed, and leave closing them to the user. You can also leave comments yourself, to ask or to point something out. Save with song_save; unsaved work is only kept as a recovery copy.
 Long work, such as an export: give any tool `background`: true and it answers at once with a job number for `jobs`, so other work can go on.
 Plugins may take a while to load. If one waits for the user, open its window with plugin_window and tell the user.";
 
@@ -120,6 +120,27 @@ fn merge<T: serde::Serialize + serde::de::DeserializeOwned>(now: &T, changes: Ma
     let mut v = serde_json::to_value(now).map_err(|e| Error(e.to_string()))?;
     lay(&mut v, Value::Object(changes), what)?;
     serde_json::from_value(v).map_err(|e| Error(format!("These settings do not fit {what}: {e}")))
+}
+
+/// Reads a patch and names what is wrong with it.
+fn patch_from(v: Option<Map<String, Value>>, effect: bool) -> Result<kanade_core::Patch> {
+    /// The first name in `given` that was not understood.
+    fn lost(given: &Value, read: &Value) -> Option<String> {
+        match (given, read) {
+            (Value::Object(g), Value::Object(r)) => g.iter().find_map(|(k, v)| match r.get(k) { Some(x) => lost(v, x), None => (!v.is_null()).then(|| k.clone()) }),
+            (Value::Array(g), Value::Array(r)) => g.iter().zip(r).find_map(|(a, b)| lost(a, b)),
+            _ => None,
+        }
+    }
+    let Some(v) = v.map(Value::Object) else { return fail("Give `patch`") };
+    let p: kanade_core::Patch = serde_json::from_value(v.clone()).map_err(|e| Error(format!("This is no patch: {e}")))?;
+    if let Some(k) = serde_json::to_value(&p).ok().and_then(|r| lost(&v, &r)) { return fail(format!("\"{k}\" means nothing at this place of a patch")) }
+    p.program(effect)?;
+    Ok(p)
+}
+
+fn turn_knobs(p: &mut kanade_core::Patch, settings: Map<String, Value>) -> Result<()> {
+    settings.iter().try_for_each(|(k, v)| p.turn(k, v.as_f64().ok_or_else(|| Error(format!("{k} needs a number")))? as f32))
 }
 
 fn chord_row(text: &str) -> Result<Vec<theory::Chord>> {
@@ -258,7 +279,7 @@ pub struct SongChange {
     pub remove_recipe: Option<String>,
     /// Style sheet of its collection to follow; `check` compares with it. "" for none.
     pub style: Option<String>,
-    /// Assistants make proposals instead of changing the song. Only the user can turn this off again.
+    /// Assistants make proposals instead of changing the song. Off unless the user asks for it: never turn it on by yourself. Only the user can turn it off again.
     pub ask_first: Option<bool>,
 }
 
@@ -321,6 +342,39 @@ pub struct Alternatives {
     /// Decide for the one that is heard; the others go.
     #[serde(default)]
     pub keep: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ScriptDo {
+    #[default]
+    Run,
+    /// Names, what they do and their `args`.
+    List,
+    Read,
+    /// Keep `text` as `name`.
+    Save,
+    Remove,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ScriptArgs {
+    /// The song it works on. Needed unless the script makes its own.
+    pub song: Option<SongId>,
+    #[serde(default)]
+    pub action: ScriptDo,
+    /// Name of a kept script, or what to call the `text`.
+    pub name: Option<String>,
+    /// Luau code. All tools are there as functions with the same arguments, for example `local text, id = kanade.track_add{name = "Lead", kind = "synth"}`; `song` is filled in. A failing tool ends the script unless caught with pcall.
+    /// `kanade.song()` gives the whole song as a table, `kanade.set(song)` puts it back changed; `kanade.pitch("C4")`, `kanade.name(60)`; `kanade.curve(from, to, step, function(x, beat) return value end)` makes points for automation_set. `args` and `seed` are what you gave. print and return are answered.
+    /// First lines such as `-- @much = 0.5  How much` name its args and their usual values.
+    pub text: Option<String>,
+    pub args: Option<Map<String, Value>>,
+    /// The same seed gives the same chance (math.random). 1 unless given.
+    pub seed: Option<u64>,
+    /// Let it read and write files.
+    #[serde(default)]
+    pub files: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize, JsonSchema)]
@@ -483,6 +537,8 @@ pub enum Kind {
     Soundfont,
     /// Give `plugin`.
     Plugin,
+    /// A sound of your own from small parts. Give `patch`.
+    Patch,
     /// No instrument: sound files are placed on it with clips_place.
     Recordings,
     /// Shared: only collects what other tracks send or play into it, for example a "Hall" with a reverb.
@@ -504,6 +560,9 @@ pub struct Sound {
     pub program: Option<u8>,
     /// Name of an installed plugin.
     pub plugin: Option<String>,
+    /// For kind patch: {name, voices, knobs: [{name, value, low, high}], parts: [{name, part, ...}], out, right?}. Every input is a number or a formula over the names of parts and knobs and `hz`, `pitch`, `velocity` (0-1), `gate`, `beat`, `bpm`, `time`; functions sin cos tanh abs sqrt floor fract db up note min max clamp mix.
+    /// Parts: wave {shape, hz, turn}; noise; random {hz}; envelope {attack, decay, sustain, release}; filter {shape low|high|band, input, hz, resonance}; delay {input, seconds, feedback, damping, longest}; slow {input, seconds}; level {input, attack, release}; value {value}. The script "Plucked string" is an example.
+    pub patch: Option<Map<String, Value>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -718,8 +777,10 @@ pub struct EffectAdd {
     pub track: Option<Which>,
     /// Instead of a track, one recording placed on it (its number from song_read).
     pub clip: Option<Id>,
-    /// eq, compressor, limiter, reverb, delay, saturator, chorus, stereo, or the name of an installed plugin.
+    /// eq, compressor, limiter, reverb, delay, saturator, chorus, stereo, patch (your own, give `patch`), or the name of an installed plugin.
     pub effect: String,
+    /// As for an instrument (see track_add), but formulas know `left`, `right` and `input` (both together) instead of the key, and there are no envelopes. Give `out` and `right`.
+    pub patch: Option<Map<String, Value>>,
     /// eq: bands [{shape: bell|low_shelf|high_shelf|low_cut|high_cut, hz, gain_db, q}]. compressor: threshold_db, ratio, attack_ms, release_ms, knee_db, makeup_db. limiter: gain_db, ceiling_db, release_ms. reverb: size (seconds), damping 0-1, predelay_ms, low_cut_hz, width. delay: beats, feedback 0-0.95, ping_pong, high_cut_hz. saturator: drive_db. chorus: rate_hz, depth 0-1. stereo: width 0-2, mono_below_hz.
     pub settings: Option<Map<String, Value>>,
     /// 1 is only the effect, 0 only the original. Keep 1 on a track that receives sends.
@@ -740,6 +801,8 @@ pub struct EffectChange {
     pub position: Option<usize>,
     #[serde(default)]
     pub remove: bool,
+    /// Another patch in its place.
+    pub patch: Option<Map<String, Value>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1028,6 +1091,7 @@ pub enum Panel {
     Layers,
     Collection,
     Versions,
+    Scripts,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -1146,6 +1210,8 @@ pub struct Export {
     pub sections: Option<bool>,
     /// Write every alternative of this place, by its name, as a file of its own.
     pub each: Option<String>,
+    /// Name of a script that turns the description (`args`) into another form: what it returns is written.
+    pub shape: Option<String>,
     /// 48000 unless given.
     pub rate: Option<u32>,
     /// 16, 24 or 32 for WAV, 16 or 24 for FLAC. 24 unless given.
@@ -1245,6 +1311,46 @@ const PATIENCE: Duration = Duration::from_secs(50);
 impl<C: AsRequestContext> FromContextPart<C> for Call {
     fn from_context_part(c: &mut C) -> std::result::Result<Self, ErrorData> {
         c.as_request_context().extensions.get::<Self>().cloned().ok_or_else(|| ErrorData::internal_error("Unknown caller", None))
+    }
+}
+
+/// Lists all tools, so that scripts can use them without a connection.
+macro_rules! tools {
+    ($($name:ident)*) => {
+        impl Server {
+            pub const NAMES: &[&str] = &[$(stringify!($name)),*];
+            async fn by_name(&self, tool: &str, args: Value, call: Call) -> std::result::Result<Out, String> {
+                match tool {
+                    $(stringify!($name) => Ok(self.$name(Parameters(serde_json::from_value(args).map_err(|e| format!("{tool}: {e}"))?), call).await),)*
+                    _ => Err(format!("There is no tool \"{tool}\"")),
+                }
+            }
+        }
+    };
+}
+tools!(songs_list song_create song_open song_save song_close song_read song_change track_add track_change pattern_write pattern_read pattern_shape clips_place clips_change effect_add effect_change layer_change collection collection_change collection_place collection_export version alternatives proposal scene_change scene_run section_order automation_set plugins_list plugin_params plugin_set plugin_window harmony playback record compose settings show comments_read comment_write listen check jobs export history midi_import midi_export sounds_find script);
+
+impl Server {
+    /// Does the tool only look?
+    pub fn looks(tool: &str) -> bool {
+        Self::tool_router().get(tool).and_then(|t| t.annotations.as_ref()?.read_only_hint) == Some(true)
+    }
+    /// Uses a tool on this thread, as part of what is going on here.
+    pub(crate) fn direct(&self, tool: &str, args: Map<String, Value>, by: &Author) -> Result<Reply> {
+        let call = Call { by: by.clone(), what: tool.into(), song: None, background: false, direct: true };
+        let work = std::pin::pin!(self.by_name(tool, Value::Object(args), call));
+        // Direct work never waits, so it is done at the first look.
+        let std::task::Poll::Ready(done) = work.poll(&mut std::task::Context::from_waker(std::task::Waker::noop())) else { return fail(format!("{tool} cannot be used from a script")) };
+        let done = done.map_err(Error)?.map_err(|e| Error(e.message.to_string()))?;
+        let mut r = Reply::default();
+        for c in done.content {
+            match c {
+                ContentBlock::Text(t) => r.text += &t.text,
+                ContentBlock::Image(i) => r.pictures.extend(base64::prelude::BASE64_STANDARD.decode(&i.data).ok()),
+                _ => {}
+            }
+        }
+        if done.is_error == Some(true) { Err(Error(r.text)) } else { Ok(r) }
     }
 }
 
@@ -1359,6 +1465,7 @@ fn recipe(p: &Project, a: &Export, shared: impl FnOnce(&str) -> Option<Recipe>) 
     if let Some(x) = &a.order { r.order = name(x) }
     if let Some(x) = a.sections { r.sections = x }
     if let Some(x) = &a.each { r.each = name(x) }
+    if let Some(x) = &a.shape { r.shape = name(x); r.describe |= r.shape.is_some() }
     if let Some(x) = a.rate { r.rate = x }
     if let Some(x) = a.bits { r.bits = x }
     if let Some(x) = a.quality { r.quality = x }
@@ -1434,6 +1541,11 @@ fn sound_from(s: &Studio, a: &Sound) -> Result<(Instrument, String)> {
             Instrument::SoundFont { path, bank, program }
         }
         Kind::Plugin => Instrument::Plugin(plugin_named(s, a.plugin.as_deref().ok_or_else(|| Error("Give `plugin`".into()))?)?),
+        Kind::Patch => {
+            let p = patch_from(a.patch.clone(), false)?;
+            about = format!("{} with {} parts", p.name, p.parts.len());
+            Instrument::Patch(p)
+        }
         Kind::Recordings | Kind::Shared => return fail("This is no instrument"),
     }, about))
 }
@@ -1647,6 +1759,7 @@ impl Server {
                             about = check_font(path, b, n)?;
                             (*bank, *program) = (b, n);
                         }
+                        Instrument::Patch(x) => turn_knobs(x, a.settings.unwrap_or_default())?,
                         Instrument::Plugin(_) => return fail("Change a plugin with plugin_set or in its window"),
                     }
                 }
@@ -1959,6 +2072,7 @@ impl Server {
     async fn effect_add(&self, Parameters(a): Parameters<EffectAdd>, call: Call) -> Out {
         self.run(call, move |s, by| {
             let kind = match EffectKind::preset(&a.effect) {
+                None if a.effect.eq_ignore_ascii_case("patch") => EffectKind::Patch(patch_from(a.patch, true)?),
                 Some(k) => merge(&k, a.settings.unwrap_or_default(), &a.effect)?,
                 None => EffectKind::Plugin(plugin_named(s, &a.effect)?),
             };
@@ -1985,11 +2099,13 @@ impl Server {
         self.run(call, move |s, by| {
             let t = s.edit(a.song, by, "Change an effect", |p| {
                 let e = p.effect_mut(a.effect)?;
+                if a.patch.is_some() { e.kind = Arc::new(EffectKind::Patch(patch_from(a.patch, true)?)) }
                 if let Some(x) = a.settings {
-                    if matches!(*e.kind, EffectKind::Plugin(_)) {
-                        return fail("Change a plugin with plugin_set or in its window");
+                    match Arc::make_mut(&mut e.kind) {
+                        EffectKind::Plugin(_) => return fail("Change a plugin with plugin_set or in its window"),
+                        EffectKind::Patch(p) => turn_knobs(p, x)?,
+                        k => *k = merge(k, x, "the effect")?,
                     }
-                    e.kind = Arc::new(merge(&*e.kind, x, "the effect")?);
                 }
                 if let Some(x) = a.mix { e.mix = x.clamp(0.0, 1.0) }
                 if let Some(x) = a.enabled { e.enabled = x }
@@ -2263,6 +2379,31 @@ impl Server {
                 ProposalDo::Refuse => { let p = one()?; s.refuse(p.id, parts(p)?.as_deref())?; "Refused".into() }
                 ProposalDo::Hear => { let p = one()?; s.hear(a.song, Some((p.id, p.song.clone())))?; "The song is heard with the proposal".into() }
             }.into())
+        })
+        .await
+    }
+
+    #[tool(description = "Run a small program (Luau) on a song with all of these tools, in one undoable step: for many similar changes, calculated notes and curves, or sounds of your own. If it fails, the song stays as it was. Scripts can be kept by name; several come with Kanade")]
+    async fn script(&self, Parameters(a): Parameters<ScriptArgs>, call: Call) -> Out {
+        self.run(call, move |s, by| {
+            use crate::script::{Given, Script};
+            let named = || a.name.as_deref().ok_or_else(|| Error("Give `name`".into()));
+            let line = |x: &Script| format!("{}{}: {}\n{}", x.name, if x.built_in { " (comes with Kanade)" } else { "" }, x.about, x.args.iter().map(|a| format!("    {} = {}  {}\n", a.name, a.value, a.about)).collect::<String>());
+            Ok(match a.action {
+                ScriptDo::List => s.scripts().iter().map(line).collect::<String>().into(),
+                ScriptDo::Read => s.script(named()?)?.text.into(),
+                ScriptDo::Save => { s.save_script(named()?, a.text.as_deref().ok_or_else(|| Error("Give `text`".into()))?)?; "Kept".into() }
+                ScriptDo::Remove => { s.remove_script(named()?)?; "Removed".into() }
+                ScriptDo::Run => {
+                    let x = match &a.text { Some(t) => Script::new(a.name.as_deref().unwrap_or("Script"), t, false), None => s.script(named()?)? };
+                    let mut args: Map<String, Value> = x.args.iter().map(|a| (a.name.clone(), a.value.clone())).collect();
+                    for (k, v) in a.args.unwrap_or_default() {
+                        if !x.args.is_empty() && !args.contains_key(&k) { return fail(format!("{} has no \"{k}\". It has: {}", x.name, x.args.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", "))) }
+                        args.insert(k, v);
+                    }
+                    s.run_script(by, a.song, &x.name, &x.text, &Given { args, seed: a.seed.unwrap_or(1), files: a.files })?
+                }
+            })
         })
         .await
     }

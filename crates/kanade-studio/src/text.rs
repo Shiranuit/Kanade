@@ -31,6 +31,7 @@ fn level(gain_db: f32, pan: f32) -> String {
 pub fn effect(kind: &EffectKind) -> String {
     match kind {
         EffectKind::Plugin(p) => format!("plugin {}", p.name),
+        EffectKind::Patch(x) => format!("patch {}{}", x.name, knobs(x)),
         k => {
             let mut v = serde_json::to_value(k).unwrap_or_default();
             let name = v.as_object_mut().and_then(|o| o.remove("type")).and_then(|t| t.as_str().map(str::to_owned)).unwrap_or_default();
@@ -38,6 +39,11 @@ pub fn effect(kind: &EffectKind) -> String {
             format!("{name} {v}")
         }
     }
+}
+
+fn knobs(x: &kanade_core::Patch) -> String {
+    if x.knobs.is_empty() { return String::new() }
+    format!(" ({})", x.knobs.iter().map(|k| format!("{} {}", k.name, num(k.value as f64))).collect::<Vec<_>>().join(", "))
 }
 
 /// Floats stored in 32 bits print with long tails; three decimals are plenty.
@@ -160,6 +166,7 @@ pub fn instrument(i: &Instrument) -> String {
         Instrument::Sampler { zones, .. } => format!("sampler, {} recordings", zones.len()),
         Instrument::SoundFont { path, bank, program } => format!("soundfont {} {bank}:{program}", path.file_name().unwrap_or_default().to_string_lossy()),
         Instrument::Plugin(r) => format!("plugin {}", r.name),
+        Instrument::Patch(x) => format!("patch {}{}", x.name, knobs(x)),
     }
 }
 

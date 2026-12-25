@@ -20,7 +20,7 @@ pub fn build(kind: &Arc<EffectKind>, rate: f32) -> Option<Box<dyn Unit>> {
         EffectKind::Saturator { .. } => Box::new(Saturator { drive: 1.0, last: [0.0; 2] }),
         EffectKind::Chorus { .. } => Box::new(Chorus { rate, data: vec![[0.0; 2]; (rate * 0.05) as usize], at: 0, phase: 0.0, hz: 0.5, depth: 0.5 }),
         EffectKind::Stereo { .. } => Box::new(Stereo { rate, width: 1.0, low: None, state: [0.0; 2] }),
-        EffectKind::Plugin(_) => return None,
+        EffectKind::Plugin(_) | EffectKind::Patch(_) => return None,
     };
     unit.configure(&Spec::Effect(kind.clone()));
     Some(unit)

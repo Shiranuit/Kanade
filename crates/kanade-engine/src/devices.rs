@@ -89,8 +89,9 @@ impl Recorder {
             if std::env::var_os("KANADE_SILENT").is_some() {
                 // For tests: a steady tone, so that no microphone is opened.
                 let _ = tell.send(Ok((48000, "Test tone".to_owned())));
-                let mut i = 0u32;
-                while let Err(mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(Duration::from_millis(10)) {
+                // By the clock, since waiting takes longer than asked for.
+                let (mut i, began) = (0u32, std::time::Instant::now());
+                while let Err(mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(Duration::from_millis(i as u64 / 48 + 10).saturating_sub(began.elapsed())) {
                     let block: Vec<f32> = (0..480).map(|k| ((i + k) as f32 * 440.0 / 48000.0 * std::f32::consts::TAU).sin() * 0.5).collect();
                     h.take(&block, 1, Duration::from_millis(10), |x| x);
                     i += 480;

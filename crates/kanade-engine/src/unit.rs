@@ -31,6 +31,8 @@ pub enum Spec {
     Sampler(Arc<SamplerData>),
     SoundFont { bank: u8, program: u8 },
     Effect(Arc<EffectKind>),
+    /// The knobs of a patch.
+    Patch(Arc<kanade_core::Instrument>),
 }
 
 /// An instrument or an effect. Everything here runs on the audio thread: no waiting, no allocation.

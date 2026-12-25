@@ -9,6 +9,7 @@ pub mod jobs;
 pub mod kept;
 pub mod live;
 pub mod mapping;
+pub mod script;
 pub mod serve;
 pub mod settings;
 pub mod tools;
@@ -41,6 +42,8 @@ pub struct Studio {
     pub cores: cores::Cores,
     pub jobs: jobs::Jobs,
     pub kept: Arc<kept::Kept>,
+    /// Where the user's scripts are.
+    pub scripts: PathBuf,
     recovery: PathBuf,
     copied: Mutex<HashMap<SongId, u64>>,
     /// Proposals that wait for an answer.
@@ -83,7 +86,7 @@ pub fn home() -> PathBuf {
 impl Studio {
     pub fn new(home: &Path) -> Arc<Self> {
         let settings = Arc::new(Shelf::open(home.join("settings.json")));
-        let studio = Arc::new(Self { workspace: Workspace::new(home.join("samples")), cores: cores::Cores::new(settings.clone()), jobs: Default::default(), kept: Arc::new(kept::Kept::new(home.join("kept"), settings.clone())), settings, view: Mutex::default(), recordings: home.join("recordings"), live: Mutex::default(), recovery: home.join("recovery"), copied: Mutex::default(), facts: Mutex::default(), drafts: Mutex::default(), measured: Mutex::default() });
+        let studio = Arc::new(Self { workspace: Workspace::new(home.join("samples")), cores: cores::Cores::new(settings.clone()), jobs: Default::default(), kept: Arc::new(kept::Kept::new(home.join("kept"), settings.clone())), settings, view: Mutex::default(), recordings: home.join("recordings"), live: Mutex::default(), scripts: home.join("scripts"), recovery: home.join("recovery"), copied: Mutex::default(), facts: Mutex::default(), drafts: Mutex::default(), measured: Mutex::default() });
         let weak = Arc::downgrade(&studio);
         std::thread::spawn(move || {
             let (mut seen, mut failed) = Default::default();

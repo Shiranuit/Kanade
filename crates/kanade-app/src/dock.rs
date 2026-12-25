@@ -9,7 +9,7 @@ use crate::app::{App, Shown, Tab};
 use crate::look::*;
 use crate::{browser, collection, comments, helper, layers, mixer, roll, sound, timeline};
 
-pub const ALL: [Tab; 10] = [Tab::Playlist, Tab::Roll, Tab::Mixer, Tab::Sound, Tab::Layers, Tab::Browser, Tab::Collection, Tab::Helper, Tab::Comments, Tab::Versions];
+pub const ALL: [Tab; 11] = [Tab::Playlist, Tab::Roll, Tab::Mixer, Tab::Sound, Tab::Layers, Tab::Browser, Tab::Collection, Tab::Helper, Tab::Comments, Tab::Versions, Tab::Scripts];
 
 impl Tab {
     pub fn name(self) -> &'static str {
@@ -22,6 +22,7 @@ impl Tab {
             Self::Browser => "Browser",
             Self::Collection => "Collection",
             Self::Versions => "Versions",
+            Self::Scripts => "Scripts",
             Self::Helper => "Helper",
             Self::Comments => "Comments",
         }
@@ -34,6 +35,7 @@ impl Tab {
             Self::Sound => "What the chosen track sounds like (F7)",
             Self::Layers => "Groups of tracks, heard and exported as one (F8)",
             Self::Browser => "Instruments, effects and sounds to drag into the song",
+            Self::Scripts => "Small programs that work on the song: many changes at once, rhythms, curves, sounds of your own",
             Self::Versions => "What assistants propose, how the song was before, and alternatives for parts of it",
             Self::Collection => "Songs that belong together, and the melodies, sounds and styles they share",
             Self::Helper => "Ideas for chords, and a look over your notes",
@@ -139,6 +141,7 @@ fn draw(app: &mut App, ui: &mut Ui, t: Tab, s: &Shown) {
         Tab::Helper => helper::show(app, &mut c, rect, s),
         Tab::Comments => comments::show(app, &mut c, rect, s),
         Tab::Versions => crate::versions::show(app, &mut c, rect, s),
+        Tab::Scripts => crate::scripts::show(app, &mut c, rect, s),
     }
 }
 

@@ -157,18 +157,28 @@ pub struct Svf {
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-pub struct SvfRates(f32, f32, f32);
+pub struct SvfRates(f32, f32, f32, f32);
 
 impl SvfRates {
     pub fn new(hz: f32, resonance: f32, rate: f32) -> Self {
         let g = (PI * hz.clamp(16.0, rate * 0.45) / rate).tan();
         let k = 2.0 - 1.9 * resonance.clamp(0.0, 1.0);
         let a = 1.0 / (1.0 + g * (g + k));
-        Self(a, g * a, g * g * a)
+        Self(a, g * a, g * g * a, k)
     }
 }
 
 impl Svf {
+    /// What lies below, around and above the cutoff.
+    #[inline]
+    pub fn all(&mut self, r: &SvfRates, x: f32) -> [f32; 3] {
+        let v3 = x - self.s[1];
+        let v1 = r.0 * self.s[0] + r.1 * v3;
+        let v2 = self.s[1] + r.1 * self.s[0] + r.2 * v3;
+        self.s = [2.0 * v1 - self.s[0], 2.0 * v2 - self.s[1]];
+        if !(self.s[0] + self.s[1]).is_finite() { self.s = [0.0; 2] }
+        [v2, v1, x - r.3 * v1 - v2]
+    }
     #[inline]
     pub fn low(&mut self, r: &SvfRates, x: f32) -> f32 {
         let v3 = x - self.s[1];

@@ -19,6 +19,7 @@ mod layers;
 mod look;
 mod mixer;
 mod roll;
+mod scripts;
 mod sections;
 mod sound;
 mod timeline;

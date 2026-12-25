@@ -5,6 +5,7 @@ pub mod dsp;
 pub mod effects;
 pub mod instruments;
 pub mod mixer;
+pub mod patch;
 pub mod plan;
 pub mod player;
 mod stage;

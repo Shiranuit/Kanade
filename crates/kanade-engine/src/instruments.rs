@@ -8,7 +8,7 @@ use crate::dsp::{Env, EnvelopeRates, Svf, SvfRates, cubic, pace};
 use crate::sample::Sample;
 use crate::unit::{Context, Event, Queue, Spec, Unit};
 
-fn loudness(velocity: f32) -> f32 {
+pub(crate) fn loudness(velocity: f32) -> f32 {
     velocity.clamp(0.0, 1.0).powf(1.4)
 }
 
@@ -133,7 +133,7 @@ fn wrap(p: f32) -> f32 {
 
 /// One sample of a waveform, with its corners rounded so high notes stay clean.
 #[inline]
-fn wave(w: Wave, p: f32, step: f32) -> f32 {
+pub(crate) fn wave(w: Wave, p: f32, step: f32) -> f32 {
     let step = step.min(0.5);
     let blep = |t: f32| {
         if t < step {

@@ -198,6 +198,8 @@ pub enum Instrument {
     Sampler { zones: Vec<Zone>, #[serde(default)] envelope: Envelope },
     SoundFont { path: PathBuf, bank: u8, program: u8 },
     Plugin(PluginRef),
+    /// Put together from small parts.
+    Patch(crate::Patch),
 }
 
 impl Instrument {
@@ -215,6 +217,7 @@ impl Instrument {
             Self::Sampler { .. } => "Sampler",
             Self::SoundFont { .. } => "SoundFont",
             Self::Plugin(_) => "Plugin",
+            Self::Patch(_) => "Patch",
         }
     }
 }
@@ -382,6 +385,8 @@ pub enum EffectKind {
     /// Width 0 is mono, 1 unchanged, 2 very wide.
     Stereo { width: f32, mono_below_hz: f32 },
     Plugin(PluginRef),
+    /// Put together from small parts.
+    Patch(crate::Patch),
 }
 
 impl EffectKind {
@@ -396,6 +401,7 @@ impl EffectKind {
             Self::Chorus { .. } => "Chorus",
             Self::Stereo { .. } => "Stereo",
             Self::Plugin(p) => &p.name,
+            Self::Patch(p) => &p.name,
         }
     }
 

@@ -89,6 +89,12 @@ pub fn export_project(s: &Studio, p: &Project, r: &Recipe, path: &Path, overwrit
     export_all(s, p, r, path, overwrite, &mut progress)
 }
 
+/// The description as it is written: in Kanade's own form, or as a script turns it.
+fn words(s: &Studio, r: &Recipe, d: &serde_json::Value) -> Result<Vec<u8>> {
+    let d = match &r.shape { Some(n) => s.reshape(n, d)?, None => d.clone() };
+    Ok(match d { serde_json::Value::String(t) => t.into_bytes(), d => serde_json::to_vec_pretty(&d).unwrap_or_default() })
+}
+
 fn export_all(s: &Studio, p: &Project, r: &Recipe, path: &Path, overwrite: bool, progress: &mut (dyn FnMut(f32) -> bool + Send)) -> Result<String> {
     if let Some(n) = &r.each {
         let c = p.choices.iter().find(|c| c.name.eq_ignore_ascii_case(n)).ok_or_else(|| kanade_core::Error(format!("There are no alternatives for \"{n}\"")))?;
@@ -132,14 +138,14 @@ fn export_all(s: &Studio, p: &Project, r: &Recipe, path: &Path, overwrite: bool,
     let (mut t, mut parts) = (String::new(), vec![]);
     for (i, (x, f)) in all.iter().zip(&files).enumerate() {
         let own = Recipe { sections: false, loudness: None, part: Stretch::Beats { from: x.from, to: x.to }, ..r.clone() };
-        let (words, mut d) = write_part(s, p, &Recipe { describe: false, ..own }, f, overwrite, level, |y| progress((i as f32 + 1.0 + y) / steps))?;
+        let (words, mut d) = write_part(s, p, &Recipe { describe: false, shape: None, ..own }, f, overwrite, level, |y| progress((i as f32 + 1.0 + y) / steps))?;
         if let Some(o) = d.as_object_mut() { o.insert("section".into(), x.name.clone().into()); o.insert("role".into(), serde_json::json!(x.role)); }
         parts.push(d);
         let _ = writeln!(t, "{}: {words}", x.name);
     }
     if r.describe {
         let d = serde_json::json!({ "format": 1, "made_with": MADE_WITH, "name": p.name, "author": p.author, "orders": orders(p), "parts": parts, "tags": r.tags });
-        std::fs::write(&about, serde_json::to_vec_pretty(&d).unwrap_or_default())?;
+        std::fs::write(&about, words(s, r, &d)?)?;
         let _ = writeln!(t, "Description: {}", about.display());
     }
     Ok(t)
@@ -352,7 +358,7 @@ fn write_part(s: &Studio, p: &Project, r: &Recipe, path: &Path, overwrite: bool,
             "tags": r.tags,
         })
     };
-    if r.describe { std::fs::write(&about, serde_json::to_vec_pretty(&d).unwrap_or_default())? }
+    if r.describe { std::fs::write(&about, words(s, r, &d)?)? }
 
     // --- what was done, in words
     let seconds = files.first().map_or(0.0, |f| f.samples as f64 / rate as f64);

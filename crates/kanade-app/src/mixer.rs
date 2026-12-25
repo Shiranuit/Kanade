@@ -238,7 +238,11 @@ fn sends(app: &mut App, ui: &mut Ui, r: Rect, m: &Track, s: &Shown) {
     }
 }
 
-type Knob<'a> = (&'static str, &'a mut f32, Range);
+type Knob<'a> = (&'a str, &'a mut f32, Range);
+
+pub fn patch_knobs(x: &mut kanade_core::Patch) -> Vec<Knob<'_>> {
+    x.knobs.iter_mut().map(|k| { let r = Range::new(k.low, k.high, k.value, write_plain); (k.name.as_str(), &mut k.value, r) }).collect()
+}
 
 /// The knobs of each built-in effect.
 fn knobs(kind: &mut EffectKind) -> Vec<Knob<'_>> {
@@ -246,6 +250,7 @@ fn knobs(kind: &mut EffectKind) -> Vec<Knob<'_>> {
     fn beats(v: f32) -> String { format!("{v:.2} beats") }
     match kind {
         EffectKind::Eq { .. } | EffectKind::Plugin(_) => vec![],
+        EffectKind::Patch(x) => patch_knobs(x),
         EffectKind::Compressor { threshold_db, ratio: x, attack_ms, release_ms, knee_db, makeup_db } => vec![
             ("Threshold", threshold_db, Range::new(-60.0, 0.0, -18.0, write_db)),
             ("Ratio", x, Range::log(1.0, 20.0, 3.0, ratio)),
@@ -301,6 +306,7 @@ fn effect(app: &mut App, ui: &mut Ui, r: Rect, e: &Effect, m: &Owner, c: Color32
         let cell = Rect::from_min_size(body.min + vec2((i % across) as f32 * 78.0, (i / across) as f32 * 88.0), vec2(74.0, 84.0));
         changed |= named_knob(ui, ("fx", e.id, i), cell, name, value, &range, c).changed();
     }
+    if let EffectKind::Patch(x) = &*e.kind && button(ui, Rect::from_min_size(pos2(foot.right() - 150.0, foot.top() + 2.0), vec2(78.0, 22.0)), "patch", "Parts...", Kind::Ghost, 11.5).on_hover_text("See and change how it is made").clicked() { crate::scripts::write(app, e.id, x) }
     if let EffectKind::Delay { ping_pong, .. } = &mut kind {
         ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_size(body.min + vec2(244.0, 28.0), vec2(150.0, 26.0))), |ui| changed |= ui.checkbox(ping_pong, "Left and right").changed());
     }

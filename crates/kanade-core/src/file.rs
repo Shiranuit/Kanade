@@ -60,6 +60,33 @@ pub fn each_path(p: &mut Project, mut f: impl FnMut(&mut PathBuf)) {
     }
 }
 
+/// Looks whether a song that was written by hand holds together.
+pub fn valid(p: &Project) -> Result<()> {
+    let mut ids = std::collections::HashSet::new();
+    let all = p.tracks.iter().map(|t| t.id).chain(p.patterns.iter().map(|q| q.id)).chain(p.clips.iter().map(|c| c.id)).chain(p.layers.iter().map(|l| l.id)).chain(p.effects().map(|e| e.id));
+    for id in all { if !ids.insert(id) { return fail(format!("The number {id} is used twice")) } }
+    if ids.iter().any(|i| *i >= p.next_id) { return fail("`next_id` must be above all numbers in use") }
+    if !p.track(crate::MASTER).is_ok_and(|t| t.is_bus() && t.output.is_none()) { return fail("The master track is missing, or it is no shared track") }
+    if p.beats_per_bar == 0 || p.tempo.is_empty() || p.tempo[0].beat != 0.0 || p.tempo.iter().any(|t| !(10.0..=999.0).contains(&t.bpm)) || p.tempo.windows(2).any(|w| w[1].beat <= w[0].beat) { return fail("The tempo must begin at beat 0, rise in beats, and lie between 10 and 999") }
+    for t in &p.tracks {
+        for to in t.output.iter().chain(t.sends.iter().map(|s| &s.to)) {
+            if !p.track(*to)?.is_bus() { return fail(format!("{} sends sound to a track that is not shared", t.name)) }
+            if p.would_loop(t.id, *to) { return fail(format!("Sound would run in a circle from {}", t.name)) }
+        }
+        if let Some(Instrument::Patch(x)) = t.instrument().map(|i| &**i) { x.program(false)?; }
+    }
+    for e in p.effects() { if let EffectKind::Patch(x) = &*e.kind { x.program(true)?; } }
+    for q in &p.patterns {
+        if !(q.length > 0.0 && q.length < 1e6) || q.notes.iter().any(|n| !(n.start >= 0.0 && n.start < 1e6 && n.length > 0.0 && n.length < 1e6 && n.pitch < 128 && (1..128).contains(&n.velocity))) { return fail(format!("The pattern {} has a note that is out of range", q.name)) }
+    }
+    for c in &p.clips {
+        if !(c.start >= 0.0 && c.start < 1e6 && c.length > 0.0 && c.length < 1e6 && c.offset >= 0.0) { return fail(format!("The clip {} lies outside the song", c.id)) }
+        p.track(c.track)?;
+        if let Some(q) = c.pattern() { p.pattern(q)?; }
+    }
+    Ok(())
+}
+
 /// A version, as it is listed in the file.
 #[derive(serde::Serialize, serde::Deserialize)]
 struct Kept {
