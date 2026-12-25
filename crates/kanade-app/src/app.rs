@@ -24,6 +24,7 @@ pub enum Tab {
     Browser,
     Helper,
     Comments,
+    Layers,
 }
 
 /// Which part of the window Delete, Ctrl+A and the like act on.
@@ -416,6 +417,7 @@ impl App {
                 Panel::Playlist => Tab::Playlist,
                 Panel::Browser => Tab::Browser,
                 Panel::Comments => Tab::Comments,
+                Panel::Layers => Tab::Layers,
             }).or(v.tab);
         }
     }
@@ -583,7 +585,7 @@ impl App {
         let (play, start, redo, undo) = (hit(none, egui::Key::Space), hit(none, egui::Key::Home), hit(ctrl | shift, egui::Key::Z) || hit(ctrl, egui::Key::Y), hit(ctrl, egui::Key::Z));
         let (save_as, save, open, new, export, close) = (hit(ctrl | shift, egui::Key::S), hit(ctrl, egui::Key::S), hit(ctrl, egui::Key::O), hit(ctrl, egui::Key::N), hit(ctrl, egui::Key::E), hit(ctrl, egui::Key::W));
         let settings = hit(ctrl, egui::Key::Comma);
-        let tab = [(egui::Key::F5, Tab::Roll), (egui::Key::F6, Tab::Mixer), (egui::Key::F7, Tab::Sound)].into_iter().find(|x| hit(none, x.0)).map(|x| x.1);
+        let tab = [(egui::Key::F5, Tab::Roll), (egui::Key::F6, Tab::Mixer), (egui::Key::F7, Tab::Sound), (egui::Key::F8, Tab::Layers)].into_iter().find(|x| hit(none, x.0)).map(|x| x.1);
         if play { self.play_or_stop(s) }
         if start { s.live.seek(0.0) }
         if undo { self.undo(s) }
@@ -1008,6 +1010,7 @@ impl App {
                 match word {
                     "roll" => v.tab = Some(Tab::Roll),
                     "mixer" => v.tab = Some(Tab::Mixer),
+                    "layers" => v.tab = Some(Tab::Layers),
                     "comments" => v.tab = Some(Tab::Comments),
                     "helper" => v.tab = Some(Tab::Helper),
                     "out" => self.layout.take_out(Tab::Mixer),

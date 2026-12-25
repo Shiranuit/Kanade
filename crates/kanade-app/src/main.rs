@@ -14,6 +14,7 @@ mod dock;
 mod files;
 mod embed;
 mod helper;
+mod layers;
 mod look;
 mod mixer;
 mod roll;

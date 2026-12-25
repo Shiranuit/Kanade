@@ -273,3 +273,57 @@ fn an_agent_cuts_sounds_and_answers_comments() {
     assert_eq!(kept.comments, studio.song(song as u32).unwrap().project().comments);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// What is in a sound file, side after side.
+fn read(path: &std::path::Path) -> [Vec<f32>; 2] {
+    let s = kanade_engine::Sample::read(path).unwrap();
+    [s.left.to_vec(), s.right.to_vec()]
+}
+
+#[test]
+fn layers_add_up_to_the_song_and_loop_exactly() {
+    let (channel, dir, studio) = setup("layers");
+    serve::start(studio.clone(), channel.clone()).unwrap();
+    let mut a = Agent::new(&channel, "Layers");
+    let text = a.ok("song_create", json!({"name": "Umi", "bpm": 97, "key": "D minor"}));
+    let song: u64 = text.split_whitespace().nth(1).unwrap().parse().unwrap();
+    for (name, layer) in [("Lead", "Melody"), ("Bass", "Low"), ("Drone", "")] {
+        a.ok("track_add", json!({"song": song, "name": name, "kind": "synth", "settings": {"wave": "sine", "amp": {"release": 0.6}}, "gain_db": -9, "layer": layer}));
+    }
+    a.ok("pattern_write", json!({"song": song, "parts": [
+        {"pattern": "L", "track": "Lead", "melody": "D5:1.5 E5:.5 F5:2 | A5 G5:1 D5"},
+        {"pattern": "B", "track": "Bass", "melody": "D3:4 | C3:4"}, {"pattern": "D", "track": "Drone", "melody": "A3:8"}]}));
+    a.ok("track_add", json!({"song": song, "name": "Hall", "kind": "shared"}));
+    a.ok("effect_add", json!({"song": song, "track": "Hall", "effect": "reverb", "settings": {"size": 1.5}}));
+    for t in ["Lead", "Bass"] { a.ok("track_change", json!({"song": song, "track": t, "sends": [{"to": "Hall", "gain_db": -6}]})); }
+    let t = a.ok("layer_change", json!({"song": song, "layer": "low", "gain_db": -4, "needed": true}));
+    assert!(t.contains("Low holds Bass"), "{t}");
+    assert!(a.no("layer_change", json!({"song": song, "layer": "Low", "tracks": ["Hall"]})).contains("shared"));
+    a.ok("song_change", json!({"song": song, "markers": [{"beat": 0, "name": "A"}, {"beat": 4, "name": "B"}]}));
+
+    let file = dir.join("loop.wav");
+    a.ok("export", json!({"song": song, "path": file, "bits": 32, "echo": "over_start", "layers": true, "description": true, "tags": ["calm"], "save_as": "Loops"}));
+    let body = (8.0 * 60.0 / 97.0 * 48000.0f64).round() as usize;
+    let (mix, parts) = (read(&file), ["Melody", "Low", "Rest"].map(|n| read(&dir.join(format!("loop - {n}.wav")))));
+    for x in parts.iter().chain([&mix]) { assert_eq!([x[0].len(), x[1].len()], [body; 2], "exactly eight beats") }
+    let worst = (0..body).flat_map(|i| [0, 1].map(|s| (mix[s][i] - parts.iter().map(|p| p[s][i]).sum::<f32>()).abs())).fold(0.0, f32::max);
+    assert!(worst < 1e-4, "the layers together are the song: {worst}");
+    // From the end back to the beginning, the wave goes on as smoothly as elsewhere.
+    let step = |x: &[f32], i: usize| (x[(i + 1) % body] - x[i]).abs();
+    let usual = (0..body - 1).map(|i| step(&mix[0], i)).fold(0.0, f32::max);
+    assert!(step(&mix[0], body - 1) <= usual, "{} at the seam, {usual} elsewhere", step(&mix[0], body - 1));
+    let d: Value = serde_json::from_slice(&std::fs::read(dir.join("loop.json")).unwrap()).unwrap();
+    assert_eq!((d["samples"].as_u64(), d["bars"].as_f64(), d["tags"][0].as_str(), d["sections"][1]["bar"].as_f64()), (Some(body as u64), Some(2.0), Some("calm"), Some(2.0)), "{d:#}");
+    assert!(d["files"].as_array().unwrap().iter().any(|f| f["name"] == "Low" && f["needed"] == true && f["holds"] == "layer"));
+
+    // The echo beside the loop, with everything as the recipe says otherwise.
+    assert!(a.no("export", json!({"song": song, "recipe": "loops"})).contains("exists"));
+    let t = a.ok("export", json!({"song": song, "recipe": "Loops", "path": dir.join("cut.wav"), "echo": "own_file"}));
+    assert!(t.contains("Echoes: Umi, Melody, Low"), "{t}");
+    let (cut, echo) = (read(&dir.join("cut.wav")), read(&dir.join("cut (echo).wav")));
+    let fold: f32 = (0..body).map(|i| (cut[0][i] + echo[0].get(i).unwrap_or(&0.0) - mix[0][i]).abs()).fold(0.0, f32::max);
+    assert!(cut[0].len() == body && fold < 1e-4, "the echo laid over the start is the loop: {fold}");
+    a.ok("song_change", json!({"song": song, "remove_recipe": "loops"}));
+    drop(a);
+    std::fs::remove_dir_all(dir).unwrap();
+}

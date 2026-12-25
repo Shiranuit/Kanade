@@ -128,7 +128,7 @@ pub fn others(app: &mut App, s: &Shown, q: &Pattern) -> Vec<(Id, Note)> {
     let here = |c: &&kanade_core::Clip| c.pattern() == Some(q.id);
     let Some(c) = s.p.clips.iter().filter(here).find(|c| chosen.contains(&c.id)).or_else(|| s.p.clips.iter().find(here)) else { return vec![] };
     let from = c.start - c.offset;
-    let mute = |t: Id| s.p.track(t).is_ok_and(|t| t.mute);
+    let mute = |t: Id| s.p.track(t).is_ok_and(|t| s.p.is_muted(t));
     s.notes.iter().filter(|(t, n)| Some(*t) != track && n.end() > from && n.start < from + q.length && !mute(*t)).map(|(t, n)| (*t, Note { start: n.start - from, ..*n })).collect()
 }
 

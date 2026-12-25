@@ -5,8 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 
 use eframe::egui::*;
-use kanade_core::{Id, SongId};
-use kanade_studio::tools::{self, Export};
+use kanade_core::{Echo, Id, Recipe, SongId, Stretch};
 
 use crate::files::FileDialog;
 use crate::app::{App, Shown};
@@ -14,6 +13,7 @@ use crate::look::*;
 
 pub enum Rename {
     Track(Id, String),
+    Layer(Id, String),
     Pattern(Id, String),
     Marker(f64, String),
 }
@@ -34,15 +34,10 @@ pub struct Dialogs {
 }
 
 struct Exporting {
-    kind: usize,
-    quality: f32,
-    bits: u8,
-    rate: u32,
-    loud: bool,
-    loudness: f64,
-    part: bool,
-    seamless: bool,
-    stems: bool,
+    /// What the dialog shows, kept or not.
+    r: Recipe,
+    /// The name being given to it.
+    keep: Option<String>,
     /// The button was pressed.
     go: bool,
     progress: Arc<AtomicU32>,
@@ -57,7 +52,8 @@ impl Dialogs {
     }
     pub fn start_export(&mut self, s: &Shown) {
         if self.export.is_none() {
-            self.export = Some(Exporting { kind: 0, quality: 0.8, bits: 24, rate: 48000, loud: false, loudness: -14.0, part: s.p.loop_range.is_some(), seamless: false, stems: false, go: false, progress: Default::default(), stop: Default::default(), running: false, result: None });
+            let r = s.p.recipes.first().cloned().unwrap_or(Recipe { quality: 0.8, part: if s.p.loop_range.is_some() { Stretch::Loop } else { Stretch::Whole }, ..Default::default() });
+            self.export = Some(Exporting { r, keep: None, go: false, progress: Default::default(), stop: Default::default(), running: false, result: None });
         }
     }
     #[cfg(test)]
@@ -247,7 +243,7 @@ fn assistants_page(app: &mut App, ui: &mut Ui) {
 
 fn keys_page(ui: &mut Ui) {
     const KEYS: [(&str, &[(&str, &str)]); 4] = [
-        ("Everywhere", &[("Space", "Play or stop"), ("Ctrl+Z, Ctrl+Y", "Undo, redo"), ("Ctrl+S", "Save"), ("F5, F6, F7", "Piano roll, mixer, sound")]),
+        ("Everywhere", &[("Space", "Play or stop"), ("Ctrl+Z, Ctrl+Y", "Undo, redo"), ("Ctrl+S", "Save"), ("F5, F6, F7, F8", "Piano roll, mixer, sound, layers")]),
         ("On the song", &[("Double-click", "Add a part, or open one"), ("C", "Cut the clip under the mouse"), ("Drag an edge", "Shorten or lengthen a clip"), ("Shift+drag", "Choose a stretch, to comment on it or cut it out"), ("M", "Mute the chosen clips"), ("Delete", "Remove them"), ("Alt+wheel", "Taller or flatter tracks")]),
         ("In the piano roll", &[("Click", "Add a note"), ("Right-click", "Remove a note"), ("Ctrl+drag", "Choose notes"), ("Arrow up, down", "Move them by one key, with Shift by an octave")]),
         ("On knobs and sliders", &[("Drag up or down", "Change it, with Shift more finely"), ("Double-click", "Back to where it started"), ("Right-click", "Type a value")]),
@@ -267,6 +263,7 @@ fn rename(app: &mut App, ui: &Ui, s: &Shown) {
     let Some(mut r) = app.dialogs.rename.take() else { return };
     let (title, text) = match &mut r {
         Rename::Track(_, x) => ("Track", x),
+        Rename::Layer(_, x) => ("Layer", x),
         Rename::Pattern(_, x) => ("Pattern", x),
         Rename::Marker(_, x) => ("Marker", x),
     };
@@ -292,6 +289,7 @@ fn rename(app: &mut App, ui: &Ui, s: &Shown) {
     if ok {
         app.edit(s, "Rename", |p| {
             match &r {
+                Rename::Layer(i, x) => p.layer_mut(*i)?.name = x.clone(),
                 Rename::Track(i, x) => p.track_mut(*i)?.name = x.clone(),
                 Rename::Pattern(i, x) => p.pattern_mut(*i)?.name = x.clone(),
                 Rename::Marker(at, x) => if let Some(m) = p.markers.iter_mut().find(|m| m.beat == *at) { m.name = x.clone() },
@@ -330,43 +328,86 @@ fn export(app: &mut App, ui: &Ui, s: &Shown) {
     let Some(mut x) = app.dialogs.export.take() else { return };
     let (mut go, mut no) = (std::mem::take(&mut x.go), false);
     let t = th();
-    let outside = modal(ui, "export", 460.0, |ui| {
-        ui.heading(format!("Export \"{}\"", s.p.name));
+    let kind = |r: &Recipe| KINDS.iter().position(|k| k.1 == r.ending).unwrap_or(0);
+    let outside = modal(ui, "export", 500.0, |ui| {
+        ui.horizontal(|ui| {
+            ui.heading(format!("Export \"{}\"", s.p.name));
+            ui.allocate_ui_with_layout(vec2(ui.available_width(), 28.0), Layout::right_to_left(Align::Center), |ui| if !s.p.recipes.is_empty() {
+                let kept = s.p.recipes.iter().any(|r| r.name == x.r.name);
+                ComboBox::from_id_salt("recipe").selected_text(if kept { x.r.name.as_str() } else { "Recipes" }).show_ui(ui, |ui| for r in &s.p.recipes {
+                    if ui.selectable_label(x.r.name == r.name, &r.name).clicked() { x.r = r.clone() }
+                }).response.on_hover_text("Choices you kept for this song");
+            });
+        });
         ui.add_space(8.0);
         ui.add_enabled_ui(!x.running, |ui| {
+            let r = &mut x.r;
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
-                for (i, k) in KINDS.iter().enumerate() {
-                    if ui.add_sized([86.0, 32.0], Button::selectable(x.kind == i, k.0)).clicked() { x.kind = i }
-                }
+                for k in &KINDS { if ui.add_sized([94.0, 32.0], Button::selectable(r.ending == k.1, k.0)).clicked() { r.ending = k.1.into() } }
             });
-            ui.label(RichText::new(KINDS[x.kind].2).color(t.dim).size(12.5));
+            let k = kind(r);
+            ui.label(RichText::new(KINDS[k].2).color(t.dim).size(12.5));
             ui.add_space(6.0);
             Grid::new("export").num_columns(2).spacing(vec2(16.0, 10.0)).show(ui, |ui| {
-                if x.kind < 2 {
+                ui.label("Write");
+                ui.vertical(|ui| {
+                    ui.checkbox(&mut r.mix, "The whole song");
+                    ui.add_enabled(!s.p.layers.is_empty(), Checkbox::new(&mut r.layers, "Each layer as its own file")).on_hover_text("With its share of shared echoes. All files start together and are equally long, so that they fit exactly").on_disabled_hover_text("Group tracks into layers first, in the Layers panel");
+                    if r.layers { ui.indent("master", |ui| ui.checkbox(&mut r.master, "Through the effects of Master").on_hover_text("Without them, the layers add up exactly to the song before those effects")); }
+                    ui.checkbox(&mut r.tracks, "Each track as its own file");
+                    ui.checkbox(&mut r.describe, "A description for programs").on_hover_text("A .json file with tempo, key, exact lengths, sections, files and loudness");
+                });
+                if s.p.layers.is_empty() { r.layers = false }
+                ui.end_row();
+                if r.describe {
+                    ui.label("Tags").on_hover_text("Free words for the description, with commas between them");
+                    let mut text = r.tags.join(", ");
+                    if ui.add(TextEdit::singleline(&mut text).hint_text("calm, night").desired_width(260.0)).changed() { r.tags = text.split(',').map(|w| w.trim_start().to_owned()).collect() }
+                    ui.end_row();
+                }
+                ui.label("Part");
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut r.part, Stretch::Whole, "All of it");
+                    let part = ui.add_enabled(s.p.loop_range.is_some(), Button::selectable(r.part == Stretch::Loop, "The looped part"));
+                    if part.clicked() { r.part = Stretch::Loop }
+                    part.on_disabled_hover_text("Drag over the bar numbers of the song to loop a part");
+                    if let Stretch::Beats { from, to } = r.part { let bar = s.p.beats_per_bar as f64; let _ = ui.selectable_label(true, format!("Bars {:.0} to {:.0}", from / bar + 1.0, to / bar)); }
+                });
+                if s.p.loop_range.is_none() && r.part == Stretch::Loop { r.part = Stretch::Whole }
+                ui.end_row();
+                ui.label("At the end");
+                if k < 3 { ComboBox::from_id_salt("echo").width(260.0).selected_text(match r.echo { Echo::Keep => "Let it ring out", Echo::OverStart => "Repeat without a seam", Echo::OwnFile => "Stop on the beat, echo in its own file" }).show_ui(ui, |ui| {
+                    ui.selectable_value(&mut r.echo, Echo::Keep, "Let it ring out");
+                    ui.selectable_value(&mut r.echo, Echo::OverStart, "Repeat without a seam").on_hover_text("Echoes at the end ring over the start");
+                    ui.selectable_value(&mut r.echo, Echo::OwnFile, "Stop on the beat, echo in its own file").on_hover_text("For programs that let the echo ring while something else begins");
+                }); } else {
+                    ui.label(RichText::new("Rings out. These formats cannot repeat without a gap").color(t.dim));
+                    r.echo = Echo::Keep;
+                }
+                ui.end_row();
+                if k < 2 {
                     ui.label("Bits");
-                    ui.horizontal(|ui| for b in if x.kind == 0 { &[16u8, 24, 32][..] } else { &[16, 24] } { ui.selectable_value(&mut x.bits, *b, format!("{b}")); });
-                    if x.kind == 1 && x.bits == 32 { x.bits = 24 }
+                    ui.horizontal(|ui| for b in if k == 0 { &[16u8, 24, 32][..] } else { &[16, 24] } { ui.selectable_value(&mut r.bits, *b, format!("{b}")); });
+                    if k == 1 && r.bits == 32 { r.bits = 24 }
                 } else {
                     ui.label("Quality");
-                    ui.add(Slider::new(&mut x.quality, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0} %", v * 100.0)));
+                    ui.add(Slider::new(&mut r.quality, 0.0..=1.0).custom_formatter(|v, _| format!("{:.0} %", v * 100.0)));
                 }
                 ui.end_row();
                 ui.label("Samples per second");
-                ui.horizontal(|ui| for r in if x.kind < 3 { &[44100u32, 48000, 96000][..] } else { &[44100, 48000] } { ui.selectable_value(&mut x.rate, *r, format!("{:.1}k", *r as f32 / 1000.0)); });
-                if x.kind >= 3 && x.rate > 48000 { x.rate = 48000 }
+                ui.horizontal(|ui| for v in if k < 3 { &[44100u32, 48000, 96000][..] } else { &[44100, 48000] } { ui.selectable_value(&mut r.rate, *v, format!("{:.1}k", *v as f32 / 1000.0)); });
+                if k >= 3 && r.rate > 48000 { r.rate = 48000 }
                 ui.end_row();
                 ui.label("Loudness");
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut x.loud, "Bring to");
-                    ui.add_enabled(x.loud, DragValue::new(&mut x.loudness).range(-36.0..=-6.0).speed(0.1).max_decimals(1).suffix(" LUFS")).on_hover_text("-14 suits streaming, -18 suits music in games");
+                    let (mut on, mut l) = (r.loudness.is_some(), r.loudness.unwrap_or(-14.0));
+                    ui.checkbox(&mut on, "Bring to");
+                    ui.add_enabled(on, DragValue::new(&mut l).range(-36.0..=-6.0).speed(0.1).max_decimals(1).suffix(" LUFS")).on_hover_text("-14 suits streaming, -18 suits music in games. Separate files change by as much as the song does");
+                    r.loudness = on.then_some(l);
                 });
                 ui.end_row();
             });
-            ui.add_space(4.0);
-            if s.p.loop_range.is_some() { ui.checkbox(&mut x.part, "Only the looped part"); }
-            ui.add_enabled(x.kind < 3, Checkbox::new(&mut x.seamless, "Repeats without a seam")).on_hover_text("Echoes at the end ring over the start").on_disabled_hover_text("MP3 and M4A always add a short silence");
-            ui.checkbox(&mut x.stems, "Also every track as its own file");
         });
         if x.running {
             ui.add_space(8.0);
@@ -380,12 +421,34 @@ fn export(app: &mut App, ui: &Ui, s: &Shown) {
                 ScrollArea::vertical().max_height(150.0).show(ui, |ui| ui.label(RichText::new(r).size(12.5).color(t.dim)));
             });
         }
+        if let Some(name) = &mut x.keep {
+            ui.add_space(8.0);
+            let mut done = false;
+            ui.horizontal(|ui| {
+                let e = ui.add(TextEdit::singleline(name).hint_text("Name of the recipe").desired_width(260.0));
+                done = ui.button("Keep").clicked() || e.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            });
+            let name = name.trim().to_owned();
+            if done && !name.is_empty() {
+                x.r.name = name.clone();
+                let r = x.r.clone();
+                app.edit(s, "Keep an export recipe", |p| { match p.recipes.iter_mut().find(|q| q.name == name) { Some(q) => *q = r, None => p.recipes.push(r) } Ok(()) });
+                x.keep = None;
+            }
+        }
         row(ui, |ui| {
             if x.running {
                 if plain(ui, "Stop") { x.stop.store(true, Relaxed) }
             } else {
-                go |= accent(ui, "Export...");
+                ui.add_enabled_ui(x.r.mix || x.r.layers || x.r.tracks, |ui| go |= accent(ui, "Export..."));
                 no = plain(ui, "Close");
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                    if x.keep.is_none() && ui.button("Keep as a recipe...").on_hover_text("Remember these choices with the song, for you and your assistant").clicked() { x.keep = Some(x.r.name.clone()) }
+                    if s.p.recipes.iter().any(|r| r.name == x.r.name) && ui.button("Forget").on_hover_text("Remove this recipe from the song").clicked() {
+                        let name = std::mem::take(&mut x.r.name);
+                        app.edit(s, "Forget an export recipe", |p| { p.recipes.retain(|r| r.name != name); Ok(()) });
+                    }
+                });
             }
         });
     });
@@ -395,25 +458,19 @@ fn export(app: &mut App, ui: &Ui, s: &Shown) {
     }
     if no || outside { return }
     if go {
-        let kind = KINDS[x.kind];
-        let range = if x.part { s.p.loop_range } else { None };
-        let mut order = Export { song: s.id, path: PathBuf::new(), from: range.map(|r| r.0), to: range.map(|r| r.1), rate: Some(x.rate), bits: (x.kind < 2).then_some(x.bits), quality: Some(x.quality), loudness: x.loud.then_some(x.loudness), seamless_loop: x.seamless && x.kind < 3, stems: x.stems, overwrite: true };
+        x.r.tags.retain(|w| !w.trim().is_empty());
+        let (r, kind) = (x.r.clone(), KINDS[kind(&x.r)]);
         x.running = true;
         x.result = None;
         x.stop.store(false, Relaxed);
         x.progress.store(0, Relaxed);
-        let (studio, name, progress, stop) = (app.studio.clone(), s.p.name.clone(), x.progress.clone(), x.stop.clone());
+        let (studio, id, name, progress, stop) = (app.studio.clone(), s.id, s.p.name.clone(), x.progress.clone(), x.stop.clone());
         app.work("Exporting", move || {
             // The file dialog itself asks before replacing a file.
-            let safe: String = name.chars().filter(|c| !"\\/:*?\"<>|".contains(*c)).collect();
-            let r = match FileDialog::new().add_filter(kind.0, &[kind.1]).set_file_name(format!("{safe}.{}", kind.1)).save_file() {
-                Some(f) => {
-                    order.path = f.with_extension(kind.1);
-                    tools::export(&studio, &order, |v| { progress.store((v * 1000.0) as u32, Relaxed); !stop.load(Relaxed) }).unwrap_or_else(|e| e.0)
-                }
+            Ok(match FileDialog::new().add_filter(kind.0, &[kind.1]).set_file_name(format!("{}.{}", kanade_studio::export::safe(&name), kind.1)).save_file() {
+                Some(f) => kanade_studio::export::export(&studio, id, &r, &f.with_extension(kind.1), true, |v| { progress.store((v * 1000.0) as u32, Relaxed); !stop.load(Relaxed) }).unwrap_or_else(|e| e.0),
                 None => String::new(),
-            };
-            Ok(r)
+            })
         }, |app, text| {
             if let Some(x) = &mut app.dialogs.export { (x.running, x.result) = (false, (!text.is_empty()).then_some(text)) }
         });

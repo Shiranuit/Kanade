@@ -10,6 +10,8 @@ pub struct Request {
     pub rate: u32,
     /// In beats. The whole song when empty.
     pub range: Option<(f64, f64)>,
+    /// Where the whole song ends, if that is later than its last clip.
+    pub end: Option<f64>,
     /// The most seconds to wait for echoes to fade after the end.
     pub tail: f64,
     /// Also keep each of these mixer tracks on its own.
@@ -18,7 +20,7 @@ pub struct Request {
 
 impl Default for Request {
     fn default() -> Self {
-        Self { rate: 48000, range: None, tail: 10.0, stems: vec![] }
+        Self { rate: 48000, range: None, end: None, tail: 10.0, stems: vec![] }
     }
 }
 
@@ -37,7 +39,7 @@ pub fn render(project: &Project, host: Box<dyn Host>, request: &Request, mut pro
     let mut p = project.clone();
     p.loop_range = None;
     let clock = p.clock();
-    let (from, to) = request.range.unwrap_or((0.0, p.end()));
+    let (from, to) = request.range.unwrap_or((0.0, request.end.unwrap_or(0.0).max(p.end())));
     if !(to > from) {
         return fail("There is nothing to export: the song has no clips");
     }

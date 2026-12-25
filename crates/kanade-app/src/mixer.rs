@@ -75,6 +75,7 @@ fn strip(app: &mut App, ui: &mut Ui, r: Rect, m: &Track, s: &Shown) {
     if whole.double_clicked() { app.dialogs.rename = Some(Rename::Track(m.id, m.name.clone())) }
     whole.context_menu(|ui| {
         if ui.button("Rename...").clicked() { app.dialogs.rename = Some(Rename::Track(m.id, m.name.clone())); ui.close(); }
+        if !m.is_bus() { crate::layers::menu(app, ui, s, m) }
         if m.id != MASTER && ui.button("Remove").clicked() { app.edit(s, "Remove a track", |p| p.remove_track(m.id)); ui.close(); }
     });
     if whole.dnd_hover_payload::<Gift>().is_some_and(|g| matches!(*g, Gift::Effect(..))) { p.rect_stroke(r, 9.0, Stroke::new(2.0, t.accent), StrokeKind::Inside); }

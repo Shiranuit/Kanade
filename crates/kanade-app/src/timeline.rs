@@ -296,13 +296,13 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
     // --- clips
     let chosen = app.view(s).clips.clone();
     let mut hits: Vec<(Rect, &Clip)> = vec![];
-    let single = s.p.tracks.iter().any(|t| t.solo);
+    let single = s.p.tracks.iter().any(|t| s.p.is_solo(t));
     for c in &s.p.clips {
         let r = place(c);
         if !r.intersects(lanes) { continue; }
         hits.push((r, c));
         let track = s.p.track(c.track).ok();
-        let silent = c.mute || track.is_some_and(|t| t.mute || (single && !t.solo));
+        let silent = c.mute || track.is_some_and(|t| s.p.is_muted(t) || (single && !s.p.is_solo(t)));
         draw_clip(app, &p, s, c, r, silent, chosen.contains(&c.id), scale);
     }
 
@@ -559,9 +559,13 @@ fn draw_heads(app: &mut App, ui: &mut Ui, heads: Rect, rect: Rect, s: &Shown, to
         let small = row < 42.0;
         let y = if small { r.center().y } else { r.top() + row * 0.29 };
         let kind = match &k.source { Source::Instrument(i) => match &**i { kanade_core::Instrument::Plugin(x) => x.name.clone(), i => i.kind().to_string() }, _ => "recordings".into() };
-        let name = label(&p, &k.name, pos2(r.left() + 16.0, y), Align2::LEFT_CENTER, 13.0, true, if k.mute { t.faint } else { t.text }, if small { HEAD - 78.0 } else { HEAD - 60.0 });
+        let name = label(&p, &k.name, pos2(r.left() + 16.0, y), Align2::LEFT_CENTER, 13.0, true, if s.p.is_muted(k) { t.faint } else { t.text }, if small { HEAD - 78.0 } else { HEAD - 60.0 });
         let room = r.right() - name.right() - 16.0;
-        if !small && room > 34.0 && !kind.eq_ignore_ascii_case(&k.name) { label(&p, &kind, pos2(r.right() - 8.0, y), Align2::RIGHT_CENTER, 10.0, false, t.faint, room); }
+        match k.layer.and_then(|l| s.p.layer(l).ok()) {
+            Some(l) if !small && room > 24.0 => { label(&p, &l.name, pos2(r.right() - 8.0, y), Align2::RIGHT_CENTER, 10.0, true, mix(col(l.color), t.panel, 0.1), room); }
+            None if !small && room > 34.0 && !kind.eq_ignore_ascii_case(&k.name) => { label(&p, &kind, pos2(r.right() - 8.0, y), Align2::RIGHT_CENTER, 10.0, false, t.faint, room); }
+            _ => {}
+        }
         let base = if small { pos2(r.right() - 56.0, r.center().y - 9.0) } else { pos2(r.left() + 16.0, r.top() + row * 0.52) };
         if switch(&ui, Rect::from_min_size(base, vec2(22.0, 18.0)), ("m", k.id), "M", k.mute, t.accent).on_hover_text("Mute").clicked() {
             app.edit(s, "Mute a track", |p| { let x = p.track_mut(k.id)?; x.mute = !x.mute; Ok(()) });
@@ -581,6 +585,7 @@ fn draw_heads(app: &mut App, ui: &mut Ui, heads: Rect, rect: Rect, s: &Shown, to
         whole.context_menu(|ui| {
             if ui.button("Rename...").clicked() { app.dialogs.rename = Some(Rename::Track(k.id, k.name.clone())); ui.close(); }
             if k.instrument().is_some() { ui.menu_button("Change sound", |ui| sound::choices(app, ui, s, Some(k.id))); }
+            crate::layers::menu(app, ui, s, k);
             if ui.button("Effects...").clicked() { app.view(s).tab = Some(Tab::Mixer); ui.close(); }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;

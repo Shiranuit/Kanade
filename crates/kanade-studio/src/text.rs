@@ -76,12 +76,22 @@ pub fn overview(p: &Project) -> String {
             Source::Bus => String::new(),
         };
         let to = t.output.map_or(String::new(), |o| format!(" -> {}", name(o)));
-        let _ = writeln!(s, "  [{}] {}{kind} {}{to}{}", t.id, t.name, level(t.gain_db, t.pan), flags(t.mute, t.solo));
+        let layer = t.layer.and_then(|l| p.layer(l).ok()).map_or(String::new(), |l| format!(" in layer {}", l.name));
+        let _ = writeln!(s, "  [{}] {}{kind}{layer} {}{to}{}", t.id, t.name, level(t.gain_db, t.pan), flags(t.mute, t.solo));
         for x in &t.sends {
             let _ = writeln!(s, "      send {} dB -> {}", num(x.gain_db as f64), name(x.to));
         }
         chain(s, &t.effects);
     };
+    if !p.layers.is_empty() {
+        s += "\nLAYERS\n";
+        for l in &p.layers {
+            let _ = writeln!(s, "  [{}] {} {} dB{}{}: {}", l.id, l.name, num(l.gain_db as f64), flags(l.mute, l.solo), if l.needed { " NEEDED" } else { "" }, p.rows().filter(|t| t.layer == Some(l.id)).map(|t| t.name.as_str()).collect::<Vec<_>>().join(", "));
+        }
+    }
+    if !p.recipes.is_empty() {
+        let _ = writeln!(s, "\nEXPORT RECIPES: {}", p.recipes.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(", "));
+    }
     s += "\nTRACKS (what is placed on them, in beats)\n";
     for t in p.rows() {
         strip(&mut s, t);

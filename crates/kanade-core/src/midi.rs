@@ -86,7 +86,7 @@ pub fn song_notes(p: &Project) -> Vec<(Id, Note)> {
 
 /// Only the notes that are meant to be heard, without their tracks.
 pub fn heard(p: &Project) -> Vec<Note> {
-    song_notes(p).into_iter().filter(|n| p.track(n.0).is_ok_and(|t| !t.mute)).map(|n| n.1).collect()
+    song_notes(p).into_iter().filter(|n| p.track(n.0).is_ok_and(|t| !p.is_muted(t))).map(|n| n.1).collect()
 }
 
 /// Lays a pattern into a clip. A clip longer than its pattern repeats it.

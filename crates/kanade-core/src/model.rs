@@ -6,7 +6,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::theory::Key;
-use crate::{Result, fail};
+use crate::{Error, Recipe, Result, fail};
 
 pub type Id = u32;
 /// The mixer track everything ends up in.
@@ -233,6 +233,23 @@ pub struct Track {
     pub sends: Vec<Send>,
     /// `None` only for the master, or for a track heard through its sends alone.
     pub output: Option<Id>,
+    /// The group it belongs to. Shared tracks and the master belong to none.
+    #[serde(default)]
+    pub layer: Option<Id>,
+}
+
+/// Tracks that belong together, to be heard, levelled and exported as one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Layer {
+    pub id: Id,
+    pub name: String,
+    pub color: Color,
+    /// Works on what each of its tracks sends out, so shared echoes follow.
+    pub gain_db: f32,
+    pub mute: bool,
+    pub solo: bool,
+    /// The other layers rely on it, so it is never left out.
+    pub needed: bool,
 }
 
 impl Track {
@@ -428,6 +445,7 @@ pub struct Remark {
 pub enum Target {
     TrackGain { track: Id },
     TrackPan { track: Id },
+    LayerGain { layer: Id },
     SendGain { track: Id, to: Id },
     EffectMix { effect: Id },
     /// A plugin's parameter, on a track's instrument or an effect; values are 0 to 1.
@@ -467,6 +485,8 @@ pub struct Project {
     pub key: Option<Key>,
     /// The master, then rows and shared tracks in the order they are shown.
     pub tracks: Vec<Track>,
+    #[serde(default)]
+    pub layers: Vec<Layer>,
     pub patterns: Vec<Arc<Pattern>>,
     pub clips: Vec<Clip>,
     #[serde(default)]
@@ -477,6 +497,9 @@ pub struct Project {
     pub markers: Vec<Marker>,
     /// Beats.
     pub loop_range: Option<(f64, f64)>,
+    /// Ways to export this song.
+    #[serde(default)]
+    pub recipes: Vec<Recipe>,
     pub next_id: Id,
 }
 
@@ -485,7 +508,7 @@ pub const FORMAT: u32 = 2;
 
 impl Default for Project {
     fn default() -> Self {
-        let master = Track { id: MASTER, name: "Master".into(), color: Color(200, 200, 204), source: Source::Bus, gain_db: 0.0, pan: 0.0, mute: false, solo: false, effects: vec![], sends: vec![], output: None };
+        let master = Track { id: MASTER, name: "Master".into(), color: Color(200, 200, 204), source: Source::Bus, gain_db: 0.0, pan: 0.0, mute: false, solo: false, effects: vec![], sends: vec![], output: None, layer: None };
         Self {
             format: FORMAT,
             name: "Untitled".into(),
@@ -495,6 +518,8 @@ impl Default for Project {
             beats_per_bar: 4,
             key: None,
             tracks: vec![master],
+            layers: vec![],
+            recipes: vec![],
             patterns: vec![],
             clips: vec![],
             comments: vec![],
@@ -592,11 +617,70 @@ impl Project {
     pub fn add_track(&mut self, name: &str, source: Source) -> Id {
         let (id, color) = (self.new_id(), self.color(self.tracks.len() - 1));
         let at = if source == Source::Bus { self.tracks.len() } else { self.tracks.iter().rposition(|t| !t.is_bus()).unwrap_or(0) + 1 };
-        self.tracks.insert(at, Track { id, name: name.into(), color, source, gain_db: 0.0, pan: 0.0, mute: false, solo: false, effects: vec![], sends: vec![], output: Some(MASTER) });
+        self.tracks.insert(at, Track { id, name: name.into(), color, source, gain_db: 0.0, pan: 0.0, mute: false, solo: false, effects: vec![], sends: vec![], output: Some(MASTER), layer: None });
         id
     }
     pub fn add_instrument(&mut self, name: &str, instrument: Instrument) -> Id {
         self.add_track(name, Source::Instrument(Arc::new(instrument)))
+    }
+
+    pub fn layer(&self, id: Id) -> Result<&Layer> {
+        self.layers.iter().find(|l| l.id == id).ok_or_else(|| Error(format!("There is no layer {id}")))
+    }
+    pub fn layer_mut(&mut self, id: Id) -> Result<&mut Layer> {
+        self.layers.iter_mut().find(|l| l.id == id).ok_or_else(|| Error(format!("There is no layer {id}")))
+    }
+    pub fn add_layer(&mut self, name: &str) -> Id {
+        // Not the colours that the first tracks have.
+        let (id, color) = (self.new_id(), self.color(self.layers.len() * 3 + 4));
+        self.layers.push(Layer { id, name: name.into(), color, gain_db: 0.0, mute: false, solo: false, needed: false });
+        id
+    }
+    pub fn remove_layer(&mut self, id: Id) -> Result<()> {
+        self.layer(id)?;
+        self.layers.retain(|l| l.id != id);
+        self.tidy();
+        Ok(())
+    }
+    /// Puts a track into a layer, or into none.
+    pub fn set_layer(&mut self, track: Id, layer: Option<Id>) -> Result<()> {
+        if let Some(l) = layer { self.layer(l)?; }
+        let t = self.track_mut(track)?;
+        if t.is_bus() {
+            return fail(format!("{} is shared: it belongs to every layer that sends sound to it", t.name));
+        }
+        t.layer = layer;
+        Ok(())
+    }
+
+    /// Is this track silenced, by itself or through its layer? Says nothing about others being soloed.
+    pub fn is_muted(&self, t: &Track) -> bool {
+        t.mute || t.layer.and_then(|l| self.layer(l).ok()).is_some_and(|l| l.mute)
+    }
+
+    /// Is it soloed, by itself or through its layer?
+    pub fn is_solo(&self, t: &Track) -> bool {
+        t.solo || t.layer.and_then(|l| self.layer(l).ok()).is_some_and(|l| l.solo)
+    }
+
+    /// The song with nothing but these rows, and everything they pass through. Listening switches (solo, and the
+    /// mute of layers) are off. The effects of the master stay only when wanted.
+    pub fn only(&self, rows: &[Id], master: bool) -> Self {
+        let mut p = self.clone();
+        p.tracks.retain(|t| t.is_bus() || rows.contains(&t.id));
+        p.tracks.iter_mut().for_each(|t| t.solo = false);
+        p.layers.iter_mut().for_each(|l| (l.mute, l.solo) = (false, false));
+        p.clips.retain(|c| rows.contains(&c.track));
+        if let Some(m) = p.tracks.iter_mut().find(|t| t.id == MASTER && !master) { m.effects.clear() }
+        // Shared tracks that nothing reaches would only cost time.
+        loop {
+            let used: Vec<Id> = p.tracks.iter().flat_map(|t| t.sends.iter().map(|s| s.to).chain(t.output)).chain([MASTER]).collect();
+            let n = p.tracks.len();
+            p.tracks.retain(|t| !t.is_bus() || used.contains(&t.id));
+            if p.tracks.len() == n { break }
+        }
+        p.tidy();
+        p
     }
 
     /// Gives a track another instrument. Its notes, level and effects stay.
@@ -753,8 +837,13 @@ impl Project {
     pub fn tidy(&mut self) {
         let tracks: Vec<Id> = self.tracks.iter().map(|t| t.id).collect();
         let effects: Vec<Id> = self.effects().map(|e| e.id).collect();
+        let layers: Vec<Id> = self.layers.iter().map(|l| l.id).collect();
+        for t in &mut self.tracks {
+            if t.is_bus() || t.layer.is_some_and(|l| !layers.contains(&l)) { t.layer = None }
+        }
         self.automation.retain(|a| match a.target {
             Target::TrackGain { track } | Target::TrackPan { track } => tracks.contains(&track),
+            Target::LayerGain { layer } => layers.contains(&layer),
             Target::SendGain { track, to } => tracks.contains(&track) && tracks.contains(&to),
             Target::EffectMix { effect } => effects.contains(&effect),
             Target::PluginParam { owner, .. } => tracks.contains(&owner) || effects.contains(&owner),

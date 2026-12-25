@@ -81,6 +81,14 @@ pub(crate) struct TrackPlan {
     pub target: [f32; 2],
     pub now: [f32; 2],
     pub edges: Vec<Edge>,
+    pub layer: Option<usize>,
+}
+
+/// The common level of a group of tracks.
+pub(crate) struct LayerPlan {
+    pub id: Id,
+    pub target: f32,
+    pub now: f32,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -110,6 +118,7 @@ pub(crate) struct AudioPlan {
 pub(crate) enum AutoTarget {
     TrackGain(usize),
     TrackPan(usize),
+    Layer(usize),
     Edge(usize, usize),
     Mix(usize, usize),
     Param(usize, u32),
@@ -126,6 +135,7 @@ pub struct Plan {
     pub(crate) channels: Vec<ChannelPlan>,
     /// Sorted so that sound only ever flows forward; the master is last.
     pub(crate) tracks: Vec<TrackPlan>,
+    pub(crate) layers: Vec<LayerPlan>,
     pub(crate) notes: Vec<NotePlan>,
     pub(crate) audio: Vec<AudioPlan>,
     pub(crate) automation: Vec<AutoPlan>,
@@ -303,6 +313,7 @@ impl Builder {
         let mut plan = Box::new(Plan {
             channels: vec![],
             tracks: vec![],
+            layers: vec![],
             notes: vec![],
             audio: vec![],
             automation: vec![],
@@ -373,9 +384,10 @@ impl Builder {
                     m
                 }
             };
-            plan.tracks.push(TrackPlan { id: t.id, meter, effects: fx, target, now: target, edges });
+            plan.tracks.push(TrackPlan { id: t.id, meter, effects: fx, target, now: target, edges, layer: t.layer.and_then(|l| p.layers.iter().position(|x| x.id == l)) });
             late.push(latency);
         }
+        plan.layers = p.layers.iter().map(|l| LayerPlan { id: l.id, target: gain(l.gain_db), now: gain(l.gain_db) }).collect();
         plan.latency = *late.last().unwrap_or(&0);
 
         let instruments = plan.channels.len();
@@ -423,6 +435,7 @@ impl Builder {
             let target = match a.target {
                 Target::TrackGain { track: t } => track(t).filter(|_| p.track(t).is_ok_and(|t| !t.mute)).map(AutoTarget::TrackGain),
                 Target::TrackPan { track: t } => track(t).map(AutoTarget::TrackPan),
+                Target::LayerGain { layer } => p.layers.iter().position(|l| l.id == layer).map(AutoTarget::Layer),
                 Target::SendGain { track: t, to } => track(t).and_then(|i| plan.tracks[i].edges.iter().position(|e| e.to_id == to && e.target > 0.0).map(|e| AutoTarget::Edge(i, e))),
                 Target::EffectMix { effect } => plan.tracks.iter().enumerate().find_map(|(i, t)| t.effects.iter().position(|e| e.id == effect).map(|e| AutoTarget::Mix(i, e))),
                 Target::PluginParam { owner, param } => self.slot(owner).map(|s| AutoTarget::Param(s, param)),
@@ -440,13 +453,18 @@ impl Builder {
     }
 }
 
-/// Recordings with effects of their own get a track of their own in front of the one they lie on.
+/// Recordings with effects of their own get a track of their own in front of the one they lie on,
+/// and what is switched for a layer is switched for its tracks.
 fn unfold(p: &Project) -> Project {
     let mut p = p.clone();
+    for t in p.tracks.iter_mut() {
+        let Some(l) = t.layer.and_then(|l| p.layers.iter().find(|x| x.id == l)) else { continue };
+        (t.mute, t.solo) = (t.mute || l.mute, t.solo || l.solo);
+    }
     for c in p.clips.iter_mut().filter(|c| !c.mute && !c.effects().is_empty()) {
         let effects = std::mem::take(c.effects_mut().expect("only recordings have effects"));
         let onto = std::mem::replace(&mut c.track, c.id);
-        p.tracks.push(Track { id: c.id, name: String::new(), color: kanade_core::PALETTE[0], source: Source::Recordings, gain_db: 0.0, pan: 0.0, mute: false, solo: false, effects, sends: vec![], output: Some(onto) });
+        p.tracks.push(Track { id: c.id, name: String::new(), color: kanade_core::PALETTE[0], source: Source::Recordings, gain_db: 0.0, pan: 0.0, mute: false, solo: false, effects, sends: vec![], output: Some(onto), layer: None });
     }
     p
 }

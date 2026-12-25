@@ -7,9 +7,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::app::{App, Shown, Tab};
 use crate::look::*;
-use crate::{browser, comments, helper, mixer, roll, sound, timeline};
+use crate::{browser, comments, helper, layers, mixer, roll, sound, timeline};
 
-pub const ALL: [Tab; 7] = [Tab::Playlist, Tab::Roll, Tab::Mixer, Tab::Sound, Tab::Browser, Tab::Helper, Tab::Comments];
+pub const ALL: [Tab; 8] = [Tab::Playlist, Tab::Roll, Tab::Mixer, Tab::Sound, Tab::Layers, Tab::Browser, Tab::Helper, Tab::Comments];
 
 impl Tab {
     pub fn name(self) -> &'static str {
@@ -18,6 +18,7 @@ impl Tab {
             Self::Roll => "Piano roll",
             Self::Mixer => "Mixer",
             Self::Sound => "Sound",
+            Self::Layers => "Layers",
             Self::Browser => "Browser",
             Self::Helper => "Helper",
             Self::Comments => "Comments",
@@ -29,6 +30,7 @@ impl Tab {
             Self::Roll => "Write the notes of a track (F5)",
             Self::Mixer => "How loud everything is, and effects such as reverb (F6)",
             Self::Sound => "What the chosen track sounds like (F7)",
+            Self::Layers => "Groups of tracks, heard and exported as one (F8)",
             Self::Browser => "Instruments, effects and sounds to drag into the song",
             Self::Helper => "Ideas for chords, and a look over your notes",
             Self::Comments => "What you and your assistant say about parts of the song",
@@ -49,7 +51,7 @@ impl Default for Layout {
         let mut docks = DockState::new(vec![Tab::Playlist]);
         let main = docks.main_surface_mut();
         let [song, side] = main.split_left(NodeIndex::root(), 0.17, vec![Tab::Browser]);
-        main.split_below(song, 0.52, vec![Tab::Roll, Tab::Mixer, Tab::Sound]);
+        main.split_below(song, 0.52, vec![Tab::Roll, Tab::Mixer, Tab::Sound, Tab::Layers]);
         main.split_below(side, 0.5, vec![Tab::Helper, Tab::Comments]);
         Self { docks, out: vec![] }
     }
@@ -78,7 +80,7 @@ impl Layout {
             Tab::Comments => &[Tab::Helper, Tab::Browser],
             Tab::Browser | Tab::Helper => &[Tab::Browser, Tab::Helper, Tab::Comments],
             Tab::Playlist => &[],
-            _ => &[Tab::Roll, Tab::Mixer, Tab::Sound],
+            _ => &[Tab::Roll, Tab::Mixer, Tab::Sound, Tab::Layers],
         };
         let near = friends.iter().filter(|f| **f != t).find_map(|f| self.docks.find_main_surface_tab(f));
         let main = self.docks.main_surface_mut();
@@ -126,6 +128,7 @@ fn draw(app: &mut App, ui: &mut Ui, t: Tab, s: &Shown) {
         Tab::Mixer => mixer::show(app, &mut c, rect, s),
         Tab::Sound => sound::show(app, &mut c, rect, s),
         Tab::Browser => browser::show(app, &mut c, rect, Some(s)),
+        Tab::Layers => layers::show(app, &mut c, rect, s),
         Tab::Helper => helper::show(app, &mut c, rect, s),
         Tab::Comments => comments::show(app, &mut c, rect, s),
     }

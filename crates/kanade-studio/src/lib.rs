@@ -1,6 +1,7 @@
 //! Everything Kanade can do with songs. The window and the agents both work through this.
 
 pub mod cores;
+pub mod export;
 pub mod live;
 pub mod mapping;
 pub mod serve;
@@ -153,8 +154,12 @@ impl Studio {
         let mut project = (*self.current(id)?).clone();
         change(&mut project);
         let _core = self.cores.take();
+        self.play_out(&project, request, progress)
+    }
+    /// The same for a song as it is given, without asking for a processor core.
+    pub(crate) fn play_out(&self, project: &Project, request: &Request, progress: impl FnMut(f32) -> bool) -> Result<Rendered> {
         let plugins = Plugins::default();
-        let result = render(&project, Box::new(plugins.clone()), request, progress);
+        let result = render(project, Box::new(plugins.clone()), request, progress);
         plugins.clear();
         result
     }

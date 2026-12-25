@@ -8,8 +8,8 @@ use std::sync::{Arc, OnceLock};
 use base64::Engine;
 use kanade_core::theory::{self, Key};
 use kanade_core::*;
-use kanade_engine::{Request, Sample, render::Stereo};
-use kanade_export::{self as sound, Format};
+use kanade_engine::{Request, Sample};
+use kanade_export as sound;
 use rmcp::handler::server::{router::tool::ToolRouter, wrapper::Parameters};
 use rmcp::model::{CallToolResult, ContentBlock};
 use rmcp::service::RequestContext;
@@ -18,6 +18,7 @@ use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use crate::export::describe;
 use crate::text::{self, num};
 use crate::mapping::font_sounds;
 use crate::settings::THEMES;
@@ -26,7 +27,7 @@ use crate::{Studio, View, mapping};
 const GUIDE: &str = "Kanade is a music studio. Several songs can be open at once, and several agents can work at the same time: every tool takes `song`, the number that song_create, song_open or songs_list gives. Work only on your own song unless asked otherwise.
 
 HOW A SONG IS BUILT
-Each track has one sound, one level and its own effects: an instrument, or recordings. Patterns hold notes; a pattern placed on a track is played by that track's instrument. Shared tracks only collect sound from others, such as one reverb (\"Hall\") that several tracks send to; everything ends in \"Master\". Times are in beats (quarter notes) from 0; levels in dB; pan from -1 to 1. Things can be named by their number or by their exact name.
+Each track has one sound, one level and its own effects: an instrument, or recordings. Patterns hold notes; a pattern placed on a track is played by that track's instrument. Shared tracks only collect sound from others, such as one reverb (\"Hall\") that several tracks send to; everything ends in \"Master\". Tracks can be grouped into layers, such as rhythm, melody or voices, to be heard, levelled and exported as one. Times are in beats (quarter notes) from 0; levels in dB; pan from -1 to 1. Things can be named by their number or by their exact name.
 
 NOTES
 Melody text: `D5:1.5 E5:.5 | F5 r:2 A5@110 [D4 F4 A4]:4`. A note, `:` length in beats (kept until changed), `@` strength 1-127 for that note, `r` a rest, [ ] a chord, `|` only for reading. C4 is middle C (60).
@@ -123,6 +124,10 @@ fn chord_row(text: &str) -> Result<Vec<theory::Chord>> {
     text.split(|c: char| c.is_whitespace() || c == '|' || c == ',').filter(|w| !w.is_empty()).map(theory::Chord::parse).collect()
 }
 
+fn layer(p: &Project, which: &Which) -> Result<Id> {
+    find(which, p.layers.iter().map(|l| (l.id, l.name.as_str())), "layer")
+}
+
 fn finite(values: &[Option<f64>]) -> Result<()> {
     if values.iter().flatten().all(|v| v.is_finite()) { Ok(()) } else { fail("Numbers must be finite") }
 }
@@ -216,6 +221,8 @@ pub struct SongChange {
     pub markers: Option<Vec<Mark>>,
     /// Part to repeat while playing, as [from, to] in beats. Empty turns it off.
     pub loop_beats: Option<Vec<f64>>,
+    /// Forget an export recipe.
+    pub remove_recipe: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -260,6 +267,8 @@ pub struct TrackAdd {
     pub sound: Sound,
     pub gain_db: Option<f32>,
     pub pan: Option<f32>,
+    /// Layer to put it in. Made when none has this name.
+    pub layer: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -283,6 +292,8 @@ pub struct TrackChange {
     pub color: Option<[u8; 3]>,
     /// Place in the list, from 0.
     pub position: Option<usize>,
+    /// Layer to put it in, made when none has this name. "" takes it out.
+    pub layer: Option<String>,
     /// Shared track it plays into, or "Master".
     pub output: Option<Which>,
     /// Sends to change; others stay.
@@ -483,12 +494,33 @@ pub struct EffectChange {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct LayerChange {
+    pub song: SongId,
+    pub layer: Which,
+    /// The tracks in it; replaces all. A track is in one layer at most. Shared tracks are in none: they belong to every layer that sends to them.
+    pub tracks: Option<Vec<Which>>,
+    pub rename: Option<String>,
+    pub gain_db: Option<f32>,
+    pub mute: Option<bool>,
+    pub solo: Option<bool>,
+    /// The other layers rely on it, for example because it holds the only bass, so it is never left out.
+    pub needed: Option<bool>,
+    /// Red, green, blue from 0 to 255.
+    pub color: Option<[u8; 3]>,
+    /// Remove the layer. Its tracks stay.
+    #[serde(default)]
+    pub remove: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Aim {
     /// dB.
     TrackGain,
     /// -1 to 1.
     TrackPan,
+    /// dB. `of` is a layer.
+    LayerGain,
     /// dB. Also give `to`.
     Send,
     /// 0 to 1.
@@ -669,6 +701,7 @@ pub enum Panel {
     Playlist,
     Browser,
     Comments,
+    Layers,
 }
 
 #[derive(Debug, Clone, Deserialize, JsonSchema)]
@@ -724,13 +757,35 @@ pub struct Listen {
     pub no_picture: bool,
 }
 
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum EchoWay {
+    /// The file is longer by it.
+    Keep,
+    /// It rings over the beginning, so the file repeats without a seam.
+    OverStart,
+    /// The file ends exactly on the beat, and the echo is written beside it.
+    OwnFile,
+}
+
+impl From<EchoWay> for Echo {
+    fn from(x: EchoWay) -> Self {
+        match x { EchoWay::Keep => Self::Keep, EchoWay::OverStart => Self::OverStart, EchoWay::OwnFile => Self::OwnFile }
+    }
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct Export {
     pub song: SongId,
     /// Full path. The ending chooses the format: .wav, .flac, .ogg, .mp3 or .m4a.
-    pub path: PathBuf,
+    /// Can be left out when the recipe was written somewhere before.
+    pub path: Option<PathBuf>,
+    /// Name of a recipe kept with the song. What is given here goes before what it says.
+    pub recipe: Option<String>,
     pub from: Option<f64>,
     pub to: Option<f64>,
+    /// Only the part that is looped in the song.
+    pub loop_only: Option<bool>,
     /// 48000 unless given.
     pub rate: Option<u32>,
     /// 16, 24 or 32 for WAV, 16 or 24 for FLAC. 24 unless given.
@@ -739,12 +794,28 @@ pub struct Export {
     pub quality: Option<f32>,
     /// Bring the song to this loudness, such as -14 for streaming or -18 for music in a game. Peaks stay below -1 dB.
     pub loudness: Option<f64>,
-    /// Make it repeat without a seam: echoes at the end ring over the start. Use .wav, .flac or .ogg.
+    /// Make it repeat without a seam: the same as `echo` over_start. Use .wav, .flac or .ogg.
+    pub seamless_loop: Option<bool>,
+    /// What becomes of the sound that rings on after the end.
+    pub echo: Option<EchoWay>,
+    /// The finished song. Yes unless given.
+    pub mix: Option<bool>,
+    /// Also every layer as a file of its own, with its share of shared echoes. All files begin together and are equally long to the sample.
+    pub layers: Option<bool>,
+    /// Also every track as a file of its own, without shared effects.
+    #[serde(alias = "stems")]
+    pub tracks: Option<bool>,
+    /// Send layers through the effects of Master too. Without it they add up to the song before those.
+    pub master_effects: Option<bool>,
+    /// Also write a .json beside the sound: tempo, key, bars, exact lengths, sections, files, loudness, tags.
+    pub description: Option<bool>,
+    /// Free words for the description.
+    pub tags: Option<Vec<String>>,
+    /// Keep these choices with the song as a recipe of this name.
+    pub save_as: Option<String>,
+    /// Only keep the recipe, write nothing.
     #[serde(default)]
-    pub seamless_loop: bool,
-    /// Also write every track as a file of its own.
-    #[serde(default)]
-    pub stems: bool,
+    pub only_keep: bool,
     #[serde(default)]
     pub overwrite: bool,
 }
@@ -841,69 +912,52 @@ fn check_font(path: &Path, bank: u8, program: u8) -> Result<String> {
     }
 }
 
-/// Writes a song to a file. `progress` runs from 0 to 1 and can stop the work by returning false.
-pub fn export(s: &Studio, a: &Export, progress: impl FnMut(f32) -> bool) -> Result<String> {
+/// The recipe an agent asks for: a saved one, or a plain one, with its own wishes on top.
+fn recipe(p: &Project, a: &Export) -> Result<Recipe> {
+    let mut r = match &a.recipe {
+        Some(n) => match p.recipes.iter().find(|r| r.name.eq_ignore_ascii_case(n)) {
+            Some(r) => r.clone(),
+            None => return fail(format!("There is no recipe \"{n}\". There are: {}", p.recipes.iter().map(|r| r.name.as_str()).collect::<Vec<_>>().join(", "))),
+        },
+        None => Recipe::default(),
+    };
     finite(&[a.from, a.to, a.loudness])?;
-    if !a.path.is_absolute() {
-        return fail("Give a full path");
-    }
-    let format = Format::from_name(&a.path, a.bits, a.quality)?;
-    if a.path.exists() && !a.overwrite {
-        return fail(format!("{} exists already. Choose another name, or set `overwrite`", a.path.display()));
-    }
-    if a.seamless_loop && matches!(format, Format::Mp3 { .. } | Format::M4a { .. }) {
-        return fail("MP3 and M4A add a short silence, so they cannot loop without a seam. Use .ogg, .wav or .flac");
-    }
-    let rate = a.rate.unwrap_or(48000);
-    if !(8000..=192_000).contains(&rate) {
-        return fail("`rate` must lie between 8000 and 192000");
-    }
+    if let Some((from, to)) = part(p, a.from, a.to)? { r.part = Stretch::Beats { from, to } }
+    if let Some(x) = a.loop_only { r.part = if x { Stretch::Loop } else { Stretch::Whole } }
+    if let Some(x) = &a.path { r.ending = x.extension().unwrap_or_default().to_string_lossy().to_lowercase() }
+    if let Some(x) = a.rate { r.rate = x }
+    if let Some(x) = a.bits { r.bits = x }
+    if let Some(x) = a.quality { r.quality = x }
+    if a.loudness.is_some() { r.loudness = a.loudness }
+    if let Some(x) = a.seamless_loop { r.echo = if x { Echo::OverStart } else { Echo::Keep } }
+    if let Some(x) = a.echo { r.echo = x.into() }
+    if let Some(x) = a.mix { r.mix = x }
+    if let Some(x) = a.layers { r.layers = x }
+    if let Some(x) = a.tracks { r.tracks = x }
+    if let Some(x) = a.master_effects { r.master = x }
+    if let Some(x) = a.description { r.describe = x }
+    if let Some(x) = &a.tags { r.tags = x.clone() }
+    Ok(r)
+}
+
+/// Writes a song as asked, and remembers how when a name is given for it.
+pub fn export(s: &Studio, by: &Author, a: &Export, progress: impl FnMut(f32) -> bool + Send) -> Result<String> {
     let p = s.song(a.song)?.project();
-    let range = part(&p, a.from, a.to)?;
-    let (from, to) = range.unwrap_or((0.0, p.end()));
-    let body = ((p.clock().seconds(to) - p.clock().seconds(from)) * rate as f64).round() as usize;
-    let ids: Vec<Id> = if a.stems { p.tracks.iter().map(|t| t.id).filter(|i| *i != MASTER).collect() } else { vec![] };
-    let mut r = s.render(a.song, &Request { rate, range, stems: ids, ..Default::default() }, |_| (), progress)?;
-    if a.seamless_loop {
-        sound::fold(&mut r.sound, body);
-        r.stems.iter_mut().for_each(|x| sound::fold(&mut x.1, body));
-    }
+    let mut r = recipe(&p, a)?;
+    let place = a.path.clone().or(r.place.as_ref().map(|f| f.with_file_name(format!("{}.{}", f.file_name().unwrap_or_default().to_string_lossy(), r.ending))));
     let mut t = String::new();
-    if let Some(l) = a.loudness {
-        let change = sound::bring_to(&mut r.sound, rate, l, -1.0)?;
-        let _ = writeln!(t, "Level changed by {change:+.1} dB");
-        if sound::loudness(&r.sound, rate)?.integrated < l - 0.3 {
-            let _ = writeln!(t, "Not as loud as asked: peaks would pass -1 dB. A limiter on Master allows more");
-        }
-    } else if sound::loudness(&r.sound, rate)?.true_peak > 0.0 {
-        let _ = writeln!(t, "WARNING: the song passes 0 dB and may distort. Lower Master, or put a limiter on it");
+    if let Some(n) = a.save_as.as_ref().map(|n| n.trim()).filter(|n| !n.is_empty()) {
+        r.name = n.to_owned();
+        r.place = place.as_ref().map(|f| f.with_extension(""));
+        s.edit(a.song, by, &format!("Keep the recipe {n}"), |p| {
+            match p.recipes.iter_mut().find(|x| x.name.eq_ignore_ascii_case(n)) { Some(x) => *x = r.clone(), None => p.recipes.push(r.clone()) }
+            Ok(())
+        })?;
+        t = format!("The recipe \"{n}\" is kept with the song\n");
+        if a.only_keep { return Ok(t) }
     }
-    s.cores.share(&[()], |_| sound::write(&a.path, &r.sound, rate, format, a.seamless_loop)).into_iter().collect::<Result<()>>()?;
-    let _ = writeln!(t, "Wrote {} ({} s, {:.1} MB)\n{}", a.path.display(), num(r.sound[0].len() as f64 / rate as f64), std::fs::metadata(&a.path)?.len() as f64 / 1e6, describe(&r.sound, rate)?);
-    let (mut names, mut files): (Vec<String>, Vec<(PathBuf, &Stereo)>) = Default::default();
-    for (id, x) in &r.stems {
-        if x.iter().flatten().all(|v| v.abs() < 1e-5) {
-            continue;
-        }
-        let safe: String = p.track(*id)?.name.chars().map(|c| if c.is_alphanumeric() || " -_".contains(c) { c } else { '_' }).collect();
-        let stem = a.path.file_stem().unwrap_or_default().to_string_lossy();
-        let ext = a.path.extension().unwrap_or_default().to_string_lossy();
-        let name = if names.contains(&safe) { format!("{safe} {id}") } else { safe };
-        let file = a.path.with_file_name(format!("{stem} - {name}.{ext}"));
-        if file.exists() && !a.overwrite {
-            return fail(format!("{t}{} exists already, so the separate tracks were not written", file.display()));
-        }
-        files.push((file, x));
-        names.push(name);
-    }
-    s.cores.share(&files, |(file, x)| sound::write(file, x, rate, format, a.seamless_loop)).into_iter().collect::<Result<()>>()?;
-    if !names.is_empty() {
-        let _ = writeln!(t, "Separate tracks: {}", names.join(", "));
-    }
-    if !r.problems.is_empty() {
-        let _ = writeln!(t, "PROBLEMS: {}", r.problems.join("; "));
-    }
-    Ok(t)
+    let Some(place) = place else { return fail("Give `path`") };
+    Ok(t + &crate::export::export(s, a.song, &r, &place, a.overwrite, progress)?)
 }
 
 /// Makes an instrument from its description, and says what was found.
@@ -950,6 +1004,14 @@ fn sound_from(s: &Studio, a: &Sound) -> Result<(Instrument, String)> {
     }, about))
 }
 
+/// Puts a track into a layer by name, made when there is none; an empty name takes it out.
+fn join(p: &mut Project, track: Id, name: &str) -> Result<()> {
+    let name = name.trim();
+    let layer = if name.is_empty() { None } else { Some(p.layers.iter().find(|l| l.name.eq_ignore_ascii_case(name)).map(|l| l.id)) };
+    let layer = match layer { Some(None) => Some(p.add_layer(name)), Some(x) => x, None => None };
+    p.set_layer(track, layer)
+}
+
 /// Refuses connections that would let sound run in a circle, or into a track that plays by itself.
 fn joins(p: &Project, from: Id, to: Id) -> Result<()> {
     if !p.track(to)?.is_bus() {
@@ -960,16 +1022,6 @@ fn joins(p: &Project, from: Id, to: Id) -> Result<()> {
 
 fn split_envelope(settings: Option<Map<String, Value>>, now: &Envelope) -> Result<Envelope> {
     merge(now, settings.unwrap_or_default(), "the sampler")
-}
-
-fn describe(sound: &Stereo, rate: u32) -> Result<String> {
-    let l = sound::loudness(sound, rate)?;
-    let b = kanade_export::listen::balance(sound, rate);
-    let tone = kanade_export::listen::REGIONS.iter().zip(b).map(|(r, v)| format!("{} {v:.0}", r.0)).collect::<Vec<_>>().join(", ");
-    Ok(format!(
-        "Loudness {:.1} LUFS (loudest 3 s: {:.1}), range {:.1} LU, true peak {:.1} dB\nTone, dB below the whole: {tone}\nLeft/right sameness {:.2} (1 mono, 0 very wide, negative cancels in mono)",
-        l.integrated, l.loudest, l.range, l.true_peak, kanade_export::listen::sameness(sound)
-    ))
 }
 
 #[tool_router]
@@ -1079,6 +1131,11 @@ impl Server {
                         _ => return fail("loop_beats must be [from, to]"),
                     };
                 }
+                if let Some(n) = a.remove_recipe {
+                    let before = p.recipes.len();
+                    p.recipes.retain(|r| !r.name.eq_ignore_ascii_case(&n));
+                    if p.recipes.len() == before { return fail(format!("There is no recipe \"{n}\"")) }
+                }
                 Ok(())
             })?;
             Ok("Changed".into())
@@ -1100,6 +1157,7 @@ impl Server {
                 let t = p.track_mut(id)?;
                 t.gain_db = a.gain_db.unwrap_or(0.0).min(24.0);
                 t.pan = a.pan.unwrap_or(0.0).clamp(-1.0, 1.0);
+                if let Some(l) = &a.layer { join(p, id, l)? }
                 Ok(id)
             })?;
             let t = format!("Track [{id}] {}. {about}", a.name);
@@ -1147,6 +1205,7 @@ impl Server {
                         Instrument::Plugin(_) => return fail("Change a plugin with plugin_set or in its window"),
                     }
                 }
+                if let Some(l) = &a.layer { join(p, id, l)? }
                 let t = p.track_mut(id)?;
                 if let Some(x) = a.rename { t.name = x }
                 if let Some(x) = a.gain_db { t.gain_db = x.min(24.0) }
@@ -1502,6 +1561,36 @@ impl Server {
         .await
     }
 
+    #[tool(description = "Change a layer: a group of tracks that is heard, levelled and exported as one, such as rhythm, melody or voices. Made when none has this name")]
+    async fn layer_change(&self, Parameters(a): Parameters<LayerChange>, call: Call) -> Out {
+        self.run(call, move |s, by| {
+            let t = s.edit(a.song, by, if a.remove { "Remove a layer" } else { "Change a layer" }, |p| {
+                let id = match (&a.layer, layer(p, &a.layer)) {
+                    (_, Ok(id)) => id,
+                    (Which::Name(n), Err(_)) if !a.remove && !n.trim().is_empty() => p.add_layer(n.trim()),
+                    (_, Err(e)) => return Err(e),
+                };
+                if a.remove { return p.remove_layer(id).map(|_| "Removed. Its tracks stay".to_owned()) }
+                if let Some(list) = &a.tracks {
+                    let ids = list.iter().map(|w| track(p, w)).collect::<Result<Vec<_>>>()?;
+                    p.tracks.iter_mut().filter(|t| t.layer == Some(id)).for_each(|t| t.layer = None);
+                    for t in ids { p.set_layer(t, Some(id))? }
+                }
+                let l = p.layer_mut(id)?;
+                if let Some(x) = a.rename { l.name = x }
+                if let Some(x) = a.gain_db { l.gain_db = x.min(24.0) }
+                if let Some(x) = a.mute { l.mute = x }
+                if let Some(x) = a.solo { l.solo = x }
+                if let Some(x) = a.needed { l.needed = x }
+                if let Some([r, g, b]) = a.color { l.color = kanade_core::Color(r, g, b) }
+                let name = l.name.clone();
+                Ok(format!("Layer [{id}] {name} holds {}", p.rows().filter(|t| t.layer == Some(id)).map(|t| t.name.as_str()).collect::<Vec<_>>().join(", ")))
+            })?;
+            Ok(t.into())
+        })
+        .await
+    }
+
     #[tool(description = "Let a level, pan, send, effect mix or plugin parameter change over time. Replaces earlier points for the same thing")]
     async fn automation_set(&self, Parameters(a): Parameters<Automate>, call: Call) -> Out {
         self.run(call, move |s, by| {
@@ -1513,6 +1602,7 @@ impl Server {
                 let target = match a.what {
                     Aim::TrackGain => Target::TrackGain { track: track(p, &a.of)? },
                     Aim::TrackPan => Target::TrackPan { track: track(p, &a.of)? },
+                    Aim::LayerGain => Target::LayerGain { layer: layer(p, &a.of)? },
                     Aim::Send => {
                         let to = track(p, a.to.as_ref().ok_or_else(|| Error("Give `to`".into()))?)?;
                         let track = track(p, &a.of)?;
@@ -1911,9 +2001,9 @@ impl Server {
         .await
     }
 
-    #[tool(description = "Write a song to a sound file, optionally at a chosen loudness, as a seamless loop, or with every track separately")]
+    #[tool(description = "Write a song to a sound file, optionally at a chosen loudness, as a seamless loop, with every layer or track as a file of its own and a description for programs. Choices can be kept with the song as a recipe")]
     async fn export(&self, Parameters(a): Parameters<Export>, call: Call) -> Out {
-        self.run(call, move |s, _| export(s, &a, |_| true).map(Into::into)).await
+        self.run(call, move |s, by| export(s, by, &a, |_| true).map(Into::into)).await
     }
 
     #[tool(description = "List the steps made in a song and by whom, undo them, or redo them")]
