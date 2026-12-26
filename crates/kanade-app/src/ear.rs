@@ -197,7 +197,7 @@ pub fn window(app: &mut App, ctx: &Context, s: &Shown) {
                     if let Some(s) = app.shown().filter(|s| s.id == song) { compare(app, &s, id, f) }
                 });
             }
-            let drums = t.instrument().is_none_or(|i| i.is_drums());
+            let drums = t.instrument().is_none_or(|i| kanade_studio::sources::is_kit(i));
             if !drums && ui.button("Soft and hard").on_hover_text("Plays five notes softly, normally and hard, to see whether it answers, and stays itself from low to high").clicked() { react(app, s, t.id) }
             if recordings {
                 ui.separator();

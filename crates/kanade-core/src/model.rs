@@ -253,11 +253,12 @@ pub enum Instrument {
 }
 
 impl Instrument {
-    /// Its keys are different sounds rather than higher and lower notes.
+    /// Its keys are different sounds, or noises, rather than notes that make chords.
     pub fn is_drums(&self) -> bool {
         match self {
             Self::Sampler { zones, .. } => zones.len() > 1 && zones.iter().all(|z| z.low_key == z.high_key),
             Self::SoundFont { bank, .. } => *bank == 128,
+            Self::Patch(x) => x.tags.iter().any(|t| t == "unpitched"),
             _ => false,
         }
     }

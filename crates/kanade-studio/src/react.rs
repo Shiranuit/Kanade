@@ -82,7 +82,7 @@ impl Studio {
     pub fn reaction(&self, id: SongId, track: Id, keys: &[u8]) -> Result<Reaction> {
         let p = self.song(id)?.project();
         let Some(i) = p.track(track)?.instrument().cloned() else { return fail("Only instruments can be tried note by note") };
-        if i.is_drums() { return fail("The keys of this instrument are different sounds, so they cannot be compared") }
+        if crate::sources::is_kit(&i) { return fail("The keys of this instrument are different sounds, so they cannot be compared") }
         if keys.len() > 12 { return fail("At most 12 notes") }
         let mut keys = keys.to_vec();
         if keys.is_empty() {

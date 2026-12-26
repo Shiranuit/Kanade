@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use std::time::Duration;
 
-use kanade_core::{Author, Error, Patch, Result, fail};
+use kanade_core::{Author, Error, Instrument, Patch, Result, fail};
 use kanade_engine::Sample;
 use kanade_engine::packs::{self, About, Place};
 use serde::Deserialize;
@@ -143,6 +143,13 @@ pub fn recipe(instrument: &str) -> Option<&'static Recipe> {
 /// What is on the keys of a sound, if it is a set of drums or the like.
 pub fn names(x: &Patch) -> Option<&'static BTreeMap<u8, String>> {
     x.parts.iter().filter_map(|p| recipe(p.kind.set()?)).map(|r| &r.names).find(|n| !n.is_empty())
+}
+/// Is there another thing on every key? A single drum has the same on all of them, only higher or lower.
+pub fn is_kit(i: &Instrument) -> bool {
+    match i {
+        Instrument::Patch(x) => names(x).is_some(),
+        _ => i.is_drums(),
+    }
 }
 /// The collection that has this instrument.
 pub fn of(instrument: &str) -> Option<&'static Source> {

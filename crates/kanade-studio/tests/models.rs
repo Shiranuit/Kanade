@@ -14,6 +14,10 @@ fn only_the_user_lets_instruments_be_fetched() {
     let mut a = Agent::new(&channel, "Tester");
     let t = a.ok("instruments", json!({}));
     assert!(t.contains("vsco-2-ce (NOT HERE)") && t.contains("CC0") && t.contains("A download of 2.3 GB") && t.contains("Trumpet, muted"), "{t}");
+    // Drums tell no key, whether recorded or calculated.
+    let q = kanade_core::Instrument::Patch(studio.ready_named("Orchestral percussion", false).unwrap().patch);
+    let taiko = kanade_core::Instrument::Patch(studio.ready_named("Great taiko", false).unwrap().patch);
+    assert!(q.is_drums() && taiko.is_drums() && kanade_studio::sources::is_kit(&q) && !kanade_studio::sources::is_kit(&taiko));
     assert!(a.ok("instruments", json!({"look": "percussion"})).contains("C2 (36) bass drum, "));
     assert!(a.no("instruments", json!({"look": "nothing"})).contains("no instrument"));
     assert!(a.ok("sounds_find", json!({"search": "violin"})).contains("Solo violin (NOT HERE"));

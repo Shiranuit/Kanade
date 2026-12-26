@@ -241,7 +241,9 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
     ui.painter().rect_filled(Rect::from_min_max(body.min, pos2(ruler.left(), ruler.bottom())), 0.0, t.panel);
     lines(&p, Rect::from_min_size(pos2(area.left(), -100.0), vec2(1.0, 1.0)), area, left, scale, bar);
     lines(&rp, ruler, Rect::from_min_max(pos2(ruler.left(), ruler.bottom() - 4.0), ruler.max), left, scale, bar);
-    let together: Vec<Note> = q.notes.iter().copied().chain(around.iter().map(|n| n.1)).collect();
+    // Drums make no chords.
+    let tuned = |t: Id| s.p.track(t).is_ok_and(|t| !t.instrument().is_some_and(|i| i.is_drums()));
+    let together: Vec<Note> = q.notes.iter().copied().filter(|_| tuned(channel)).chain(around.iter().filter(|n| tuned(n.0)).map(|n| n.1)).collect();
     for c in theory::chords(&together, q.length, bar) {
         if let Some(ch) = c.chord {
             let numeral = s.p.key.and_then(|k| ch.numeral(k)).map_or(String::new(), |n| format!("  {n}"));

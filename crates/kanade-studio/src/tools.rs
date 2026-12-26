@@ -3363,7 +3363,9 @@ impl Server {
             let p = s.song(a.song)?.project();
             let (notes, length) = notes_of(&p, &a.pattern)?;
             let without = a.without.iter().map(|w| track(&p, w)).collect::<Result<Vec<_>>>()?;
-            let mut notes: Vec<Note> = notes.into_iter().filter(|n| !without.contains(&n.0)).map(|n| n.1).collect();
+            // Drums make no chords, but whoever asks for one pattern gets it.
+            let drums = |t: Id| a.pattern.is_none() && p.track(t).is_ok_and(|t| t.instrument().is_some_and(|i| i.is_drums()));
+            let mut notes: Vec<Note> = notes.into_iter().filter(|n| !without.contains(&n.0) && !drums(n.0)).map(|n| n.1).collect();
             let (from, to) = (a.from.unwrap_or(0.0).max(0.0), a.to.unwrap_or(length).min(length));
             notes.retain(|n| n.end() > from && n.start < to);
             if notes.is_empty() || to <= from {
