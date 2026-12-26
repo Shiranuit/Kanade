@@ -57,6 +57,13 @@ pub trait Unit: Send {
     fn reduction(&self) -> f32 {
         0.0
     }
+    /// An effect that has got silence and given silence for so many samples has nothing left inside that could be heard.
+    /// It then rests until sound comes in. `None` for one that might begin by itself.
+    fn memory(&self) -> Option<usize> {
+        None
+    }
+    /// So many samples go by while it rests. What drifts by itself drifts on, or it would sound different afterwards.
+    fn rest(&mut self, _samples: usize) {}
 }
 
 /// What a unit does with sound, written so that it can be translated twice: for any processor, and for those with AVX2,

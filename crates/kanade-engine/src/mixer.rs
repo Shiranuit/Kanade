@@ -3,8 +3,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicUsize, Ordering::Relaxed};
 
+use crate::crew::{Crew, Jobs};
 use crate::gain;
-use crate::plan::{AutoTarget, Moving, NotePlan, Plan, SLOTS, balance};
+use crate::plan::{AudioPlan, AutoTarget, LayerPlan, Moving, NotePlan, Plan, SLOTS, TRACKS, TrackPlan, balance};
 use crate::sample::Sample;
 use crate::unit::{BLOCK, Context, Event, Unit};
 
@@ -95,9 +96,21 @@ impl Active {
 /// Samples between two pitches of a note that moves.
 const BEND: usize = 64;
 
+/// What gives no more than this has fallen silent: -140 dB.
+const SILENCE: f32 = 1e-7;
+
+/// For how many samples an effect has had nothing to do, and how many of them it slept.
+#[derive(Clone, Copy, Default)]
+struct Rest {
+    quiet: usize,
+    slept: usize,
+}
+
 pub struct Mixer {
     rate: f32,
     units: Vec<Option<Box<dyn Unit>>>,
+    /// One for each unit.
+    rests: Vec<Rest>,
     plan: Option<Box<Plan>>,
     playing: bool,
     position: i64,
@@ -107,8 +120,9 @@ pub struct Mixer {
     /// Playing starts here: notes that began earlier and still last are to start too.
     catch_up: bool,
     buffers: Vec<[[f32; BLOCK]; 2]>,
-    scratch: [[f32; BLOCK]; 2],
-    dry: [[f32; BLOCK]; 2],
+    /// Others that play tracks too, and how many cores may be busy at once.
+    crew: Option<Crew>,
+    cores: usize,
     /// The song has ended here, and only rings on.
     finished: Option<i64>,
     /// Stop some time after the last clip. Off when writing files.
@@ -121,19 +135,27 @@ impl Mixer {
         Self {
             rate: rate as f32,
             units: (0..SLOTS).map(|_| None).collect(),
+            rests: vec![Rest::default(); SLOTS],
             plan: None,
             playing: false,
             position: 0,
             next: 0,
             active: Vec::with_capacity(ACTIVE),
             catch_up: true,
-            buffers: vec![[[0.0; BLOCK]; 2]; SLOTS / 2],
-            scratch: [[0.0; BLOCK]; 2],
-            dry: [[0.0; BLOCK]; 2],
+            buffers: vec![[[0.0; BLOCK]; 2]; TRACKS],
+            crew: None,
+            cores: 1,
             finished: None,
             stop_at_end: true,
             shared: Arc::default(),
         }
+    }
+
+    /// Lets so many processor cores play at once; the sound stays the same. `live` for sound that must be on time.
+    /// Starts threads when more are needed than ever before, so not for the audio thread.
+    pub fn set_cores(&mut self, cores: usize, live: bool) {
+        self.cores = cores.clamp(1, 64);
+        if self.cores - 1 > self.crew.as_ref().map_or(0, |c| c.helpers()) { self.crew = Some(Crew::new(self.cores - 1, TRACKS, live)) }
     }
 
     /// Switches to a new plan without a gap. The old one comes back, to be dropped elsewhere.
@@ -145,23 +167,17 @@ impl Mixer {
         }
         for (slot, unit) in &mut new.fresh {
             self.units[*slot] = unit.take();
+            self.rests[*slot] = Rest::default();
         }
         for (slot, spec) in &mut new.specs {
             if let Some(u) = &mut self.units[*slot] {
                 u.configure(spec);
+                self.rests[*slot].quiet = 0;
             }
         }
         let mut old = self.plan.take();
         if let Some(old) = &mut old {
             // Levels glide on from where they were, and delays keep what is inside them.
-            for c in &mut new.channels {
-                if let Some(o) = old.channels.iter_mut().find(|o| o.id == c.id) {
-                    c.now = o.now;
-                    if o.delay.len() == c.delay.len() {
-                        std::mem::swap(&mut o.delay, &mut c.delay);
-                    }
-                }
-            }
             if new.stage.is_none() && !new.unstage { new.stage = old.stage.take() }
             else if let (Some(s), Some(o)) = (&mut new.stage, &old.stage) { s.follow(o) }
             for l in &mut new.layers {
@@ -171,8 +187,12 @@ impl Mixer {
                 let Some(o) = old.tracks.iter_mut().find(|o| o.id == t.id) else { continue };
                 t.now = o.now;
                 t.swell.1 = o.swell.1;
-                for e in &mut t.edges {
-                    if let Some(o) = o.edges.iter_mut().find(|o| o.to_id == e.to_id) {
+                if let (Some(c), Some(o)) = (&mut t.channel, &mut o.channel) {
+                    c.now = o.now;
+                    if o.delay.len() == c.delay.len() { std::mem::swap(&mut o.delay, &mut c.delay) }
+                }
+                for e in &mut t.inputs {
+                    if let Some(o) = o.inputs.iter_mut().find(|o| o.from_id == e.from_id) {
                         e.now = o.now;
                         if o.delay.len() == e.delay.len() {
                             std::mem::swap(&mut o.delay, &mut e.delay);
@@ -235,6 +255,7 @@ impl Mixer {
     /// Sends something straight to an instrument, such as a key played by hand.
     pub fn event(&mut self, unit: usize, event: Event) {
         if let Some(Some(u)) = self.units.get_mut(unit) {
+            self.rests[unit].quiet = 0;
             u.event(0, event);
         }
     }
@@ -301,10 +322,6 @@ impl Mixer {
         let beat = plan.clock.beat(place as f64 / self.rate as f64);
         let context = Context { rate: self.rate, playing: going, bpm: plan.clock.bpm_at(beat), beat, sample: place, beats_per_bar: plan.beats_per_bar };
         let tracks = plan.tracks.len().min(self.buffers.len());
-        for b in &mut self.buffers[..tracks] {
-            b[0][..n].fill(0.0);
-            b[1][..n].fill(0.0);
-        }
         if going {
             self.notes(&plan, end);
         }
@@ -318,78 +335,11 @@ impl Mixer {
             l.now = to;
         }
 
-        for c in &mut plan.channels {
-            let Some(Some(unit)) = self.units.get_mut(c.unit) else { continue };
-            let [l, r] = &mut self.scratch;
-            // Some instruments listen too, and must not hear what another one just played.
-            l[..n].fill(0.0);
-            r[..n].fill(0.0);
-            unit.process(&mut l[..n], &mut r[..n], &context);
-            if let Some(out) = self.buffers.get_mut(c.track) {
-                mix(&self.scratch, out, n, &mut c.now, c.target, &mut c.delay);
-            }
-        }
-        if self.playing {
-            for a in plan.audio.iter().filter(|a| a.start < end && a.end > self.position && (going || a.kept)) {
-                if let Some(out) = self.buffers.get_mut(a.track) {
-                    recording(a, out, self.position, n);
-                }
-            }
-        }
-        for i in 0..tracks {
-            let t = &mut plan.tracks[i];
-            let (before, after) = self.buffers.split_at_mut(i + 1);
-            let own = &mut before[i];
-            for f in t.effects.iter_mut().filter(|f| f.enabled) {
-                let Some(Some(unit)) = self.units.get_mut(f.unit) else { continue };
-                let blend = f.mix < 1.0 || f.now < 1.0;
-                if blend || !f.dry.is_empty() {
-                    for k in 0..n {
-                        [self.dry[0][k], self.dry[1][k]] = f.dry.next([own[0][k], own[1][k]]);
-                    }
-                }
-                let [l, r] = &mut *own;
-                unit.process(&mut l[..n], &mut r[..n], &context);
-                self.shared.reduction[f.unit].store(unit.reduction().to_bits(), Relaxed);
-                if blend {
-                    let step = (f.mix - f.now) / n as f32;
-                    for k in 0..n {
-                        f.now += step;
-                        for side in 0..2 {
-                            own[side][k] = self.dry[side][k] + (own[side][k] - self.dry[side][k]) * f.now;
-                        }
-                    }
-                    f.now = f.mix;
-                }
-            }
-            let layer = t.layer.map_or((1.0, 0.0), |l| { let l = &plan.layers[l]; (l.from, l.step) });
-            let (from, to) = (layer.0 * t.swell.1, (layer.0 + layer.1 * n as f32) * t.swell.0);
-            let layer = (from, (to - from) / n as f32);
-            t.swell.1 = t.swell.0;
-            for side in 0..2 {
-                let step = (t.target[side] - t.now[side]) / n as f32;
-                let mut whole = layer.0;
-                let mut peak = 0f32;
-                for x in &mut own[side][..n] {
-                    t.now[side] += step;
-                    whole += layer.1;
-                    *x *= t.now[side] * whole;
-                    // One broken number would silence everything after it.
-                    if !x.is_finite() {
-                        *x = 0.0;
-                    }
-                    peak = peak.max(x.abs());
-                }
-                t.now[side] = t.target[side];
-                self.shared.peak(t.meter, side, peak);
-            }
-            for e in &mut t.edges {
-                if let Some(out) = after.get_mut(e.to - i - 1) {
-                    let mut now = [e.now; 2];
-                    mix(own, out, n, &mut now, [e.target; 2], &mut e.delay);
-                    e.now = e.target;
-                }
-            }
+        let round = Round { tracks: plan.tracks.as_mut_ptr(), count: tracks, buffers: self.buffers.as_mut_ptr(), units: self.units.as_mut_ptr(), rests: self.rests.as_mut_ptr(), layers: &plan.layers, audio: &plan.audio, shared: &self.shared, context, n, position: self.position, end, playing: self.playing, going };
+        match &mut self.crew {
+            Some(crew) if self.cores > 1 => crew.run(&round, self.cores - 1, n as f32 / self.rate),
+            // SAFETY: one after the other, and each only hears earlier ones.
+            _ => for i in 0..tracks { unsafe { round.run(i) } },
         }
         if self.playing {
             self.position = end;
@@ -461,14 +411,124 @@ impl Mixer {
                 AutoTarget::Swell(i) => plan.tracks[i].swell.0 = gain(value),
                 AutoTarget::TrackPan(i) => plan.tracks[i].target = balance(level(plan.tracks[i].target), value),
                 AutoTarget::Layer(i) => plan.layers[i].target = gain(value),
-                AutoTarget::Edge(i, e) => plan.tracks[i].edges[e].target = gain(value),
+                AutoTarget::Input(i, e) => plan.tracks[i].inputs[e].target = gain(value),
                 AutoTarget::Mix(i, e) => plan.tracks[i].effects[e].mix = value.clamp(0.0, 1.0),
                 AutoTarget::Param(slot, id) => {
                     if let Some(Some(u)) = self.units.get_mut(slot) {
+                        self.rests[slot].quiet = 0;
                         u.event(0, Event::Param { id, value });
                     }
                 }
             }
+        }
+    }
+}
+
+/// One block of all tracks, ready to be played by several threads.
+struct Round<'a> {
+    tracks: *mut TrackPlan,
+    count: usize,
+    buffers: *mut [[f32; BLOCK]; 2],
+    units: *mut Option<Box<dyn Unit>>,
+    rests: *mut Rest,
+    layers: &'a [LayerPlan],
+    audio: &'a [AudioPlan],
+    shared: &'a Shared,
+    context: Context,
+    n: usize,
+    position: i64,
+    end: i64,
+    playing: bool,
+    going: bool,
+}
+
+// SAFETY: a track changes only itself, its own buffer and its own units, and reads only the buffers of tracks that are done.
+unsafe impl Sync for Round<'_> {}
+
+impl Jobs for Round<'_> {
+    fn count(&self) -> usize {
+        self.count
+    }
+    fn waits(&self, i: usize) -> usize {
+        // SAFETY: asked before anything runs.
+        unsafe { (&(*self.tracks.add(i)).inputs).len() }
+    }
+    fn then(&self, i: usize) -> &[usize] {
+        // SAFETY: asked by whoever has just run this track, and nobody else touches it.
+        unsafe { &(*self.tracks.add(i)).then }
+    }
+    unsafe fn run(&self, i: usize) {
+        // SAFETY: no two tracks share a unit, as each belongs to one instrument or effect. See above for the rest.
+        let (t, own) = unsafe { (&mut *self.tracks.add(i), &mut *self.buffers.add(i)) };
+        let unit = |slot: usize| if slot < SLOTS { unsafe { (*self.units.add(slot)).as_mut() } } else { None };
+        let (n, context) = (self.n, &self.context);
+        own[0][..n].fill(0.0);
+        own[1][..n].fill(0.0);
+        if let Some(c) = &mut t.channel && let Some(unit) = unit(c.unit) {
+            // Some instruments listen too, and must not hear what another one just played.
+            let mut made = [[0.0; BLOCK]; 2];
+            let [l, r] = &mut made;
+            unit.process(&mut l[..n], &mut r[..n], context);
+            mix(&made, own, n, &mut c.now, c.target, &mut c.delay);
+        }
+        if self.playing {
+            for a in self.audio[t.audio.clone()].iter().filter(|a| a.start < self.end && a.end > self.position && (self.going || a.kept)) { recording(a, own, self.position, n) }
+        }
+        for e in &mut t.inputs {
+            // SAFETY: this track waited for that one.
+            let from = unsafe { &*self.buffers.add(e.from) };
+            let mut now = [e.now; 2];
+            mix(from, own, n, &mut now, [e.target; 2], &mut e.delay);
+            e.now = e.target;
+        }
+        for f in t.effects.iter_mut().filter(|f| f.enabled) {
+            let Some(unit) = unit(f.unit) else { continue };
+            // SAFETY: as with the unit it belongs to.
+            let rest = unsafe { &mut *self.rests.add(f.unit) };
+            let still = own.iter().all(|x| x[..n].iter().all(|x| *x == 0.0));
+            if still && unit.memory().is_some_and(|m| rest.quiet >= m.max(f.dry.len())) {
+                unit.rest(n);
+                rest.slept += n;
+                f.now = f.mix;
+                continue;
+            }
+            rest.slept = 0;
+            let blend = f.mix < 1.0 || f.now < 1.0;
+            let mut dry = [[0.0; BLOCK]; 2];
+            if blend || !f.dry.is_empty() {
+                for k in 0..n { [dry[0][k], dry[1][k]] = f.dry.next([own[0][k], own[1][k]]) }
+            }
+            let [l, r] = &mut *own;
+            unit.process(&mut l[..n], &mut r[..n], context);
+            rest.quiet = if still && l[..n].iter().chain(&r[..n]).all(|x| x.abs() < SILENCE) { rest.quiet + n } else { 0 };
+            self.shared.reduction[f.unit].store(unit.reduction().to_bits(), Relaxed);
+            if blend {
+                let step = (f.mix - f.now) / n as f32;
+                for k in 0..n {
+                    f.now += step;
+                    for side in 0..2 { own[side][k] = dry[side][k] + (own[side][k] - dry[side][k]) * f.now }
+                }
+                f.now = f.mix;
+            }
+        }
+        let layer = t.layer.map_or((1.0, 0.0), |l| { let l = &self.layers[l]; (l.from, l.step) });
+        let (from, to) = (layer.0 * t.swell.1, (layer.0 + layer.1 * n as f32) * t.swell.0);
+        let layer = (from, (to - from) / n as f32);
+        t.swell.1 = t.swell.0;
+        for side in 0..2 {
+            let step = (t.target[side] - t.now[side]) / n as f32;
+            let mut whole = layer.0;
+            let mut peak = 0f32;
+            for x in &mut own[side][..n] {
+                t.now[side] += step;
+                whole += layer.1;
+                *x *= t.now[side] * whole;
+                // One broken number would silence everything after it.
+                if !x.is_finite() { *x = 0.0 }
+                peak = peak.max(x.abs());
+            }
+            t.now[side] = t.target[side];
+            self.shared.peak(t.meter, side, peak);
         }
     }
 }
@@ -512,6 +572,45 @@ fn recording(a: &crate::plan::AudioPlan, out: &mut [[f32; BLOCK]; 2], position: 
                 crate::dsp::cubic(if i > 0 { data[i - 1] } else { 0.0 }, data[i], at(i + 1), at(i + 2), f)
             };
             out[side][k] += v * g;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::plan::{Builder, NoPlugins};
+    use kanade_core::*;
+
+    /// Two notes with a long silence between them: every effect falls asleep there, and nobody hears it.
+    #[test]
+    fn rest_is_not_heard() {
+        for kind in ["eq", "compressor", "limiter", "reverb", "delay", "saturator", "chorus", "stereo"] {
+            let mut p = Project { tempo: vec![TempoPoint { beat: 0.0, bpm: 60.0 }], ..Default::default() };
+            let t = p.add_instrument("Synth", Instrument::Synth(Synth::default()));
+            p.add_effect(t, EffectKind::preset(kind).unwrap(), None).unwrap();
+            let q = p.add_pattern("Two", 24.0);
+            Arc::make_mut(&mut p.patterns[0]).notes = [0.0, 23.0].map(|s| Note::new(s, 0.5, 60, 100)).to_vec();
+            p.add_clip(t, 0.0, 24.0, Content::Pattern { pattern: q }).unwrap();
+            let play = |restless: bool| {
+                let mut m = Mixer::new(48000);
+                m.swap(Builder::new(48000, Box::new(NoPlugins), true).plan(&p));
+                m.play();
+                let (mut sound, mut slept) = (vec![], 0);
+                for _ in 0..24 * 48000 / BLOCK {
+                    if restless { m.rests.iter_mut().for_each(|r| r.quiet = 0) }
+                    m.block(BLOCK);
+                    slept = m.rests.iter().map(|r| r.slept).max().unwrap().max(slept);
+                    sound.extend_from_slice(&m.master()[0]);
+                }
+                (sound, slept)
+            };
+            let ((a, slept), (b, never)) = (play(false), play(true));
+            assert!(slept > 48000 && never == 0, "{kind} slept {slept} samples");
+            let late = 23 * 48000;
+            assert!(b[late..].iter().any(|x| x.abs() > 0.01), "{kind} is silent");
+            let apart = a.iter().zip(&b).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            assert!(apart < 1e-5, "{kind} differs by {apart}");
         }
     }
 }

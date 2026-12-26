@@ -14,3 +14,5 @@ wasmtime = { version = "52", default-features = false, features = ["cranelift", 
 serde_json = "1"
 symphonia = { version = "0.6", default-features = false, features = ["wav", "aiff", "flac", "mp3", "ogg", "vorbis", "pcm", "isomp4", "aac"] }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_SystemInformation", "Win32_System_Threading"] }

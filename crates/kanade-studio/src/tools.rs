@@ -1255,6 +1255,9 @@ pub struct Preferences {
     pub remove_plugin_folder: Option<PathBuf>,
     /// How many processor cores exports and other heavy work may use together. 0 leaves it to Kanade.
     pub cores: Option<usize>,
+    /// How many processor cores may play tracks at once while listening. More let larger songs play without stutter;
+    /// the sound is the same. 0 leaves it to Kanade.
+    pub live_cores: Option<usize>,
     /// GB of memory beyond which heavy work waits for its turn instead of running side by side. 0 leaves it to Kanade.
     pub memory_gb: Option<u32>,
     /// GB on disk for kept sounds of frozen tracks and of tracks with plugins.
@@ -3529,6 +3532,7 @@ impl Server {
                 if let Some(i) = input { x.input = i }
                 if let Some(b) = a.block { x.block = (b > 0).then_some(b.clamp(32, 8192)) }
                 if let Some(n) = a.cores { x.cores = (n > 0).then_some(n.min(crate::cores::all())) }
+                if let Some(n) = a.live_cores { x.live_cores = (n > 0).then_some(n.min(crate::cores::all())) }
                 if let Some(n) = a.memory_gb { x.memory = (n > 0).then_some(n) }
                 if let Some(n) = a.kept_gb { x.kept = Some(n) }
                 if let Some(t) = theme { x.theme = t }
@@ -3540,8 +3544,8 @@ impl Server {
             });
             let x = s.settings.get();
             let all = |f: &[PathBuf]| if f.is_empty() { "none".into() } else { f.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join("; ") };
-            Ok(format!("output: {} (there are: {})\ninput: {} (there are: {})\nblock: {}\nprocessor cores for exports: {} of {}\nmemory: at most {} of {:.0} GB before heavy work waits, {:.1} in use\nkept sounds: {:.1} of {} GB\nsound folders: {}\nplugin folders besides the usual: {}\ntheme: {} (there are: {})\nfollow: {}\nassistants may install models: {}\nrecent songs: {}\nrecordings are kept in {}",
-                x.output.as_deref().unwrap_or("system"), outs.join(", "), x.input.as_deref().unwrap_or("system"), ins.join(", "), x.block.map_or("system".into(), |b| b.to_string()), x.cores(), crate::cores::all(), x.memory_gb(), crate::cores::memory(), crate::cores::memory_used(), s.kept.size() as f64 / 1e9, x.kept_gb(), all(&x.folders), all(&x.plugin_folders), THEMES[x.theme.min(THEMES.len() - 1)], THEMES.join(", "), x.follow, !x.no_installs, all(&x.recent), s.recordings.display()).into())
+            Ok(format!("output: {} (there are: {})\ninput: {} (there are: {})\nblock: {}\nprocessor cores for exports: {} of {}, for listening: {}\nmemory: at most {} of {:.0} GB before heavy work waits, {:.1} in use\nkept sounds: {:.1} of {} GB\nsound folders: {}\nplugin folders besides the usual: {}\ntheme: {} (there are: {})\nfollow: {}\nassistants may install models: {}\nrecent songs: {}\nrecordings are kept in {}",
+                x.output.as_deref().unwrap_or("system"), outs.join(", "), x.input.as_deref().unwrap_or("system"), ins.join(", "), x.block.map_or("system".into(), |b| b.to_string()), x.cores(), crate::cores::all(), x.live_cores(), x.memory_gb(), crate::cores::memory(), crate::cores::memory_used(), s.kept.size() as f64 / 1e9, x.kept_gb(), all(&x.folders), all(&x.plugin_folders), THEMES[x.theme.min(THEMES.len() - 1)], THEMES.join(", "), x.follow, !x.no_installs, all(&x.recent), s.recordings.display()).into())
         })
         .await
     }

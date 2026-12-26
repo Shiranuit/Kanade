@@ -31,6 +31,8 @@ struct Feed {
     right: Vec<f32>,
     channels: usize,
     rate: f32,
+    /// This thread has asked for a fast core.
+    settled: bool,
     /// For tests: plays without being heard.
     silent: bool,
 }
@@ -38,6 +40,7 @@ struct Feed {
 impl Feed {
     fn fill<T: Copy>(&mut self, data: &mut [T], late: Duration, convert: impl Fn(f32) -> T) {
         crate::fast_floats();
+        if !std::mem::replace(&mut self.settled, true) { crate::crew::prefer_fast() }
         let start = Instant::now();
         // Old plans must find room to go back, or dropping them here would cost time.
         while self.outbox.slots() > 0 {
@@ -108,9 +111,10 @@ impl Player {
         let (rate, channels) = (config.sample_rate, config.channels as usize);
         let (commands, inbox) = RingBuffer::<Command>::new(1024);
         let (outbox, old) = RingBuffer::<Box<Plan>>::new(1024);
-        let mixer = Mixer::new(rate);
+        let mut mixer = Mixer::new(rate);
+        mixer.set_cores(wanted.cores, true);
         let shared = mixer.shared.clone();
-        let mut feed = Feed { mixer, inbox, outbox, left: vec![0.0; 16384], right: vec![0.0; 16384], channels, rate: rate as f32, silent: std::env::var_os("KANADE_SILENT").is_some() };
+        let mut feed = Feed { mixer, inbox, outbox, left: vec![0.0; 16384], right: vec![0.0; 16384], channels, rate: rate as f32, settled: false, silent: std::env::var_os("KANADE_SILENT").is_some() };
         let late = |i: &cpal::OutputCallbackInfo| { let t = i.timestamp(); t.playback.saturating_duration_since(t.callback) };
         let trouble = |e: cpal::Error| eprintln!("Sound output: {e}");
         let stream = match format {

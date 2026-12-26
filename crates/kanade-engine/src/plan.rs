@@ -17,6 +17,8 @@ use crate::unit::{Context, Spec, Unit};
 
 /// How many instruments and effects a song may have.
 pub const SLOTS: usize = 2048;
+/// How many tracks.
+pub const TRACKS: usize = 1024;
 
 /// Brings external plugins into the engine.
 pub trait Host {
@@ -53,7 +55,6 @@ impl Unit for Missing {
 pub(crate) struct ChannelPlan {
     pub id: Id,
     pub unit: usize,
-    pub track: usize,
     pub target: [f32; 2],
     pub now: [f32; 2],
     pub delay: DelayLine,
@@ -68,9 +69,10 @@ pub(crate) struct FxPlan {
     pub dry: DelayLine,
 }
 
-pub(crate) struct Edge {
-    pub to: usize,
-    pub to_id: Id,
+/// What a track gets from another one.
+pub(crate) struct Input {
+    pub from: usize,
+    pub from_id: Id,
     pub target: f32,
     pub now: f32,
     pub delay: DelayLine,
@@ -80,10 +82,17 @@ pub(crate) struct TrackPlan {
     pub id: Id,
     /// Where its level is shown.
     pub meter: usize,
+    /// Its instrument.
+    pub channel: Option<ChannelPlan>,
+    /// Its part of `Plan::audio`.
+    pub audio: std::ops::Range<usize>,
+    /// From the first track to the last. Each only touches its own, so that tracks can be played side by side.
+    pub inputs: Vec<Input>,
+    /// The tracks that wait for this one, once for each of their inputs.
+    pub then: Vec<usize>,
     pub effects: Vec<FxPlan>,
     pub target: [f32; 2],
     pub now: [f32; 2],
-    pub edges: Vec<Edge>,
     pub layer: Option<usize>,
     /// How its patterns swell: where that goes, and where it is.
     pub swell: (f32, f32),
@@ -139,7 +148,7 @@ pub(crate) enum AutoTarget {
     Swell(usize),
     TrackPan(usize),
     Layer(usize),
-    Edge(usize, usize),
+    Input(usize, usize),
     Mix(usize, usize),
     Param(usize, u32),
 }
@@ -152,7 +161,6 @@ pub(crate) struct AutoPlan {
 
 /// Everything the audio thread needs, ready to swap in at once.
 pub struct Plan {
-    pub(crate) channels: Vec<ChannelPlan>,
     /// Sorted so that sound only ever flows forward; the master is last.
     pub(crate) tracks: Vec<TrackPlan>,
     pub(crate) layers: Vec<LayerPlan>,
@@ -162,6 +170,7 @@ pub struct Plan {
     pub(crate) unstage: bool,
     pub(crate) notes: Vec<NotePlan>,
     pub(crate) curves: Vec<Moving>,
+    /// Sorted by track.
     pub(crate) audio: Vec<AudioPlan>,
     pub(crate) automation: Vec<AutoPlan>,
     pub(crate) specs: Vec<(usize, Spec)>,
@@ -250,7 +259,7 @@ impl Builder {
             curves: Vec<Moving>,
         }
         let rate = self.library.rate as f64;
-        let units: HashMap<Id, (usize, Option<f32>)> = plan.channels.iter().map(|c| {
+        let units: HashMap<Id, (usize, Option<f32>)> = plan.tracks.iter().filter_map(|t| t.channel.as_ref()).map(|c| {
             let wheel = p.track(c.id).ok().and_then(|t| t.instrument()).and_then(|i| if let Instrument::Plugin(r) = &**i { Some(r.wheel.max(0.1)) } else { None });
             (c.id, (c.unit, wheel))
         }).collect();
@@ -410,7 +419,6 @@ impl Builder {
         let clock = p.clock();
         let at = |beat: f64| (clock.seconds(beat) * rate).round() as i64;
         let mut plan = Box::new(Plan {
-            channels: vec![],
             tracks: vec![],
             layers: vec![],
             stage: None,
@@ -447,18 +455,20 @@ impl Builder {
 
         // Instruments.
         let mut arrival = vec![0usize; order.len()];
-        let mut late = vec![];
+        let mut late = vec![0usize; order.len()];
+        let mut channels: Vec<Option<(ChannelPlan, usize)>> = order.iter().map(|_| None).collect();
         for t in &p.tracks {
             let Some(i) = t.instrument() else { continue };
             let (unit, latency) = self.unit(t.id, Settings::Instrument(i.clone()), &mut plan);
             let track = index[&t.id];
             let target = if direct(t.id) { [1.0; 2] } else { [0.0; 2] };
             arrival[track] = arrival[track].max(latency);
-            late.push(latency);
-            plan.channels.push(ChannelPlan { id: t.id, unit, track, target, now: target, delay: DelayLine::default() });
+            channels[track] = Some((ChannelPlan { id: t.id, unit, target, now: target, delay: DelayLine::default() }, latency));
         }
 
         // Tracks, in the order sound flows through them.
+        if order.len() > TRACKS { self.problems.push(format!("The song has more than {TRACKS} tracks")) }
+        let mut inputs: Vec<Vec<Input>> = order.iter().map(|_| vec![]).collect();
         for (i, &t) in order.iter().enumerate() {
             let t = &p.tracks[t];
             let mut latency = arrival[i];
@@ -468,14 +478,15 @@ impl Builder {
                 fx.push(FxPlan { id: e.id, unit, enabled: e.enabled, mix: e.mix, now: e.mix, dry: DelayLine::new(if e.enabled { l } else { 0 }) });
                 latency += if e.enabled { l } else { 0 };
             }
-            let mut edges = vec![];
+            let mut then = vec![];
             let outs = t.output.iter().map(|o| (*o, 0.0)).chain(t.sends.iter().map(|s| (s.to, s.gain_db)));
             for (to, level) in outs {
-                let Some(&k) = index.get(&to).filter(|k| **k > i) else { continue };
+                let Some(&k) = index.get(&to).filter(|k| **k > i && **k < TRACKS) else { continue };
                 let open = audible.contains(&(t.id, to));
                 let target = if open { gain(level) } else { 0.0 };
                 arrival[k] = arrival[k].max(latency);
-                edges.push(Edge { to: k, to_id: to, target, now: target, delay: DelayLine::default() });
+                inputs[k].push(Input { from: i, from_id: t.id, target, now: target, delay: DelayLine::default() });
+                then.push(k);
             }
             let target = if t.mute { [0.0; 2] } else { balance(gain(t.gain_db), t.pan) };
             let meter = match self.meters.get(&t.id) {
@@ -486,21 +497,17 @@ impl Builder {
                     m
                 }
             };
-            plan.tracks.push(TrackPlan { id: t.id, meter, effects: fx, target, now: target, edges, layer: t.layer.and_then(|l| p.layers.iter().position(|x| x.id == l)), swell: (1.0, 1.0) });
-            late.push(latency);
+            plan.tracks.push(TrackPlan { id: t.id, meter, channel: None, audio: 0..0, inputs: vec![], then, effects: fx, target, now: target, layer: t.layer.and_then(|l| p.layers.iter().position(|x| x.id == l)), swell: (1.0, 1.0) });
+            late[i] = latency;
         }
         plan.layers = p.layers.iter().map(|l| LayerPlan { id: l.id, target: gain(l.gain_db), now: gain(l.gain_db), from: 0.0, step: 0.0 }).collect();
         plan.latency = *late.last().unwrap_or(&0);
 
-        let instruments = plan.channels.len();
         // Everything that meets somewhere is delayed to the slowest arrival there.
-        for (c, l) in plan.channels.iter_mut().zip(&late) {
-            c.delay = DelayLine::new(arrival[c.track] - l);
-        }
-        for (t, l) in plan.tracks.iter_mut().zip(&late[instruments..]) {
-            for e in &mut t.edges {
-                e.delay = DelayLine::new(arrival[e.to] - l);
-            }
+        for (i, (t, (channel, mut inputs))) in plan.tracks.iter_mut().zip(channels.into_iter().zip(inputs)).enumerate() {
+            t.channel = channel.map(|(c, l)| ChannelPlan { delay: DelayLine::new(arrival[i] - l), ..c });
+            for e in &mut inputs { e.delay = DelayLine::new(arrival[i] - late[e.from]) }
+            t.inputs = inputs;
         }
 
         // Notes and recordings.
@@ -521,6 +528,9 @@ impl Builder {
             }
         }
 
+        plan.audio.sort_by_key(|a| a.track);
+        for (i, t) in plan.tracks.iter_mut().enumerate() { t.audio = plan.audio.partition_point(|a| a.track < i)..plan.audio.partition_point(|a| a.track <= i) }
+
         // Automation.
         for a in &p.automation {
             let track = |id: Id| index.get(&id).copied();
@@ -528,7 +538,7 @@ impl Builder {
                 Target::TrackGain { track: t } => track(t).filter(|_| p.track(t).is_ok_and(|t| !t.mute)).map(AutoTarget::TrackGain),
                 Target::TrackPan { track: t } => track(t).map(AutoTarget::TrackPan),
                 Target::LayerGain { layer } => p.layers.iter().position(|l| l.id == layer).map(AutoTarget::Layer),
-                Target::SendGain { track: t, to } => track(t).and_then(|i| plan.tracks[i].edges.iter().position(|e| e.to_id == to && e.target > 0.0).map(|e| AutoTarget::Edge(i, e))),
+                Target::SendGain { track: t, to } => track(to).and_then(|i| plan.tracks[i].inputs.iter().position(|e| e.from_id == t && e.target > 0.0).map(|e| AutoTarget::Input(i, e))),
                 Target::EffectMix { effect } => plan.tracks.iter().enumerate().find_map(|(i, t)| t.effects.iter().position(|e| e.id == effect).map(|e| AutoTarget::Mix(i, e))),
                 Target::PluginParam { owner, param } => self.slot(owner).map(|s| AutoTarget::Param(s, param)),
             };

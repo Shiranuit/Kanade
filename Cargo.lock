@@ -1911,6 +1911,7 @@ dependencies = [
  "serde_json",
  "symphonia",
  "wasmtime",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

@@ -50,6 +50,9 @@ impl Unit for Eq {
     fn process(&mut self, l: &mut [f32], r: &mut [f32], c: &Context) {
         work(self, l, r, c)
     }
+    fn memory(&self) -> Option<usize> {
+        Some((self.rate * 0.1) as usize)
+    }
     fn configure(&mut self, spec: &mut Spec) {
         if let Spec::Effect(k) = spec
             && let EffectKind::Eq { bands } = &**k {
@@ -98,6 +101,9 @@ impl Work for Compressor {
 impl Unit for Compressor {
     fn process(&mut self, l: &mut [f32], r: &mut [f32], c: &Context) {
         work(self, l, r, c)
+    }
+    fn memory(&self) -> Option<usize> {
+        (self.reduction < 1e-3).then_some((self.rate * 0.1) as usize)
     }
     fn configure(&mut self, spec: &mut Spec) {
         if let Spec::Effect(k) = spec
@@ -229,6 +235,9 @@ impl Work for Limiter {
 impl Unit for Limiter {
     fn process(&mut self, l: &mut [f32], r: &mut [f32], c: &Context) {
         work(self, l, r, c)
+    }
+    fn memory(&self) -> Option<usize> {
+        (self.held > 0.9999).then_some((self.rate * 0.1) as usize)
     }
     fn configure(&mut self, spec: &mut Spec) {
         if let Spec::Effect(k) = spec
@@ -394,6 +403,12 @@ impl Unit for Reverb {
     fn process(&mut self, l: &mut [f32], r: &mut [f32], c: &Context) {
         work(self, l, r, c)
     }
+    fn memory(&self) -> Option<usize> {
+        Some(self.lines[0].len() + self.before.len() + (self.rate * 0.1) as usize)
+    }
+    fn rest(&mut self, samples: usize) {
+        for _ in 0..samples { self.phase = (self.phase + 0.7 / self.rate).fract() }
+    }
     fn configure(&mut self, spec: &mut Spec) {
         if let Spec::Effect(k) = spec
             && let EffectKind::Reverb { size, damping, predelay_ms, low_cut_hz, width } = **k {
@@ -456,6 +471,13 @@ impl Unit for Echo {
     fn process(&mut self, l: &mut [f32], r: &mut [f32], c: &Context) {
         work(self, l, r, c)
     }
+    fn memory(&self) -> Option<usize> {
+        Some(self.data.len())
+    }
+    fn rest(&mut self, _: usize) {
+        // The tempo may have changed meanwhile. Begins with the time that is right then.
+        self.time = 0.0;
+    }
     fn configure(&mut self, spec: &mut Spec) {
         if let Spec::Effect(k) = spec
             && let EffectKind::Delay { beats, feedback, ping_pong, high_cut_hz } = **k {
@@ -506,6 +528,9 @@ impl Unit for Saturator {
     fn process(&mut self, l: &mut [f32], r: &mut [f32], c: &Context) {
         work(self, l, r, c)
     }
+    fn memory(&self) -> Option<usize> {
+        Some(4096)
+    }
     fn configure(&mut self, spec: &mut Spec) {
         if let Spec::Effect(k) = spec
             && let EffectKind::Saturator { drive_db } = **k {
@@ -548,6 +573,12 @@ impl Unit for Chorus {
     fn process(&mut self, l: &mut [f32], r: &mut [f32], c: &Context) {
         work(self, l, r, c)
     }
+    fn memory(&self) -> Option<usize> {
+        Some(self.data.len())
+    }
+    fn rest(&mut self, samples: usize) {
+        for _ in 0..samples { self.phase = (self.phase + self.hz / self.rate).fract() }
+    }
     fn configure(&mut self, spec: &mut Spec) {
         if let Spec::Effect(k) = spec
             && let EffectKind::Chorus { rate_hz, depth } = **k {
@@ -582,6 +613,9 @@ impl Work for Stereo {
 impl Unit for Stereo {
     fn process(&mut self, l: &mut [f32], r: &mut [f32], c: &Context) {
         work(self, l, r, c)
+    }
+    fn memory(&self) -> Option<usize> {
+        Some((self.rate * 0.1) as usize)
     }
     fn configure(&mut self, spec: &mut Spec) {
         if let Spec::Effect(k) = spec

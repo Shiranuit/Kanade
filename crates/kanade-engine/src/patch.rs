@@ -151,6 +151,8 @@ pub struct PatchUnit {
     rate: f32,
     effect: bool,
     shaped: bool,
+    /// See `Unit::memory`.
+    memory: Option<usize>,
     room: Option<Around>,
     pub scope: Arc<Scope>,
     /// What could not be found.
@@ -218,9 +220,15 @@ impl PatchUnit {
         let wide = is_x86_feature_detected!("avx2");
         #[cfg(not(target_arch = "x86_64"))]
         let wide = false;
+        // Waves and chance go on by themselves, and so does what looks at the time.
+        let quiet = patch.parts.iter().all(|p| matches!(p.kind, PartKind::Filter { .. } | PartKind::Delay { .. } | PartKind::Slow { .. } | PartKind::Level { .. } | PartKind::Value { .. } | PartKind::Body { .. } | PartKind::Vowel { .. } | PartKind::Tone { .. }));
+        let clock = |r: &usize| *r == 7 || *r == 9;
+        let timed = program.out.iter().any(clock) || program.steps.iter().any(|s| match s { Step::One(_, a, _) => clock(a), Step::Two(_, a, b, _) => clock(a) || clock(b), Step::Part(_, i, _) => i.iter().any(clock) });
+        let longest = patch.parts.iter().map(|p| if let PartKind::Delay { longest, .. } = p.kind { longest } else { 0.0 }).sum::<f32>();
+        let memory = (effect && quiet && !timed).then_some(((longest + 0.5) * rate) as usize);
         let mut knobs = [(0.0, 0.0); MOST_KNOBS];
         for (k, n) in knobs.iter_mut().zip(&patch.knobs) { *k = (n.value, n.value) }
-        Ok(Self { room: patch.room.filter(|_| !effect).and_then(|r| Around::new(r, rate)), shaped: patch.has_envelope(), patch: patch.clone(), moving: Vec::with_capacity(program.fixed.len()), program, used, wide, fixed, rows, knobs, runners, voices, queue: Queue::default(), clock: 0, rate, effect, scope, problems })
+        Ok(Self { room: patch.room.filter(|_| !effect).and_then(|r| Around::new(r, rate)), shaped: patch.has_envelope(), memory, patch: patch.clone(), moving: Vec::with_capacity(program.fixed.len()), program, used, wide, fixed, rows, knobs, runners, voices, queue: Queue::default(), clock: 0, rate, effect, scope, problems })
     }
 
     /// Goes on where another one is, so that notes sound through a change. What the other one had is left with it.
@@ -618,8 +626,10 @@ impl PatchUnit {
         while at < l.len() {
             let n = (l.len() - at).min(PIECE);
             for (i, k) in self.knobs.iter_mut().enumerate().take(self.patch.knobs.len()) {
+                let row = &mut self.rows[KNOBS + i];
+                if k.0 == k.1 && row[0] == k.0 && row[PIECE - 1] == k.0 { continue }
                 let new = if (k.1 - k.0).abs() < 1e-6 { k.1 } else { k.0 + (k.1 - k.0) * slow };
-                for (j, x) in self.rows[KNOBS + i].iter_mut().enumerate() { *x = k.0 + (new - k.0) * j as f32 / PIECE as f32 }
+                for (j, x) in row.iter_mut().enumerate() { *x = k.0 + (new - k.0) * j as f32 / PIECE as f32 }
                 k.0 = new;
             }
             self.moving.retain_mut(|(r, now, goal)| {
@@ -643,6 +653,9 @@ fn release(v: &mut Voice) {
 }
 
 impl Unit for PatchUnit {
+    fn memory(&self) -> Option<usize> {
+        self.memory
+    }
     fn event(&mut self, offset: usize, e: Event) {
         // From the lowest to the highest place of a knob, as with plugins.
         if let Event::Param { id, value } = e {

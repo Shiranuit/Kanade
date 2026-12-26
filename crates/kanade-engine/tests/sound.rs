@@ -133,6 +133,52 @@ fn live_playback_equals_export() {
     assert!(peak(&l) > 0.05);
 }
 
+/// A song in which tracks feed others in many ways gives the very same numbers on any number of cores.
+#[test]
+fn many_cores_sound_like_one() {
+    let mut p = synth(Synth::default(), 57, 0.0, 1.5);
+    let q = p.patterns[0].id;
+    let mut buses = vec![];
+    for i in 0..6 {
+        let b = p.add_track(&format!("Shared {i}"), Source::Bus);
+        p.add_effect(b, EffectKind::preset(["reverb", "chorus", "limiter", "saturator", "delay", "compressor"][i]).unwrap(), None).unwrap();
+        buses.push(b);
+    }
+    for i in 0..30 {
+        let t = p.add_instrument(&format!("Track {i}"), Instrument::Synth(Synth::default()));
+        p.add_effect(t, EffectKind::preset(["limiter", "eq", "chorus"][i % 3]).unwrap(), None).unwrap();
+        p.add_clip(t, i as f64 * 0.04, 1.0, Content::Pattern { pattern: q }).unwrap();
+        let track = p.tracks.iter_mut().find(|x| x.id == t).unwrap();
+        (track.gain_db, track.pan) = (-25.0, (i % 5) as f32 * 0.4 - 0.8);
+        track.sends = vec![Send { to: buses[i % 6], gain_db: -6.0 }, Send { to: buses[(i + 2) % 6], gain_db: -9.0 }];
+        if i % 4 == 0 { track.output = Some(buses[i % 5]) }
+    }
+    for i in 0..5 { p.tracks.iter_mut().find(|t| t.id == buses[i]).unwrap().sends = vec![Send { to: buses[i + 1], gain_db: -8.0 }] }
+    let r = &Request { rate: RATE, stems: buses.clone(), ..Default::default() };
+    let one = render(&p, Box::new(NoPlugins), r, |_| true).unwrap();
+    assert!(peak(&one.sound[0]) > 0.01);
+    // The number changes on the way, as it does when others need them.
+    let mut asked = 0;
+    let many = render_on(&p, Box::new(NoPlugins), r, || { asked += 1; [4, 2, 1, 3][asked % 4] }, |_| true).unwrap();
+    assert!(one.sound == many.sound, "not the same on several cores");
+    for (a, b) in one.stems.iter().zip(&many.stems) { assert!(a.1 == b.1, "a shared track differs") }
+    // The same live, where they sleep when there is little to do.
+    let live = |cores: usize| {
+        let mut m = Mixer::new(RATE);
+        m.set_cores(cores, true);
+        let mut b = Builder::new(RATE, Box::new(NoPlugins), false);
+        m.swap(b.plan(&p));
+        m.play();
+        let (mut l, mut r) = (vec![0.0; RATE as usize * 2], vec![0.0; RATE as usize * 2]);
+        for (i, (l, r)) in l.chunks_mut(441).zip(r.chunks_mut(441)).enumerate() {
+            if i % 40 == 9 { m.swap(b.plan(&p)); }
+            m.process(l, r);
+        }
+        [l, r]
+    };
+    assert!(live(1) == live(4), "not the same live");
+}
+
 #[test]
 fn sampler_pitches_and_chooses_zones() {
     let mut p = synth(plain(), 72, 0.0, 1.0);

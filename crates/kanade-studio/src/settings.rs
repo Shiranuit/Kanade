@@ -29,6 +29,8 @@ pub struct Settings {
     pub block: Option<u32>,
     /// Processor cores for exports and other heavy work. Chosen by Kanade when `None`.
     pub cores: Option<usize>,
+    /// Processor cores that play tracks live. Chosen by Kanade when `None`.
+    pub live_cores: Option<usize>,
     /// Memory in GB above which heavy work waits for its turn. Chosen by Kanade when `None`.
     pub memory: Option<u32>,
     /// Space on disk in GB for kept sounds.
@@ -41,7 +43,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: 0, folders: vec![], plugin_folders: vec![], follow: true, recent: vec![], collection: None, output: None, input: None, block: None, cores: None, memory: None, kept: None, no_installs: false, layout: None }
+        Self { theme: 0, folders: vec![], plugin_folders: vec![], follow: true, recent: vec![], collection: None, output: None, input: None, block: None, cores: None, live_cores: None, memory: None, kept: None, no_installs: false, layout: None }
     }
 }
 
@@ -56,6 +58,10 @@ impl Settings {
     pub fn cores(&self) -> usize {
         let all = crate::cores::all();
         self.cores.unwrap_or((all / 2).min(4)).clamp(1, all)
+    }
+    pub fn live_cores(&self) -> usize {
+        let all = crate::cores::all();
+        self.live_cores.unwrap_or((all / 2).min(6)).clamp(1, all)
     }
 }
 
@@ -90,6 +96,6 @@ impl Shelf {
     }
     pub(crate) fn sound(&self) -> kanade_engine::Wanted {
         let s = lock(&self.now);
-        kanade_engine::Wanted { output: s.output.clone(), block: s.block }
+        kanade_engine::Wanted { output: s.output.clone(), block: s.block, cores: s.live_cores() }
     }
 }

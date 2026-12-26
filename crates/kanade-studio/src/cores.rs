@@ -11,6 +11,8 @@ pub struct Cores {
     settings: Arc<Shelf>,
     used: Mutex<usize>,
     freed: Condvar,
+    /// How many wait for one.
+    waiting: AtomicUsize,
 }
 
 /// A core in use. Meanwhile its thread gives way to the music and to other programs.
@@ -63,7 +65,7 @@ pub fn memory_used() -> f64 {
 
 impl Cores {
     pub(crate) fn new(settings: Arc<Shelf>) -> Self {
-        Self { settings, used: Mutex::new(0), freed: Condvar::new() }
+        Self { settings, used: Mutex::new(0), freed: Condvar::new(), waiting: AtomicUsize::new(0) }
     }
     pub fn limit(&self) -> usize {
         self.settings.get().cores()
@@ -73,6 +75,7 @@ impl Cores {
     }
     /// Waits for a free core, and for memory.
     pub fn take(&self) -> Core<'_> {
+        self.waiting.fetch_add(1, Relaxed);
         let mut used = lock(&self.used);
         // The first may always work, or nothing would ever end.
         while *used >= self.limit() || *used > 0 && self.is_full() {
@@ -81,7 +84,12 @@ impl Cores {
         }
         *used += 1;
         drop(used);
+        self.waiting.fetch_sub(1, Relaxed);
         Core::new(self)
+    }
+    /// Further cores for a song that is being played into memory, as long as nobody else needs them.
+    pub(crate) fn lend(&self) -> Lent<'_> {
+        Lent { of: self, many: 0 }
     }
     fn spare(&self) -> Option<Core<'_>> {
         let mut used = lock(&self.used);
@@ -108,6 +116,34 @@ impl Cores {
             run();
         });
         done.into_inner().unwrap_or_else(|e| e.into_inner()).into_iter().flatten().collect()
+    }
+}
+
+/// Cores that nobody needs right now.
+pub(crate) struct Lent<'a> {
+    of: &'a Cores,
+    many: usize,
+}
+
+impl Lent<'_> {
+    /// How many there are now. To be asked often: when others wait, all go back.
+    pub fn now(&mut self) -> usize {
+        let limit = self.of.limit();
+        let mut used = lock(&self.of.used);
+        let others = *used - self.many;
+        let many = if self.of.waiting.load(Relaxed) > 0 { 0 } else { limit.saturating_sub(others) };
+        *used = others + many;
+        drop(used);
+        if many < self.many { self.of.freed.notify_all() }
+        self.many = many;
+        many
+    }
+}
+
+impl Drop for Lent<'_> {
+    fn drop(&mut self) {
+        *lock(&self.of.used) -= self.many;
+        self.of.freed.notify_all();
     }
 }
 
@@ -157,5 +193,22 @@ mod tests {
         std::thread::scope(|s| for _ in 0..2 { s.spawn(|| assert_eq!(cores.share(&list, work), list.iter().map(|x| x * 2).collect::<Vec<_>>())); });
         assert!(most.load(Relaxed) <= limit, "{} of {limit}", most.load(Relaxed));
         assert_eq!(*lock(&cores.used), 0);
+    }
+
+    #[test]
+    fn lent_cores_go_back_when_others_wait() {
+        let cores = Cores::new(Arc::new(Shelf::open(std::env::temp_dir().join("kanade-cores-none.json"))));
+        let limit = cores.limit();
+        let _mine = cores.take();
+        let mut lent = cores.lend();
+        assert_eq!(lent.now(), limit - 1);
+        if limit > 1 {
+            std::thread::scope(|s| {
+                let other = s.spawn(|| drop(cores.take()));
+                while !other.is_finished() { assert!(lent.now() < limit); std::thread::yield_now() }
+            });
+        }
+        drop(lent);
+        assert_eq!(*lock(&cores.used), 1);
     }
 }

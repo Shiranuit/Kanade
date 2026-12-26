@@ -229,12 +229,20 @@ fn sound_page(ui: &mut Ui, x: &mut Prefs, outs: &[String], ins: &[String]) {
 
 fn performance_page(ui: &mut Ui, x: &mut Prefs) {
     let all = kanade_studio::cores::all();
-    setting(ui, "Processor cores for exports", "Shared by everything heavy: exports, separate track files and the listening checks of assistants. When all are busy, the next export waits its turn. More cores help most when you export every track as its own file. A single file always takes one.", |ui| {
+    setting(ui, "Processor cores for exports", "Shared by everything heavy: exports, separate track files and the listening checks of assistants. When all are busy, the next export waits its turn. More cores make exports faster, most of all of songs with many tracks.", |ui| {
         ui.horizontal(|ui| {
             let mut own = x.cores.is_some();
             let mut n = x.cores();
             let slide = ui.add_enabled(own, Slider::new(&mut n, 1..=all).text(format!("of {all}")));
             if ui.checkbox(&mut own, "Choose myself").changed() || slide.changed() { x.cores = own.then_some(n) }
+        });
+    });
+    setting(ui, "Processor cores for listening", "Tracks are played side by side on so many cores, so that large songs play without stutter. The sound is the same with any number. Small songs only use one.", |ui| {
+        ui.horizontal(|ui| {
+            let mut own = x.live_cores.is_some();
+            let mut n = x.live_cores();
+            let slide = ui.add_enabled(own, Slider::new(&mut n, 1..=all).text(format!("of {all}")));
+            if ui.checkbox(&mut own, "Choose myself").changed() || slide.changed() { x.live_cores = own.then_some(n) }
         });
     });
     let whole = kanade_studio::cores::memory().round() as u32;

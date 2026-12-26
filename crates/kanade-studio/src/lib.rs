@@ -34,7 +34,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use kanade_core::{Author, Project, Result, Song, Source, SongId, Workspace, file};
-use kanade_engine::{Rendered, Request, Sample, render};
+use kanade_engine::{Rendered, Request, Sample};
 use kanade_plugins::Plugins;
 
 pub use live::{Heard, Live, Recording, Status, When};
@@ -231,7 +231,9 @@ impl Studio {
     /// The same for a song as it is given, without asking for a processor core.
     pub(crate) fn play_out(&self, project: &Project, request: &Request, mut progress: impl FnMut(f32) -> bool) -> Result<Rendered> {
         let plugins = Plugins::default();
-        let result = render(project, Box::new(plugins.clone()), request, |x| progress(x) && jobs::go_on());
+        // Its tracks are shared between all cores that nobody else needs.
+        let mut lent = self.cores.lend();
+        let result = kanade_engine::render_on(project, Box::new(plugins.clone()), request, || 1 + lent.now(), |x| progress(x) && jobs::go_on());
         plugins.clear();
         result
     }

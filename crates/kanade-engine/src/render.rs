@@ -38,7 +38,12 @@ pub struct Rendered {
 }
 
 /// Plays the song into memory. `progress` gets 0 to 1 and may return false to stop.
-pub fn render(project: &Project, host: Box<dyn Host>, request: &Request, mut progress: impl FnMut(f32) -> bool) -> Result<Rendered> {
+pub fn render(project: &Project, host: Box<dyn Host>, request: &Request, progress: impl FnMut(f32) -> bool) -> Result<Rendered> {
+    render_on(project, host, request, || 1, progress)
+}
+
+/// The same on several processor cores. `cores` is asked again and again how many may be used now.
+pub fn render_on(project: &Project, host: Box<dyn Host>, request: &Request, mut cores: impl FnMut() -> usize, mut progress: impl FnMut(f32) -> bool) -> Result<Rendered> {
     let mut p = project.clone();
     p.loop_range = None;
     let clock = p.clock();
@@ -66,7 +71,10 @@ pub fn render(project: &Project, host: Box<dyn Host>, request: &Request, mut pro
     let (mut done, mut silent) = (0usize, 0usize);
     // Delays inside the song make it late as a whole; that much is cut from the front.
     let mut skip = latency;
+    let mut round = 0usize;
     while done < most {
+        if round % 32 == 0 { mixer.set_cores(cores(), false) }
+        round += 1;
         let n = if skip > 0 { skip.min(BLOCK) } else { (most - done).min(BLOCK) };
         mixer.block(n);
         if skip > 0 {

@@ -1,75 +1,90 @@
-//! How much Kanade can play live, as a share of one core at 48 kHz: ever more tracks at once, or with
-//! `speed song.kanade` a song from beginning to end. `boxes` tells it for each sound by itself.
+//! How much Kanade can play live, at 48 kHz: ever more tracks on ever more cores, asked for a piece of sound every 10 ms
+//! as a sound card does. With `speed song.kanade 1 4` a song instead, from beginning to end and as fast as it can.
+//! `speed 32 1 4` plays
+//! 32 tracks on one core, and then on 4. `boxes` tells it for each sound by itself.
 use kanade_core::{*, extension};
-use kanade_engine::patch::PatchUnit;
-use kanade_engine::scope::Scope;
 use kanade_engine::*;
-use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const RATE: u32 = 48000;
+const PIECE: usize = 480;
 
-/// Shares of the time there is for each block: in the middle, for one in a hundred, and at worst.
+/// Shares of the time there is for each piece of sound.
 fn say(name: &str, mut all: Vec<f64>) {
     let mean = all.iter().sum::<f64>() / all.len() as f64;
+    let (worst, _) = all.iter().enumerate().max_by(|a, b| a.1.total_cmp(b.1)).unwrap_or((0, &0.0));
+    let late = all.iter().filter(|x| **x > 100.0).count();
     all.sort_by(f64::total_cmp);
-    println!("{name:<44} {mean:6.1} % on average, one block in a hundred above {:.1} %, at worst {:.1} %", all[all.len() * 99 / 100], all[all.len() - 1]);
+    println!("{name:<46} {mean:6.1} % on average, one in a hundred above {:.1} %, at worst {:.1} % (number {worst}), {late} of {} too late", all[all.len() * 99 / 100], all[all.len() - 1], all.len());
 }
-fn time(blocks: usize, mut block: impl FnMut(usize)) -> Vec<f64> {
-    (0..blocks).map(|b| { let t = Instant::now(); block(b); t.elapsed().as_secs_f64() * RATE as f64 / BLOCK as f64 * 100.0 }).collect()
+
+fn play(p: &Project, cores: usize, seconds: f64, paced: bool) -> Vec<f64> {
+    let mut mixer = Mixer::new(RATE);
+    mixer.set_cores(cores, true);
+    let plan = Builder::new(RATE, Box::new(NoPlugins), false).plan(p);
+    mixer.swap(plan);
+    mixer.play();
+    let (mut l, mut r) = ([0.0; PIECE], [0.0; PIECE]);
+    let (start, long) = (Instant::now(), PIECE as f64 / RATE as f64);
+    (0..(seconds / long) as usize).map(|i| {
+        if paced { while let Some(early) = (start + Duration::from_secs_f64(i as f64 * long)).checked_duration_since(Instant::now()) { std::thread::sleep(early) } }
+        let t = Instant::now();
+        mixer.process(&mut l, &mut r);
+        std::hint::black_box((&l, &r));
+        t.elapsed().as_secs_f64() / long * 100.0
+    }).collect()
+}
+
+/// Every track holds four notes, and has an EQ, a compressor and a send to one reverb. A limiter ends it all.
+fn many(sounds: &[Patch], tracks: usize) -> Result<Project> {
+    let kind = |k: &str| EffectKind::preset(k).expect("there is one");
+    let mut p = Project::default();
+    let hall = p.add_track("Hall", Source::Bus);
+    p.add_effect(hall, kind("reverb"), None)?;
+    p.add_effect(MASTER, kind("limiter"), None)?;
+    for i in 0..tracks {
+        // In a mixed order, so that every number of tracks is a fair one.
+        let t = p.add_instrument(&format!("{i}"), Instrument::Patch(sounds[i * 37 % sounds.len()].clone().into()));
+        p.add_effect(t, kind("eq"), None)?;
+        p.add_effect(t, kind("compressor"), None)?;
+        let track = p.tracks.iter_mut().find(|x| x.id == t).expect("just added");
+        track.gain_db = -20.0;
+        track.sends.push(Send { to: hall, gain_db: -12.0 });
+        let q = p.add_pattern(&format!("{i}"), 8.0);
+        let notes = (0..4).map(|k| Note { start: 0.0, length: 8.0, pitch: 45 + (i as u8 % 36 * 5 + k * 7) % 36, velocity: 100, bend: Default::default() }).collect();
+        std::sync::Arc::make_mut(p.patterns.iter_mut().find(|x| x.id == q).expect("just added")).notes = notes;
+        p.add_clip(t, 0.0, 8.0, Content::Pattern { pattern: q })?;
+    }
+    Ok(p)
 }
 
 fn main() -> Result<()> {
     fast_floats();
+    be_urgent();
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     kanade_engine::extension::prepare();
     for e in std::fs::read_dir(root.join("extensions/ready"))?.flatten() { extension::put(&std::fs::read(e.path())?, None)?; }
-    if let Some(song) = std::env::args().nth(1) {
+    let cores: Vec<usize> = std::env::args().skip(2).filter_map(|c| c.parse().ok()).collect();
+    let what = std::env::args().nth(1);
+    let tracks: Option<usize> = what.as_ref().and_then(|w| w.parse().ok());
+    if let (Some(song), None) = (what, tracks) {
         let p = file::load(song.as_ref(), &std::env::temp_dir().join("kanade-speed"))?;
-        let mut mixer = Mixer::new(RATE);
-        let plan = Builder::new(RATE, Box::new(NoPlugins), false).plan(&p);
-        mixer.swap(plan);
-        mixer.play();
-        let (mut l, mut r) = ([0.0; BLOCK], [0.0; BLOCK]);
-        let blocks = (p.clock().seconds(p.end()) * RATE as f64) as usize / BLOCK;
-        let all = time(blocks, |_| mixer.process(&mut l, &mut r));
-        // Ten seconds each, to find the fullest.
-        let ten = 10 * RATE as usize / BLOCK;
-        let (at, most) = all.chunks(ten).map(|c| c.iter().sum::<f64>() / c.len() as f64).enumerate().max_by(|a, b| a.1.total_cmp(&b.1)).unwrap_or_default();
-        say(&format!("{} tracks, {} effects", p.tracks.len(), p.effects().count()), all);
-        println!("The fullest ten seconds begin at {} s and need {most:.1} %", at * 10);
+        for cores in cores { say(&format!("{} tracks, {} effects, {cores} cores", p.tracks.len(), p.effects().count()), play(&p, cores, p.clock().seconds(p.end()), false)) }
         return Ok(());
     }
     let mut sounds: Vec<Patch> = vec![];
     for f in ["keys", "plucks", "strings", "winds", "voices", "bells", "pads", "leads", "basses", "drums"] { sounds.extend(serde_json::from_str::<Vec<Patch>>(&std::fs::read_to_string(root.join(format!("library/{f}.json")))?).map_err(|e| Error(e.to_string()))?) }
-    // In a mixed order, so that every group is a fair one.
-    let many = sounds.len();
-    let sounds: Vec<Patch> = (0..many).map(|i| sounds[i * 37 % many].clone()).collect();
-    for tracks in [8, 16, 32, 48, 64, 96, 128] {
-        let make = |k: &str| effects::build(&Arc::new(EffectKind::preset(k).expect("there is one")), RATE as f32).expect("built in");
-        let mut all: Vec<_> = (0..tracks).map(|i| {
-            let mut u = PatchUnit::new(&sounds[i % many], RATE as f32, false, Scope::none(), |_| fail("no recordings here")).expect("a good patch");
-            for k in 0..4 { u.event(0, Event::On { pitch: 45 + (i as u8 * 5 + k * 7) % 36, velocity: 0.8, id: k as u32, bends: false }) }
-            (u, make("eq"), make("compressor"))
-        }).collect();
-        let (mut hall, mut last) = (make("reverb"), make("limiter"));
-        let c = Context { rate: RATE as f32, playing: true, bpm: 120.0, beat: 0.0, sample: 0, beats_per_bar: 4 };
-        let shares = time(190, |_| {
-            let (mut l, mut r) = ([0.0; BLOCK], [0.0; BLOCK]);
-            for (u, eq, comp) in &mut all {
-                let (mut a, mut b) = ([0.0; BLOCK], [0.0; BLOCK]);
-                u.process(&mut a, &mut b, &c);
-                eq.process(&mut a, &mut b, &c);
-                comp.process(&mut a, &mut b, &c);
-                for i in 0..BLOCK { l[i] += a[i] * 0.1; r[i] += b[i] * 0.1 }
-            }
-            let (mut a, mut b) = (l, r);
-            hall.process(&mut a, &mut b, &c);
-            for i in 0..BLOCK { l[i] += a[i] * 0.2; r[i] += b[i] * 0.2 }
-            last.process(&mut l, &mut r, &c);
-            std::hint::black_box((&l, &r));
-        });
-        say(&format!("{tracks} tracks, {} notes, {} effects", tracks * 4, tracks * 2 + 2), shares);
+    if let Some(tracks) = tracks {
+        let p = many(&sounds, tracks)?;
+        for cores in cores { say(&format!("{tracks} tracks, {} notes, {cores} cores", tracks * 4), play(&p, cores, 2.0, true)) }
+        return Ok(());
+    }
+    for tracks in [16, 32, 64, 128, 192] {
+        let p = many(&sounds, tracks)?;
+        for cores in [1, 4, 6, 8] {
+            if cores == 1 && tracks > 64 || cores == 4 && tracks > 128 { continue }
+            say(&format!("{tracks} tracks, {} notes, {cores} cores", tracks * 4), play(&p, cores, 2.0, true));
+        }
     }
     Ok(())
 }
