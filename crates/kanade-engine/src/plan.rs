@@ -1,7 +1,8 @@
 //! Works out, away from the audio thread, everything it needs to play a song.
 
-use std::collections::HashMap;
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Weak};
 
 use kanade_core::{Clip, Clock, Content, Curve, EffectKind, GAP, Id, Instrument, Note, PluginRef, Project, Result, Source, Target, Track, midi};
 
@@ -10,6 +11,7 @@ use crate::effects;
 use crate::gain;
 use crate::instruments::{FontUnit, SamplerData, SamplerUnit, SynthUnit};
 use crate::sample::{Library, Sample};
+use crate::reel::{Laid, Reel};
 use crate::stage::Stage;
 use crate::patch::PatchUnit;
 use crate::scope::Scope;
@@ -19,6 +21,25 @@ use crate::unit::{Context, Spec, Unit};
 pub const SLOTS: usize = 2048;
 /// How many tracks.
 pub const TRACKS: usize = 1024;
+
+/// Keys pressed by hand have numbers from here on, beyond those of all notes in songs.
+pub const BY_HAND: u32 = 0x4000_0000;
+
+/// The kept sound of a track, to be heard in its place. How it goes over from one to the other is up to who asks.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Stand {
+    /// All of it, from the start of the song.
+    pub whole: Option<PathBuf>,
+    /// The loop alone, with what still rings after it.
+    pub round: Option<PathBuf>,
+    /// Its instrument and effects are played too, heard or not.
+    pub own: bool,
+    /// The kept sound is heard, rather than the instrument.
+    pub heard: bool,
+    /// Its plugins are closed while it rests, to free their memory.
+    pub unload: bool,
+}
+pub type Stands = HashMap<Id, Stand>;
 
 /// Brings external plugins into the engine.
 pub trait Host {
@@ -96,6 +117,22 @@ pub(crate) struct TrackPlan {
     pub layer: Option<usize>,
     /// How its patterns swell: where that goes, and where it is.
     pub swell: (f32, f32),
+    /// Its instrument, recordings and effects are played.
+    pub own: bool,
+    pub stand: Option<StandPlan>,
+}
+
+/// The kept sound that is heard in place of a track.
+pub(crate) struct StandPlan {
+    pub whole: Option<Laid>,
+    pub round: Option<Laid>,
+    /// Share of the kept sound: where that is, and where it goes.
+    pub now: f32,
+    pub target: f32,
+    /// Nothing of it is heard while the song stands still. Glides, so that it does not click.
+    pub going: f32,
+    /// 0 when another track is played alone.
+    pub open: (f32, f32),
 }
 
 /// The common level of a group of tracks.
@@ -176,6 +213,8 @@ pub struct Plan {
     pub(crate) specs: Vec<(usize, Spec)>,
     pub(crate) fresh: Vec<(usize, Option<Box<dyn Unit>>)>,
     pub(crate) gone: Vec<usize>,
+    /// The units of instruments that play, by their place.
+    pub(crate) awake: Vec<bool>,
     /// Filled by the audio thread; dropped here.
     pub(crate) trash: Vec<Box<dyn Unit>>,
     pub(crate) clock: Clock,
@@ -183,6 +222,17 @@ pub struct Plan {
     pub(crate) loop_range: Option<(i64, i64)>,
     pub(crate) end: i64,
     pub latency: usize,
+}
+
+impl Plan {
+    /// Brings all its kept sounds into memory at once, for playing without the thread that reads ahead.
+    pub fn load_all(&self) {
+        for l in self.reels() { l.reel.hold(&[0..l.reel.len as i64], false) }
+    }
+    /// The kept sounds in it.
+    pub(crate) fn reels(&self) -> Vec<Laid> {
+        self.tracks.iter().filter_map(|t| t.stand.as_ref()).flat_map(|s| s.whole.iter().chain(&s.round)).cloned().collect()
+    }
 }
 
 struct Known {
@@ -206,6 +256,9 @@ pub struct Builder {
     free: Vec<usize>,
     meters: HashMap<Id, usize>,
     free_meters: Vec<usize>,
+    /// By how many samples each track was late when it last played itself.
+    late: HashMap<Id, usize>,
+    reels: HashMap<PathBuf, Weak<Reel>>,
     /// What the boxes of patches give, by the track or effect they belong to.
     pub scopes: HashMap<Id, Arc<Scope>>,
     /// What went wrong while preparing the last plan, for the user.
@@ -214,7 +267,7 @@ pub struct Builder {
 
 impl Builder {
     pub fn new(rate: u32, host: Box<dyn Host>, offline: bool) -> Self {
-        Self { library: Library::new(rate), host, offline, known: HashMap::new(), free: (0..SLOTS).rev().collect(), meters: HashMap::new(), free_meters: (0..SLOTS).rev().collect(), scopes: HashMap::new(), problems: vec![] }
+        Self { library: Library::new(rate), host, offline, known: HashMap::new(), free: (0..SLOTS).rev().collect(), meters: HashMap::new(), free_meters: (0..SLOTS).rev().collect(), scopes: HashMap::new(), late: HashMap::new(), reels: HashMap::new(), problems: vec![] }
     }
 
     pub fn host(&mut self) -> &mut dyn Host {
@@ -292,11 +345,17 @@ impl Builder {
         }
         all.sort_by_key(|o| o.note.start);
         let wheels: HashMap<u32, f32> = units.values().filter_map(|(u, w)| Some((*u as u32, (*w)?))).collect();
-        for (i, mut o) in all.into_iter().enumerate() {
+        // A note keeps its number as long as it stays where it is, whatever happens to others.
+        let mut taken = HashSet::with_capacity(all.len());
+        let owner: HashMap<u32, Id> = units.iter().map(|(id, u)| (u.0 as u32, *id)).collect();
+        for mut o in all {
+            let x = (o.note.start as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15) ^ (owner[&o.note.unit] as u64).wrapping_mul(0xc2b2_ae3d_27d4_eb4f) ^ (o.note.pitch as u64 + 1).wrapping_mul(0x1656_67b1_9e37_79f9);
+            let mut id = ((x ^ (x >> 29)).wrapping_mul(0xbf58_476d_1ce4_e5b9) >> 34) as u32;
+            while !taken.insert(id) { id = (id + 1) % BY_HAND }
             let from = plan.curves.len() as u32;
             let by = wheels.get(&o.note.unit).map_or(1.0, |w| 1.0 / w);
             plan.curves.extend(o.curves.iter().map(|m| Moving { curve: m.curve.scaled(by), ..*m }));
-            (o.note.id, o.note.curves) = (i as u32 & 0x3fff_ffff, (from, plan.curves.len() as u32));
+            (o.note.id, o.note.curves) = (id, (from, plan.curves.len() as u32));
             plan.notes.push(o.note);
         }
     }
@@ -412,9 +471,34 @@ impl Builder {
         }
     }
 
+    /// The reel in a file, shared by all plans that use it.
+    fn reel(&mut self, path: &Path) -> Option<Arc<Reel>> {
+        if let Some(r) = self.reels.get(path).and_then(Weak::upgrade) { return Some(r) }
+        let r = Arc::new(Reel::open(path).ok().filter(|r| r.rate == self.library.rate)?);
+        self.reels.retain(|_, r| r.strong_count() > 0);
+        self.reels.insert(path.to_owned(), Arc::downgrade(&r));
+        Some(r)
+    }
+
     pub fn plan(&mut self, p: &Project) -> Box<Plan> {
+        self.plan_with(p, &Stands::default())
+    }
+
+    /// `stands` are kept sounds in place of tracks.
+    pub fn plan_with(&mut self, p: &Project, stands: &Stands) -> Box<Plan> {
         self.problems.clear();
         let p = &unfold(p);
+        // One that cannot be read is played as ever.
+        let mut stands: HashMap<Id, (&Stand, Option<Arc<Reel>>, Option<Arc<Reel>>)> = stands.iter().filter_map(|(id, s)| {
+            let mut open = |f: &Option<PathBuf>| f.as_ref().and_then(|f| self.reel(f));
+            let (whole, round) = (open(&s.whole), open(&s.round));
+            whole.is_some().then_some((*id, (s, whole, round)))
+        }).collect();
+        let asleep: HashSet<Id> = p.tracks.iter().filter(|t| {
+            let sleeps = |id: Id| stands.get(&id).is_some_and(|s| !s.0.own);
+            // A recording's own effects sleep with the track it lies on.
+            sleeps(t.id) || t.output.is_some_and(|o| sleeps(o) && p.clips.iter().any(|c| c.id == t.id))
+        }).map(|t| t.id).collect();
         let rate = self.library.rate as f64;
         let clock = p.clock();
         let at = |beat: f64| (clock.seconds(beat) * rate).round() as i64;
@@ -430,6 +514,7 @@ impl Builder {
             specs: vec![],
             fresh: vec![],
             gone: vec![],
+            awake: vec![false; SLOTS],
             trash: vec![],
             beats_per_bar: p.beats_per_bar,
             loop_range: p.loop_range.map(|(a, b)| (at(a), at(b))).filter(|(a, b)| b - a >= 64),
@@ -439,8 +524,14 @@ impl Builder {
         });
 
         // Units of removed instruments and effects go first, so their places can be used again.
-        let mut used: std::collections::HashSet<Id> = p.tracks.iter().filter(|t| t.instrument().is_some()).map(|t| t.id).collect();
-        used.extend(p.tracks.iter().flat_map(|t| t.effects.iter().map(|e| e.id)));
+        // Of tracks that rest, only plugins stay: they take long to open.
+        let mut used = HashSet::new();
+        for t in &p.tracks {
+            let stays = stands.get(&t.id).is_none_or(|s| !s.0.unload);
+            let rests = asleep.contains(&t.id);
+            if let Some(i) = t.instrument() && (!rests || stays && matches!(**i, Instrument::Plugin(_))) { used.insert(t.id); }
+            used.extend(t.effects.iter().filter(|e| !rests || stays && matches!(*e.kind, EffectKind::Plugin(_))).map(|e| e.id));
+        }
         let old: Vec<Id> = self.known.keys().copied().filter(|k| !used.contains(k)).collect();
         old.into_iter().for_each(|id| self.forget(id, &mut plan));
         let old: Vec<Id> = self.meters.keys().copied().filter(|k| !p.tracks.iter().any(|t| t.id == *k)).collect();
@@ -458,8 +549,9 @@ impl Builder {
         let mut late = vec![0usize; order.len()];
         let mut channels: Vec<Option<(ChannelPlan, usize)>> = order.iter().map(|_| None).collect();
         for t in &p.tracks {
-            let Some(i) = t.instrument() else { continue };
+            let Some(i) = t.instrument().filter(|_| !asleep.contains(&t.id)) else { continue };
             let (unit, latency) = self.unit(t.id, Settings::Instrument(i.clone()), &mut plan);
+            if let Some(x) = plan.awake.get_mut(unit) { *x = true }
             let track = index[&t.id];
             let target = if direct(t.id) { [1.0; 2] } else { [0.0; 2] };
             arrival[track] = arrival[track].max(latency);
@@ -473,11 +565,19 @@ impl Builder {
             let t = &p.tracks[t];
             let mut latency = arrival[i];
             let mut fx = vec![];
-            for e in &t.effects {
+            let own = !asleep.contains(&t.id);
+            for e in t.effects.iter().filter(|_| own) {
                 let (unit, l) = self.unit(e.id, Settings::Effect(e.kind.clone()), &mut plan);
                 fx.push(FxPlan { id: e.id, unit, enabled: e.enabled, mix: e.mix, now: e.mix, dry: DelayLine::new(if e.enabled { l } else { 0 }) });
                 latency += if e.enabled { l } else { 0 };
             }
+            if own { self.late.insert(t.id, latency); } else { latency = self.late.get(&t.id).copied().unwrap_or(0) }
+            let stand = stands.remove(&t.id).map(|(s, whole, round)| {
+                let (share, open) = (if s.heard { 1.0 } else { 0.0 }, if direct(t.id) { 1.0 } else { 0.0 });
+                let lay = |reel: Option<Arc<Reel>>, round| reel.map(|reel| Laid { reel, start: latency as i64, round });
+                let round = plan.loop_range.and_then(|l| lay(round, Some(l)));
+                StandPlan { whole: lay(whole, None), round, now: share, target: share, going: 1.0, open: (open, open) }
+            });
             let mut then = vec![];
             let outs = t.output.iter().map(|o| (*o, 0.0)).chain(t.sends.iter().map(|s| (s.to, s.gain_db)));
             for (to, level) in outs {
@@ -497,7 +597,7 @@ impl Builder {
                     m
                 }
             };
-            plan.tracks.push(TrackPlan { id: t.id, meter, channel: None, audio: 0..0, inputs: vec![], then, effects: fx, target, now: target, layer: t.layer.and_then(|l| p.layers.iter().position(|x| x.id == l)), swell: (1.0, 1.0) });
+            plan.tracks.push(TrackPlan { id: t.id, meter, channel: None, audio: 0..0, inputs: vec![], then, effects: fx, target, now: target, layer: t.layer.and_then(|l| p.layers.iter().position(|x| x.id == l)), swell: (1.0, 1.0), own, stand });
             late[i] = latency;
         }
         plan.layers = p.layers.iter().map(|l| LayerPlan { id: l.id, target: gain(l.gain_db), now: gain(l.gain_db), from: 0.0, step: 0.0 }).collect();
@@ -514,7 +614,7 @@ impl Builder {
         self.notes(p, &at, &mut plan);
         for c in p.clips.iter().filter(|c| !c.mute) {
             let Content::Audio { path, gain_db, fade_in, fade_out, semitones, reverse, .. } = &c.content else { continue };
-            let Some(&track) = index.get(&c.track).filter(|_| direct(c.track)) else { continue };
+            let Some(&track) = index.get(&c.track).filter(|_| direct(c.track) && !asleep.contains(&c.track)) else { continue };
             match self.library.turned(path, *reverse) {
                 Ok(sample) => {
                     let (start, end) = (at(c.start), at(c.end()));
@@ -540,7 +640,7 @@ impl Builder {
                 Target::LayerGain { layer } => p.layers.iter().position(|l| l.id == layer).map(AutoTarget::Layer),
                 Target::SendGain { track: t, to } => track(to).and_then(|i| plan.tracks[i].inputs.iter().position(|e| e.from_id == t && e.target > 0.0).map(|e| AutoTarget::Input(i, e))),
                 Target::EffectMix { effect } => plan.tracks.iter().enumerate().find_map(|(i, t)| t.effects.iter().position(|e| e.id == effect).map(|e| AutoTarget::Mix(i, e))),
-                Target::PluginParam { owner, param } => self.slot(owner).map(|s| AutoTarget::Param(s, param)),
+                Target::PluginParam { owner, param } => self.slot(owner).filter(|_| !p.tracks.iter().any(|t| asleep.contains(&t.id) && (t.id == owner || t.effects.iter().any(|e| e.id == owner)))).map(|s| AutoTarget::Param(s, param)),
             };
             if let Some(target) = target.filter(|_| !a.points.is_empty()) {
                 let mut points: Vec<(i64, f32)> = a.points.iter().map(|(b, v)| (at(*b), *v)).collect();

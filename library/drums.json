@@ -34,8 +34,8 @@
       {"name": "skin", "part": "metal", "shape": "drum", "input": "hit", "hz": "330 * up((pitch - 48) / 24)", "ring": 0.16, "bright": 0.65},
       {"name": "shell", "part": "metal", "shape": "bar", "input": "hit", "hz": "910 * up((pitch - 48) / 24)", "ring": 0.06, "bright": 0.5}
     ],
-    "out": "((skin + shell * 0.4 + hit * 0.15) * (0.2 + 0.8 * velocity)) * 3.3",
-    "right": "((skin * 0.9 + shell * 0.5 + hit * 0.15) * (0.2 + 0.8 * velocity)) * 3.3"
+    "out": "((skin + shell * 0.4 + hit * 0.15) * (0.2 + 0.8 * velocity)) * 3.1",
+    "right": "((skin * 0.9 + shell * 0.5 + hit * 0.15) * (0.2 + 0.8 * velocity)) * 3.1"
   },
   {
     "name": "Frame drum",
@@ -84,8 +84,8 @@
       {"name": "block", "part": "metal", "shape": "bar", "input": "hiss * tap * is_wood", "hz": 860, "ring": 0.09, "bright": 0.6},
       {"name": "strike", "part": "value", "value": "0.15 + 0.85 * velocity * velocity"}
     ],
-    "out": "((kick * deep * is_kick * 1.1 + hiss * tap * is_kick * 0.25 + skin * 1.1 + wires * middle * is_snare * 2 + tom * deep * is_tom * 0.7 + tin * (short * is_hat + middle * is_open * 1.1 + long * is_cymbal * 0.4) * 1.1 + plates * 0.35 + block * 2) * strike) * 1.72",
-    "right": "((kick * deep * is_kick * 1.1 + hiss * tap * is_kick * 0.25 + skin + wires * middle * is_snare * 2 + tom * deep * is_tom * 0.65 + tin * (short * is_hat + middle * is_open * 1.1 + long * is_cymbal * 0.5) * 0.95 + plates * 0.45 + block * 1.6) * strike) * 1.72"
+    "out": "((kick * deep * is_kick * 1.1 + hiss * tap * is_kick * 0.25 + skin * 1.1 + wires * middle * is_snare * 2 + tom * deep * is_tom * 0.7 + tin * (short * is_hat + middle * is_open * 1.1 + long * is_cymbal * 0.4) * 1.1 + plates * 0.35 + block * 2) * strike) * 1.6",
+    "right": "((kick * deep * is_kick * 1.1 + hiss * tap * is_kick * 0.25 + skin + wires * middle * is_snare * 2 + tom * deep * is_tom * 0.65 + tin * (short * is_hat + middle * is_open * 1.1 + long * is_cymbal * 0.5) * 0.95 + plates * 0.45 + block * 1.6) * strike) * 1.6"
   },
   {
     "name": "Woodblock",
@@ -113,7 +113,7 @@
       {"name": "seeds", "part": "random", "hz": 2600},
       {"name": "gourd", "part": "filter", "shape": "band", "input": "hiss * 0.7 + seeds * 0.6", "hz": "6200 * up((pitch - 60) / 24)", "resonance": 0.35}
     ],
-    "out": "(gourd * swing * velocity) * 4.3"
+    "out": "(gourd * swing * velocity) * 5.29"
   },
   {
     "name": "Gong",

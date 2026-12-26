@@ -10,7 +10,8 @@ use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::devices::{self, Wanted};
 use crate::mixer::{Mixer, Shared};
-use crate::plan::{Builder, Host, Plan};
+use crate::plan::{Builder, Host, Plan, Stands};
+use crate::reel::Keeper;
 use crate::stage::Stage;
 use crate::unit::Event;
 
@@ -102,6 +103,7 @@ pub struct Player {
     pub rate: u32,
     pub device: String,
     latency: usize,
+    keeper: Keeper,
 }
 
 impl Player {
@@ -127,7 +129,8 @@ impl Player {
         let (stream, commands, old, shared) = started?;
         let rate = config.sample_rate;
         let device = device.description().map(|d| d.name().to_string()).unwrap_or_else(|_| "Default output".into());
-        Ok(Self { _stream: stream, commands, old, builder: Builder::new(rate, host, false), shared, rate, device, latency: 0 })
+        let keeper = Keeper::new(&shared, rate);
+        Ok(Self { _stream: stream, commands, old, keeper, builder: Builder::new(rate, host, false), shared, rate, device, latency: 0 })
     }
 
     fn start(device: &cpal::Device, format: cpal::SampleFormat, config: cpal::StreamConfig, cores: usize) -> Result<Started> {
@@ -159,7 +162,12 @@ impl Player {
 
     /// Plays this version of the song from now on. `stage` lets scenes decide about the layers, or no longer (`Some(None)`).
     pub fn update(&mut self, project: &Project, stage: Option<Option<Stage>>) {
-        let mut plan = self.builder.plan(project);
+        self.update_with(project, stage, &Stands::default())
+    }
+    /// The same, with kept sounds in place of some tracks.
+    pub fn update_with(&mut self, project: &Project, stage: Option<Option<Stage>>, stands: &Stands) {
+        let mut plan = self.builder.plan_with(project, stands);
+        self.keeper.play(plan.reels(), plan.loop_range, self.shared.position.load(Relaxed));
         plan.unstage = matches!(stage, Some(None));
         plan.stage = stage.flatten();
         self.latency = plan.latency;
@@ -172,12 +180,14 @@ impl Player {
         self.send(Command::Stop);
     }
     pub fn seek(&mut self, project: &Project, beat: f64) {
-        self.send(Command::Seek((project.clock().seconds(beat) * self.rate as f64).round() as i64));
+        let to = (project.clock().seconds(beat) * self.rate as f64).round() as i64;
+        self.keeper.seek(to);
+        self.send(Command::Seek(to));
     }
     /// Plays or releases a key on a channel.
     pub fn key(&mut self, channel: Id, pitch: u8, velocity: Option<f32>) {
         if let Some(slot) = self.builder.slot(channel) {
-            let id = 0x4000_0000 | pitch as u32;
+            let id = crate::plan::BY_HAND | pitch as u32;
             self.send(Command::Event(slot, velocity.map_or(Event::Off { pitch, id }, |velocity| Event::On { pitch, velocity, id, bends: false })));
         }
     }

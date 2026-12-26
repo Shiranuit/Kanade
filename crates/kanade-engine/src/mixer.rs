@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicUsize, Ordering:
 
 use crate::crew::{Crew, Jobs};
 use crate::gain;
-use crate::plan::{AudioPlan, AutoTarget, LayerPlan, Moving, NotePlan, Plan, SLOTS, TRACKS, TrackPlan, balance};
+use crate::plan::{AudioPlan, AutoTarget, LayerPlan, Moving, NotePlan, Plan, SLOTS, StandPlan, TRACKS, TrackPlan, balance};
 use crate::sample::Sample;
 use crate::unit::{BLOCK, Context, Event, Unit};
 
@@ -123,6 +123,10 @@ pub struct Mixer {
     /// Others that play tracks too, and how many cores may be busy at once.
     crew: Option<Crew>,
     cores: usize,
+    /// How often the loop has begun again since playing began or jumped.
+    turns: i64,
+    /// Where it jumped from, and how many samples ago. Kept sounds fade over.
+    jump: Option<(i64, usize)>,
     /// The song has ended here, and only rings on.
     finished: Option<i64>,
     /// Stop some time after the last clip. Off when writing files.
@@ -145,6 +149,8 @@ impl Mixer {
             buffers: vec![[[0.0; BLOCK]; 2]; TRACKS],
             crew: None,
             cores: 1,
+            turns: 0,
+            jump: None,
             finished: None,
             stop_at_end: true,
             shared: Arc::default(),
@@ -167,6 +173,8 @@ impl Mixer {
         }
         for (slot, unit) in &mut new.fresh {
             self.units[*slot] = unit.take();
+            // Moves on from where it would be had it played all along, as it did when the kept sound was made.
+            if let Some(u) = &mut self.units[*slot] { u.rest(self.position.max(0) as usize) }
             self.rests[*slot] = Rest::default();
         }
         for (slot, spec) in &mut new.specs {
@@ -175,6 +183,8 @@ impl Mixer {
                 self.rests[*slot].quiet = 0;
             }
         }
+        // Units of instruments that begin to play again.
+        let mut woken = [0u64; SLOTS / 64];
         let mut old = self.plan.take();
         if let Some(old) = &mut old {
             // Levels glide on from where they were, and delays keep what is inside them.
@@ -187,6 +197,13 @@ impl Mixer {
                 let Some(o) = old.tracks.iter_mut().find(|o| o.id == t.id) else { continue };
                 t.now = o.now;
                 t.swell.1 = o.swell.1;
+                match (&mut t.stand, &o.stand) {
+                    (Some(s), Some(o)) => (s.now, s.going, s.open.0) = (o.now, o.going, o.open.0),
+                    (Some(s), None) => (s.now, s.going) = (0.0, if self.playing { 1.0 } else { 0.0 }),
+                    _ => {}
+                }
+                if let Some(c) = &t.channel && t.own && !o.own { woken[c.unit.min(SLOTS - 1) / 64] |= 1 << (c.unit % 64) }
+                if let Some(c) = &o.channel && !t.own && let Some(Some(u)) = self.units.get_mut(c.unit) { u.event(0, Event::AllOff) }
                 if let (Some(c), Some(o)) = (&mut t.channel, &mut o.channel) {
                     c.now = o.now;
                     if o.delay.len() == c.delay.len() { std::mem::swap(&mut o.delay, &mut c.delay) }
@@ -209,12 +226,23 @@ impl Mixer {
                 }
             }
         }
+        self.active.retain(|a| new.awake.get(a.unit as usize).is_some_and(|x| *x));
         // Notes that sound go on moving, if the new plan still has them.
         for a in &mut self.active {
             let from = new.notes.partition_point(|n| n.start < a.start);
             a.curves = new.notes[from..].iter().take_while(|n| n.start == a.start).find(|n| n.unit == a.unit && n.pitch == a.pitch).map_or((0, 0), |n| n.curves);
         }
         self.next = new.notes.partition_point(|n| n.start < self.position);
+        // What should sound now on a track that rested begins at once.
+        if self.playing && !self.catch_up && woken.iter().any(|x| *x != 0) {
+            let least = self.position + (self.rate * 0.05) as i64;
+            for n in new.notes[..self.next].iter().filter(|n| n.end > least && woken[n.unit as usize / 64] >> (n.unit % 64) & 1 == 1) {
+                if self.active.len() == ACTIVE { break }
+                let Some(Some(u)) = self.units.get_mut(n.unit as usize) else { continue };
+                u.event(0, Event::On { pitch: n.pitch, velocity: n.velocity, id: n.id, bends: n.curves.0 < n.curves.1 });
+                self.active.push(Active::of(n));
+            }
+        }
         self.plan = Some(new);
         old
     }
@@ -245,8 +273,15 @@ impl Mixer {
         self.position
     }
 
+    /// What drifts by itself drifts on for so long, as if the song had been played until there.
+    pub(crate) fn drift(&mut self, samples: usize) {
+        self.units.iter_mut().flatten().for_each(|u| u.rest(samples));
+    }
+
     pub fn seek(&mut self, sample: i64) {
         self.release(0);
+        self.jump = Some((self.position, 0));
+        self.turns = 0;
         self.position = sample.max(0);
         self.catch_up = true;
         self.next = self.plan.as_ref().map_or(0, |p| p.notes.partition_point(|n| n.start < self.position));
@@ -275,7 +310,9 @@ impl Mixer {
             let mut n = (left.len() - at).min(BLOCK);
             if let (true, Some((from, to))) = (self.playing, self.plan.as_ref().and_then(|p| p.loop_range)) {
                 if self.position == to {
+                    let turns = self.turns;
                     self.seek(from);
+                    self.turns = turns + 1;
                 }
                 if self.position < to {
                     n = n.min((to - self.position) as usize);
@@ -335,12 +372,13 @@ impl Mixer {
             l.now = to;
         }
 
-        let round = Round { tracks: plan.tracks.as_mut_ptr(), count: tracks, buffers: self.buffers.as_mut_ptr(), units: self.units.as_mut_ptr(), rests: self.rests.as_mut_ptr(), layers: &plan.layers, audio: &plan.audio, shared: &self.shared, context, n, position: self.position, end, playing: self.playing, going };
+        let round = Round { tracks: plan.tracks.as_mut_ptr(), count: tracks, buffers: self.buffers.as_mut_ptr(), units: self.units.as_mut_ptr(), rests: self.rests.as_mut_ptr(), layers: &plan.layers, audio: &plan.audio, shared: &self.shared, context, n, position: self.position, end, playing: self.playing, going, turns: self.turns, jump: self.jump };
         match &mut self.crew {
             Some(crew) if self.cores > 1 => crew.run(&round, self.cores - 1, n as f32 / self.rate),
             // SAFETY: one after the other, and each only hears earlier ones.
             _ => for i in 0..tracks { unsafe { round.run(i) } },
         }
+        self.jump = self.jump.map(|(from, ago)| (from + if self.playing { n as i64 } else { 0 }, ago + n)).filter(|j| j.1 < BLOCK);
         if self.playing {
             self.position = end;
             if let Some(s) = &mut plan.stage {
@@ -440,6 +478,8 @@ struct Round<'a> {
     end: i64,
     playing: bool,
     going: bool,
+    turns: i64,
+    jump: Option<(i64, usize)>,
 }
 
 // SAFETY: a track changes only itself, its own buffer and its own units, and reads only the buffers of tracks that are done.
@@ -460,10 +500,45 @@ impl Jobs for Round<'_> {
     unsafe fn run(&self, i: usize) {
         // SAFETY: no two tracks share a unit, as each belongs to one instrument or effect. See above for the rest.
         let (t, own) = unsafe { (&mut *self.tracks.add(i), &mut *self.buffers.add(i)) };
-        let unit = |slot: usize| if slot < SLOTS { unsafe { (*self.units.add(slot)).as_mut() } } else { None };
-        let (n, context) = (self.n, &self.context);
+        let n = self.n;
         own[0][..n].fill(0.0);
         own[1][..n].fill(0.0);
+        if t.own { self.own(t, own) }
+        if let Some(s) = &mut t.stand {
+            // How it swells is in the kept sound already.
+            let (from, step) = (t.swell.1, (t.swell.0 - t.swell.1) / n as f32);
+            stand(s, own, self, |i| from + step * (i + 1) as f32);
+            t.swell.1 = t.swell.0;
+        }
+        let swell = if t.stand.is_some() { (1.0, 1.0) } else { t.swell };
+        let layer = t.layer.map_or((1.0, 0.0), |l| { let l = &self.layers[l]; (l.from, l.step) });
+        let (from, to) = (layer.0 * swell.1, (layer.0 + layer.1 * n as f32) * swell.0);
+        let layer = (from, (to - from) / n as f32);
+        t.swell.1 = t.swell.0;
+        for side in 0..2 {
+            let step = (t.target[side] - t.now[side]) / n as f32;
+            let mut whole = layer.0;
+            let mut peak = 0f32;
+            for x in &mut own[side][..n] {
+                t.now[side] += step;
+                whole += layer.1;
+                *x *= t.now[side] * whole;
+                // One broken number would silence everything after it.
+                if !x.is_finite() { *x = 0.0 }
+                peak = peak.max(x.abs());
+            }
+            t.now[side] = t.target[side];
+            self.shared.peak(t.meter, side, peak);
+        }
+    }
+}
+
+impl Round<'_> {
+    /// Plays the instrument, the recordings and the effects of a track.
+    fn own(&self, t: &mut TrackPlan, own: &mut [[f32; BLOCK]; 2]) {
+        // SAFETY: called for a track by whoever runs it.
+        let unit = |slot: usize| if slot < SLOTS { unsafe { (*self.units.add(slot)).as_mut() } } else { None };
+        let (n, context) = (self.n, &self.context);
         if let Some(c) = &mut t.channel && let Some(unit) = unit(c.unit) {
             // Some instruments listen too, and must not hear what another one just played.
             let mut made = [[0.0; BLOCK]; 2];
@@ -511,24 +586,34 @@ impl Jobs for Round<'_> {
                 f.now = f.mix;
             }
         }
-        let layer = t.layer.map_or((1.0, 0.0), |l| { let l = &self.layers[l]; (l.from, l.step) });
-        let (from, to) = (layer.0 * t.swell.1, (layer.0 + layer.1 * n as f32) * t.swell.0);
-        let layer = (from, (to - from) / n as f32);
-        t.swell.1 = t.swell.0;
-        for side in 0..2 {
-            let step = (t.target[side] - t.now[side]) / n as f32;
-            let mut whole = layer.0;
-            let mut peak = 0f32;
-            for x in &mut own[side][..n] {
-                t.now[side] += step;
-                whole += layer.1;
-                *x *= t.now[side] * whole;
-                // One broken number would silence everything after it.
-                if !x.is_finite() { *x = 0.0 }
-                peak = peak.max(x.abs());
-            }
-            t.now[side] = t.target[side];
-            self.shared.peak(t.meter, side, peak);
+    }
+}
+
+/// Fades between what a track plays itself and its kept sound.
+fn stand(s: &mut StandPlan, own: &mut [[f32; BLOCK]; 2], b: &Round, swell: impl Fn(usize) -> f32) {
+    let n = b.n;
+    let glide = |now: f32, to: f32, samples: f32| now + (to - now).clamp(-(n as f32) / samples, n as f32 / samples);
+    // Over 20 ms from one to the other; nearly at once when the song stops.
+    let share = (s.now, glide(s.now, s.target, b.context.rate * 0.02));
+    let going = (s.going, glide(s.going, if b.playing { 1.0 } else { 0.0 }, BLOCK as f32));
+    let open = (s.open.0, glide(s.open.0, s.open.1, BLOCK as f32));
+    (s.now, s.going, s.open.0) = (share.1, going.1, open.1);
+    let at = |x: (f32, f32), i: usize| x.0 + (x.1 - x.0) * (i + 1) as f32 / n as f32;
+    for x in own.iter_mut() { for (i, x) in x[..n].iter_mut().enumerate() { *x *= swell(i) * (1.0 - at(share, i)) } }
+    if share.0.max(share.1) == 0.0 || going.0.max(going.1) == 0.0 || open.0.max(open.1) == 0.0 { return }
+    let level = |i: usize| at(share, i) * at(going, i) * at(open, i);
+    // From the second round of a loop on, the sound of the loop alone, with what still rings of the rounds before.
+    if let Some((r, (from, to))) = s.round.as_ref().filter(|_| b.turns > 0).and_then(|r| Some((r, r.round.filter(|l| b.position < l.1)?))) {
+        for turn in 0..=b.turns.min(crate::reel::TURNS) { r.reel.add(b.position - from - r.start + turn * (to - from), own, n, level) }
+        return;
+    }
+    let Some(w) = &s.whole else { return };
+    match b.jump {
+        None => w.reel.add(b.position - w.start, own, n, level),
+        Some((before, ago)) => {
+            let new = |i: usize| ((ago + i + 1) as f32 / BLOCK as f32).min(1.0);
+            w.reel.add(b.position - w.start, own, n, |i| level(i) * new(i));
+            w.reel.add(before - w.start, own, n, |i| level(i) * (1.0 - new(i)));
         }
     }
 }

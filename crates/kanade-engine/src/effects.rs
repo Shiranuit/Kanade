@@ -311,7 +311,8 @@ struct Reverb {
     feedback: [f32; 8],
     damp: f32,
     dull: [f32; 8],
-    phase: f32,
+    /// In turns. Exact enough to be the same after an hour, however it got there.
+    phase: f64,
     low_cut: Option<Biquad>,
     cut: [[f64; 2]; 2],
     width: f32,
@@ -360,8 +361,9 @@ impl Work for Reverb {
             // The lines drift slowly in length, which keeps the tail from ringing.
             let mut long = [[0.0f32; 8]; ROW];
             for long in &mut long[..many] {
-                self.phase = (self.phase + 0.7 / self.rate).fract();
-                for i in 0..8 { long[i] = self.lengths[i] + 6.0 * sin(TAU * (self.phase + i as f32 / 8.0)) }
+                self.phase = (self.phase + 0.7 / self.rate as f64).fract();
+                let turn = self.phase as f32;
+                for i in 0..8 { long[i] = self.lengths[i] + 6.0 * sin(TAU * (turn + i as f32 / 8.0)) }
             }
             // For each sample, what all eight give: this one, and the one before it.
             let (mut a, mut b) = ([[0.0f32; 8]; ROW], [[0.0f32; 8]; ROW]);
@@ -407,7 +409,7 @@ impl Unit for Reverb {
         Some(self.lines[0].len() + self.before.len() + (self.rate * 0.1) as usize)
     }
     fn rest(&mut self, samples: usize) {
-        for _ in 0..samples { self.phase = (self.phase + 0.7 / self.rate).fract() }
+        self.phase = (self.phase + samples as f64 * (0.7 / self.rate as f64)).fract();
     }
     fn configure(&mut self, spec: &mut Spec) {
         if let Spec::Effect(k) = spec
@@ -543,7 +545,8 @@ struct Chorus {
     rate: f32,
     data: Vec<[f32; 2]>,
     at: usize,
-    phase: f32,
+    /// In turns. Exact enough to be the same after an hour, however it got there.
+    phase: f64,
     hz: f32,
     depth: f32,
 }
@@ -554,9 +557,10 @@ impl Work for Chorus {
         let n = self.data.len();
         for (l, r) in l.iter_mut().zip(r) {
             self.data[self.at] = [*l, *r];
-            self.phase = (self.phase + self.hz / self.rate).fract();
+            self.phase = (self.phase + self.hz as f64 / self.rate as f64).fract();
+            let now = self.phase as f32;
             // Two voices on the left, two on the right.
-            let late = [0.0, 0.33, 0.25, 0.58].map(|turn| (14.0 + 6.0 * self.depth * sin(TAU * (self.phase + turn))) * 1e-3 * self.rate);
+            let late = [0.0, 0.33, 0.25, 0.58].map(|turn| (14.0 + 6.0 * self.depth * sin(TAU * (now + turn))) * 1e-3 * self.rate);
             let read = |voice: usize| {
                 let k = late[voice] as usize;
                 let (a, b) = (self.data[back(self.at, k, n)][voice / 2], self.data[back(self.at, k + 1, n)][voice / 2]);
@@ -577,7 +581,7 @@ impl Unit for Chorus {
         Some(self.data.len())
     }
     fn rest(&mut self, samples: usize) {
-        for _ in 0..samples { self.phase = (self.phase + self.hz / self.rate).fract() }
+        self.phase = (self.phase + samples as f64 * (self.hz as f64 / self.rate as f64)).fract();
     }
     fn configure(&mut self, spec: &mut Spec) {
         if let Spec::Effect(k) = spec

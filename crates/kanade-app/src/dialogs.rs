@@ -126,10 +126,12 @@ pub fn show(app: &mut App, ui: &mut Ui, s: Option<&Shown>) {
 }
 
 /// The groups of the settings, each with its name and what it is about.
-pub const EXTENSIONS: usize = 7;
-const GROUPS: [(&str, &str); 8] = [
+pub const EXTENSIONS: usize = 8;
+pub const MODELS: usize = 6;
+const GROUPS: [(&str, &str); 9] = [
     ("Sound", "Where you hear Kanade, and what it records from"),
     ("Performance", "How much of the computer Kanade may use"),
+    ("Kept sounds", "Tracks that nobody changes can be played from the disk instead of being calculated again and again. You hear no difference"),
     ("Look", "Colours and movement"),
     ("Folders", "Where Kanade finds sounds and plugins"),
     ("Assistants", "Let an AI assistant work in Kanade with you"),
@@ -181,15 +183,16 @@ fn settings(app: &mut App, ui: &Ui) {
                 ScrollArea::vertical().id_salt(("settings page", group, &own)).auto_shrink(false).show(ui, |ui| match group {
                     0 => sound_page(ui, &mut x, &outs, &ins),
                     1 => performance_page(ui, &mut x),
-                    2 => {
+                    2 => kept_page(app, ui, &mut x),
+                    3 => {
                         for (i, t) in THEMES.iter().enumerate() { ui.radio_value(&mut x.theme, i, t.name); }
                         ui.add_space(10.0);
                         ui.checkbox(&mut x.follow, "Scroll along with the song while it plays");
                     }
-                    3 => folders_page(app, ui, &mut x),
-                    4 => assistants_page(app, ui),
-                    5 => models_page(app, ui, &mut x),
-                    6 => keys_page(ui),
+                    4 => folders_page(app, ui, &mut x),
+                    5 => assistants_page(app, ui),
+                    MODELS => models_page(app, ui, &mut x),
+                    7 => keys_page(ui),
                     _ => match &own { Some(n) => crate::panels::page(app, ui, n), None => crate::panels::overview(app, ui, &mut x.no_installs) },
                 });
             });
@@ -202,7 +205,7 @@ fn settings(app: &mut App, ui: &Ui) {
         app.settings = x;
         app.save_settings();
     }
-    if app.dialogs.group != 5 { app.dialogs.models = None }
+    if app.dialogs.group != MODELS { app.dialogs.models = None }
     if done { (app.dialogs.settings, app.dialogs.devices, app.dialogs.models) = (false, None, None) }
 }
 
@@ -258,14 +261,53 @@ fn performance_page(ui: &mut Ui, x: &mut Prefs) {
             if ui.checkbox(&mut own, "Choose myself").changed() || slide.changed() { x.memory = own.then_some(n) }
         });
     });
-    setting(ui, "Kept sounds", "The sound of frozen tracks, and of tracks with plugins after an export, is kept on disk so that it need not be played again. The oldest go first when there is no room.", |ui| {
-        let mut n = x.kept_gb();
-        if ui.add(Slider::new(&mut n, 1..=100).logarithmic(true).suffix(" GB")).changed() { x.kept = Some(n) }
-    });
     const SPEEDS: [(Option<u32>, &str); 4] = [(None, "Chosen by Windows"), (Some(256), "Quick (needs a fast computer)"), (Some(1024), "Balanced"), (Some(4096), "Safe (if the sound crackles)")];
     setting(ui, "Response", "How soon a key sounds after you press it. If the sound crackles while a song plays, choose a safer one.", |ui| {
         let now = SPEEDS.iter().find(|b| b.0 == x.block).map_or_else(|| format!("{} samples", x.block.unwrap_or(0)), |b| b.1.into());
         ComboBox::from_id_salt("block").width(300.0).selected_text(now).show_ui(ui, |ui| for (n, name) in SPEEDS { ui.selectable_value(&mut x.block, n, name); });
+    });
+}
+
+fn kept_page(app: &mut App, ui: &mut Ui, x: &mut Prefs) {
+    use kanade_studio::settings::When;
+    setting(ui, "Keep unchanged tracks", "When you change a track, you hear that at once. A moment later its sound is kept anew, and only the part around the change is calculated again.", |ui| {
+        ui.radio_value(&mut x.cache, When::Large, "When a song needs much of the computer (recommended)");
+        ui.radio_value(&mut x.cache, When::Always, "Always");
+        ui.radio_value(&mut x.cache, When::Never, "Never, only tracks that I freeze");
+    });
+    setting(ui, "Plugins", "Saves the most, but Kanade has to open each plugin a second time in the background, which needs time and memory.", |ui| {
+        ui.add_enabled_ui(x.cache != When::Never, |ui| ui.checkbox(&mut x.cache_plugins, "Also tracks with plugins"));
+    });
+    let place = app.studio.kept.folder();
+    let mut moved = None;
+    setting(ui, "Folder", "Choose a quick disk with room, not a slow external one. What was kept so far is deleted when you change it, and calculated again.", |ui| {
+        ui.add(Label::new(place.display().to_string()).truncate().selectable(true));
+        ui.horizontal(|ui| {
+            if ui.button("Choose...").clicked() { moved = Some(true) }
+            if x.cache_folder.is_some() && ui.button("Use Kanade's own").clicked() { moved = Some(false) }
+        });
+    });
+    match moved {
+        Some(true) => app.work("Choosing", || crate::files::FileDialog::new().pick_folder().ok_or(kanade_core::Error(String::new())), |app, f| {
+            if app.settings.cache_folder.as_ref() == Some(&f) { return }
+            app.studio.kept.clear();
+            app.settings.cache_folder = Some(f);
+            app.save_settings();
+        }),
+        Some(false) => { app.studio.kept.clear(); x.cache_folder = None }
+        None => {}
+    }
+    // Looking at the folder takes a moment, so it is done once in a while.
+    let (id, now) = (eframe::egui::Id::unique("kept size"), ui.input(|i| i.time));
+    let known = ui.data(|d| d.get_temp::<(f64, u64)>(id)).filter(|k| now - k.0 < 1.0);
+    let size = known.map_or_else(|| { let n = app.studio.kept.size(); ui.data_mut(|d| d.insert_temp(id, (now, n))); n }, |k| k.1);
+    setting(ui, "Space", "A track that sounds for four minutes needs about 90 MB; silence needs none. The oldest sounds go first when there is no room.", |ui| {
+        let mut n = x.kept_gb();
+        if ui.add(Slider::new(&mut n, 1..=500).logarithmic(true).suffix(" GB")).changed() { x.kept = Some(n) }
+        ui.horizontal(|ui| {
+            ui.label(format!("{:.1} GB in use", size as f64 / 1e9));
+            if ui.add_enabled(size > 0, Button::new("Delete all")).on_hover_text("Nothing is lost: what is needed is calculated again").clicked() { app.studio.kept.clear(); ui.data_mut(|d| d.remove::<(f64, u64)>(id)); }
+        });
     });
 }
 

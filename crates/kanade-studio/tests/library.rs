@@ -36,12 +36,13 @@ fn run(u: &mut PatchUnit, seconds: f32, input: impl Fn(usize) -> f32) -> Sides {
     }
     out
 }
-fn note(p: &Patch, key: u8, velocity: f32, held: f32, after: f32) -> (Sides, usize) {
+/// `draw` is for what chance does in it: every note of a song has a number of its own.
+fn note(p: &Patch, key: u8, velocity: f32, held: f32, after: f32, draw: u32) -> (Sides, usize) {
     let mut u = unit(p, false);
-    u.event(0, Event::On { pitch: key, velocity, id: 1, bends: false });
+    u.event(0, Event::On { pitch: key, velocity, id: 1 + draw * 7177, bends: false });
     let mut x = run(&mut u, held, |_| 0.0);
     let end = x[0].len();
-    u.event(0, Event::Off { pitch: key, id: 1 });
+    u.event(0, Event::Off { pitch: key, id: 1 + draw * 7177 });
     let y = run(&mut u, after, |_| 0.0);
     for (a, b) in x.iter_mut().zip(y) { a.extend(b) }
     (x, end)
@@ -92,22 +93,31 @@ fn instrument(r: &Ready, wrong: &mut Vec<String>) -> String {
     let p = &r.patch;
     let keys: Vec<u8> = match (r.group.as_str(), p.name.as_str()) { ("Basses", _) => vec![28, 36, 43], (_, "Drum kit") => vec![36, 38, 42, 45, 46, 49, 37], ("Drums", _) => vec![43, 48, 55], ("Bowed strings", "Low strings") => vec![48, 55, 62], (_, "Solo violin") => vec![55, 67, 79], _ => vec![48, 60, 72] };
     let pitched = !p.tags.iter().any(|t| t == "unpitched");
+    let chance = p.parts.iter().any(|q| matches!(q.kind, PartKind::Noise | PartKind::Random { .. } | PartKind::Drift { .. } | PartKind::Stack { .. } | PartKind::Grains { .. } | PartKind::Bow { .. } | PartKind::Pipe { .. }));
     let (mut loud, mut most, mut tune, mut cost, mut last) = (vec![], 0f32, vec![], 0f32, 0f32);
     for k in &keys {
         let began = Instant::now();
-        let (x, end) = note(p, *k, 0.8, 2.2, 9.0);
+        let (x, end) = note(p, *k, 0.8, 2.2, 9.0, 0);
         cost = cost.max(began.elapsed().as_secs_f32() / 11.2 * 100.0);
-        loud.push(loudest(&x));
+        // The same note may come out a little differently each time, so several of them count.
+        let all: Vec<f64> = std::iter::once(loudest(&x)).chain((1..if chance { 6 } else { 1 }).map(|d| loudest(&note(p, *k, 0.8, 2.2, 0.2, d).0))).collect();
+        loud.push(all.iter().sum::<f64>() / all.len() as f64);
         if pitched {
             // Without vibrato, and early in those that are soon over.
             let mut q = p.clone();
             for v in q.knobs.iter_mut().filter(|v| v.name == "vibrato") { v.value = 0.0 }
-            let y = &note(&q, *k, 0.8, 1.7, 0.0).0[0];
-            let part = |a: f32, b: f32| &y[(a * RATE) as usize..(b * RATE) as usize];
-            tune.push(off(if rms(part(0.7, 1.7)) > rms(part(0.03, 0.5)) * 0.05 { part(0.7, 1.7) } else { part(0.03, 0.5) }, 440.0 * 2f32.powf((*k as f32 - 69.0) / 12.0)))
+            let pitch = |draw| {
+                let y = &note(&q, *k, 0.8, 1.7, 0.0, draw).0[0];
+                let part = |a: f32, b: f32| &y[(a * RATE) as usize..(b * RATE) as usize];
+                off(if rms(part(0.7, 1.7)) > rms(part(0.03, 0.5)) * 0.05 { part(0.7, 1.7) } else { part(0.03, 0.5) }, 440.0 * 2f32.powf((*k as f32 - 69.0) / 12.0))
+            };
+            // Waves that wander by chance may be a little off for a moment, but not on the whole.
+            let mut all = vec![pitch(0)];
+            if chance && all[0].abs() > 9.0 { all.extend((1..5).map(pitch)); all.sort_by(f32::total_cmp) }
+            tune.push(all[all.len() / 2]);
         }
         last = last.max(rms(&x[0][x[0].len() - 9600..]) / rms(&x[0][..end]).max(1e-9));
-        most = most.max(peak(&note(p, *k, 1.0, 0.8, 0.1).0));
+        most = most.max(peak(&note(p, *k, 1.0, 0.8, 0.1, 0).0));
     }
     let middle = loud.iter().sum::<f64>() / loud.len() as f64;
     let by = 10f64.powf((LOUD - middle) / 20.0).min((PEAK / most) as f64);
@@ -125,7 +135,7 @@ fn instrument(r: &Ready, wrong: &mut Vec<String>) -> String {
         for v in [p.knobs[i].low, p.knobs[i].high] {
             let mut q = p.clone();
             q.knobs[i].value = v;
-            let x = note(&q, keys[1], 1.0, 1.4, 0.2).0;
+            let x = note(&q, keys[1], 1.0, 1.4, 0.2, 0).0;
             if !(0.003..=2.0).contains(&peak(&x)) { no(format!("with {} at {v} it reaches {}", p.knobs[i].name, peak(&x))) }
         }
     }

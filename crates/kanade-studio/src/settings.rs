@@ -13,6 +13,17 @@ pub const RATES: [u32; 5] = [44100, 48000, 88200, 96000, 0];
 
 pub const THEMES: [&str; 3] = ["Dark studio", "Night sea", "Plum blossom"];
 
+/// When the sound of unchanged tracks is kept, to be played from there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum When {
+    /// Only that of frozen tracks.
+    Never,
+    /// Once a song needs much of the computer.
+    Large,
+    Always,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Settings {
@@ -38,6 +49,12 @@ pub struct Settings {
     pub live_cores: Option<usize>,
     /// Memory in GB above which heavy work waits for its turn. Chosen by Kanade when `None`.
     pub memory: Option<u32>,
+    /// Which tracks have their sound kept without being frozen.
+    pub cache: When,
+    /// Also those with plugins. Each is opened a second time in the background for it.
+    pub cache_plugins: bool,
+    /// Where kept sounds are. In Kanade's own folder when `None`.
+    pub cache_folder: Option<PathBuf>,
     /// Space on disk in GB for kept sounds.
     pub kept: Option<u32>,
     /// Assistants may not install models and extensions, nor allow extensions more. Only the user changes this.
@@ -48,7 +65,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: 0, folders: vec![], plugin_folders: vec![], follow: true, recent: vec![], collection: None, output: None, input: None, block: None, rate: 48000, cores: None, live_cores: None, memory: None, kept: None, no_installs: false, layout: None }
+        Self { theme: 0, folders: vec![], plugin_folders: vec![], follow: true, recent: vec![], collection: None, output: None, input: None, block: None, rate: 48000, cores: None, live_cores: None, memory: None, cache: When::Large, cache_plugins: false, cache_folder: None, kept: None, no_installs: false, layout: None }
     }
 }
 
@@ -58,7 +75,7 @@ impl Settings {
         self.memory.unwrap_or((crate::cores::memory() / 2.0) as u32).max(1)
     }
     pub fn kept_gb(&self) -> u32 {
-        self.kept.unwrap_or(5)
+        self.kept.unwrap_or(10)
     }
     pub fn cores(&self) -> usize {
         let all = crate::cores::all();

@@ -7,6 +7,7 @@ pub mod instruments;
 pub mod mixer;
 mod bodies;
 mod crew;
+pub mod reel;
 pub mod desk;
 pub mod extension;
 pub mod patch;
@@ -21,10 +22,11 @@ pub mod unit;
 
 pub use devices::{Recorder, Wanted};
 pub use mixer::{Mixer, Shared};
-pub use plan::{Builder, Host, NoPlugins};
+pub use plan::{Builder, Host, NoPlugins, Stand, Stands};
 pub use stage::{Change, Cue, Stage};
 pub use player::Player;
-pub use render::{Rendered, Request, render, render_on};
+pub use reel::Reel;
+pub use render::{Rendered, Request, again, render, render_on};
 pub use sample::{Library, Sample};
 pub use unit::{BLOCK, Context, Event, Unit};
 

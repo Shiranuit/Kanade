@@ -299,3 +299,21 @@ fn bows_and_pipes_stay_in_tune_however_they_are_played() {
     let wrong = wrong.into_inner().unwrap();
     assert!(wrong.is_empty(), "{} {wrong:#?}", wrong.len());
 }
+
+/// A strike is so short a noise that chance alone once made one ring out ten times as strongly as the next.
+#[test]
+fn equal_strikes_are_alike_but_no_copies() {
+    let p = patch(json!({"parts": [
+        {"name": "hiss", "part": "noise"}, {"name": "mallet", "part": "envelope", "attack": 0.0005, "decay": 0.0015, "sustain": 0, "release": 0.02},
+        {"name": "bar", "part": "metal", "shape": "tuned", "input": "hiss * mallet", "hz": "hz", "ring": 2, "bright": 0.3}
+    ], "out": "bar"}));
+    let all: Vec<Vec<f32>> = (0..24).map(|i| {
+        let mut u = unit(&p);
+        u.event(0, Event::On { pitch: 60, velocity: 0.8, id: 1 + i * 7177, bends: false });
+        run(&mut u, 0.4)
+    }).collect();
+    let db: Vec<f32> = all.iter().map(|x| 20.0 * loud(x).log10()).collect();
+    let apart = db.iter().fold(f32::MIN, |a, b| a.max(*b)) - db.iter().fold(f32::MAX, |a, b| a.min(*b));
+    assert!((0.05..4.0).contains(&apart), "{apart} dB from the softest to the loudest: {db:.1?}");
+    assert!(all.windows(2).all(|w| w[0] != w[1]));
+}

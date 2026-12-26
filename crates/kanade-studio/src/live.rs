@@ -11,6 +11,7 @@ use kanade_plugins::Plugins;
 
 use crate::kept::Kept;
 use crate::settings::Shelf;
+use crate::turns::{Track, Turns};
 use crate::lock;
 
 #[derive(Debug, Clone, Default)]
@@ -34,8 +35,12 @@ pub struct Status {
     pub units: Vec<(Id, usize)>,
     /// What the boxes of each patch give, by track or effect.
     pub scopes: Vec<(Id, Arc<kanade_engine::scope::Scope>)>,
-    /// Frozen tracks whose kept sound is played now, so their instruments and effects are not loaded.
+    /// Tracks whose kept sound is played now, so their instruments and effects need nothing.
     pub resting: Vec<Id>,
+    /// Tracks that somebody works on, so that they play themselves.
+    pub awake: Vec<Id>,
+    /// The song has needed much of the computer.
+    pub heavy: bool,
     /// The scene that is on, or comes next.
     pub scene: Option<Id>,
     /// The run of scenes that plays, and how many beats of it are over.
@@ -94,6 +99,8 @@ enum Message {
     Reopen(Id),
     /// Loads the instrument and effects of a frozen track, for a while.
     Wake(Id),
+    /// Somebody looks at a track and may change it soon.
+    Look(Id),
     /// Kept sounds have changed.
     LookAgain,
     /// Goes to a scene, or back to the layers as they are.
@@ -151,6 +158,11 @@ impl Live {
     /// Loads what belongs to a frozen track again, for a while: to change it, or to play it by hand.
     pub fn wake(&self, owner: Id) {
         self.tell(Message::Wake(owner));
+    }
+    /// Says that a track is being looked at, again every few seconds. It then plays itself, so that changes are heard at
+    /// once. One that is frozen stays so.
+    pub fn look(&self, track: Id) {
+        self.tell(Message::Look(track));
     }
     /// Goes to a scene, with a fade in beats. `None` goes back to the layers as they are.
     pub fn scene(&self, scene: Option<Id>, when: When, fade: f64) {
@@ -258,6 +270,9 @@ fn alone(p: &Project, what: What) -> Option<Project> {
     Some(p)
 }
 
+/// Share of the time for sound beyond which a song counts as large.
+const HEAVY: f32 = 0.3;
+
 /// Scenes that decide about the layers at the moment.
 #[derive(Debug, Clone, PartialEq)]
 struct Staged {
@@ -313,7 +328,7 @@ fn run(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status: 
                     (s.device, s.rate) = (player.device.clone(), player.rate);
                 }
                 // Ends when another sound output is chosen, or for good.
-                match play(song, inbox, plugins, status, player, beat, kept, away, || shelf.sound() != wanted) {
+                match play(song, inbox, plugins, status, player, beat, kept, shelf, away, || shelf.sound() != wanted) {
                     Some(b) => beat = b,
                     None => break,
                 }
@@ -337,13 +352,16 @@ fn run(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status: 
 }
 
 /// Follows the song until it is closed, or until `leave`. Then returns the place it stands at.
-fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status: &Mutex<Status>, mut player: Player, beat: f64, kept: &Kept, away: &AtomicBool, leave: impl Fn() -> bool) -> Option<f64> {
+fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status: &Mutex<Status>, mut player: Player, beat: f64, kept: &Kept, shelf: &Shelf, away: &AtomicBool, leave: impl Fn() -> bool) -> Option<f64> {
     player.seek(song.lock().project(), beat);
     let mut take: Option<Take> = None;
     let (mut seen, mut waiting, mut looked) = (0, vec![], Instant::now());
     let mut again = false;
-    // Frozen tracks that are loaded all the same, and until when.
-    let mut awake: HashMap<Id, Instant> = HashMap::new();
+    // Tracks that play themselves even though their sound is kept: until when, and whether that is needed at once.
+    let mut awake: HashMap<Id, (Instant, bool)> = HashMap::new();
+    let mut turns = Turns::default();
+    let mut heavy = false;
+    let mut settings = shelf.changes();
     // The pattern played alone, if any.
     let mut only: Option<Alone> = None;
     // The song made for it, for one version of the song.
@@ -374,10 +392,18 @@ fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status:
             player.builder.reopen(*owner);
             again = true;
         }
-        let owner = |id: Id| project.track(id).ok().or_else(|| project.tracks.iter().find(|t| t.effects.iter().any(|e| e.id == id))).or_else(|| project.clips.iter().find(|c| c.effects().iter().any(|e| e.id == id)).and_then(|c| project.track(c.track).ok())).filter(|t| t.frozen).map(|t| t.id);
-        if let Some(Message::Wake(id) | Message::Key(id, ..)) = &next && let Some(t) = owner(*id) {
-            again |= awake.insert(t, Instant::now() + Duration::from_secs(60)).is_none();
+        let owner = |id: Id| project.track(id).ok().or_else(|| project.tracks.iter().find(|t| t.effects.iter().any(|e| e.id == id))).or_else(|| project.clips.iter().find(|c| c.effects().iter().any(|e| e.id == id)).and_then(|c| project.track(c.track).ok())).map(|t| (t.id, t.frozen));
+        if let Some(Message::Wake(id) | Message::Key(id, ..)) = &next && let Some((t, _)) = owner(*id) {
+            let quick = matches!(next, Some(Message::Key(..)));
+            let old = awake.insert(t, (Instant::now() + Duration::from_secs(60), quick));
+            again |= old.is_none_or(|o| quick && !o.1);
         }
+        if let Some(Message::Look(id)) = &next && let Some((t, false)) = owner(*id) {
+            let until = Instant::now() + Duration::from_secs(12);
+            match awake.get_mut(&t) { Some(a) => a.0 = a.0.max(until), None => { awake.insert(t, (until, false)); again = true; } }
+        }
+        if std::mem::replace(&mut settings, shelf.changes()) != settings { again = true }
+        again |= turns.pass(player.is_playing(), Instant::now());
         again |= matches!(next, Some(Message::LookAgain));
         let was = only;
         let mut turn: Option<f64> = None;
@@ -452,11 +478,13 @@ fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status:
             again |= !straight;
         }
         if revision != seen || again || stage.is_some() || was.map(|w| w.what) != only.map(|o| o.what) {
-            let resting = if heard.tracks.iter().any(|t| t.frozen) {
-                let (p, list) = kept.rest(&heard, player.rate, |t| awake.contains_key(&t));
-                heard = Arc::new(p);
-                list
-            } else { vec![] };
+            // What only plays for the moment must not be taken for the song.
+            let cache = shelf.get().cache != crate::settings::When::Never;
+            let of = if only.is_some() { song.id | 1 << 31 } else { song.id };
+            // In a loop, a track only goes to rest once the loop has a sound of its own, or notes at its end would be cut off.
+            let tracks = heard.rows().map(|t| Track { id: t.id, kept: kept.found(of, &heard, t.id, player.rate).filter(|k| t.frozen || cache && (k.1.is_some() || heard.loop_range.is_none() || turns.rests(t.id))), frozen: t.frozen, awake: awake.get(&t.id).map(|a| a.1) }).collect();
+            turns.decide(tracks, player.is_playing(), |id| player.builder.meter(id).is_some(), Instant::now());
+            heavy |= turns.by_itself();
             if staged.is_some() && only.is_none() {
                 let p = Arc::make_mut(&mut heard);
                 if staged.as_ref().is_some_and(|x| x.run.is_some()) { p.loop_range = Some(project.body()) }
@@ -464,7 +492,7 @@ fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status:
             }
             // Alone, a pattern is heard whatever the scene says.
             if only.is_some() { stage = Some(None); staged = None; on_stage = false; }
-            player.update(&heard, stage);
+            player.update_with(&heard, stage, &turns.stands());
             if let (Some(w), None) = (apart(was), apart(only)) {
                 player.seek(&project, w.back);
             }
@@ -472,7 +500,7 @@ fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status:
             (seen, again) = (revision, false);
             let mut s = lock(status);
             s.problems = player.builder.problems.clone();
-            s.resting = resting;
+            s.resting = turns.resting();
             s.meters = heard.tracks.iter().filter_map(|t| Some((t.id, player.builder.meter(t.id)?))).collect();
             s.scopes = player.builder.scopes.iter().map(|(k, v)| (*k, v.clone())).collect();
             s.units = heard.effects().filter_map(|e| Some((e.id, player.builder.slot(e.id)?))).collect();
@@ -509,7 +537,7 @@ fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status:
                     began = Instant::now();
                 }
             }
-            Some(Message::Reopen(_) | Message::Wake(_) | Message::LookAgain | Message::Scene(..) | Message::Hear(_)) => {}
+            Some(Message::Reopen(_) | Message::Wake(_) | Message::Look(_) | Message::LookAgain | Message::Scene(..) | Message::Hear(_)) => {}
             Some(Message::Record(input, from, answer)) => {
                 let _ = answer.send(if take.is_some() { fail("A recording is running already") } else {
                     Recorder::start(input.as_deref()).map(|recorder| {
@@ -573,17 +601,21 @@ fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status:
                 None => x.scene,
             });
             s.load = player.shared.load.load(Relaxed) as f32 / 1000.0;
+            heavy |= s.playing && s.load > HEAVY;
+            s.heavy = heavy;
+            s.awake = awake.keys().copied().collect();
             waiting.drain(..).for_each(|a: mpsc::Sender<Vec<String>>| drop(a.send(s.problems.clone())));
         }
         if looked.elapsed() > Duration::from_millis(700) {
             looked = Instant::now();
             if !away.load(Relaxed) { collect(song, plugins, &Author::User) }
             let n = awake.len();
-            awake.retain(|t, until| {
-                let open = |id: Id| plugins.get(id).is_some_and(|r| r.window_open());
-                *until > looked || open(*t) || project.track(*t).is_ok_and(|t| t.effects.iter().any(|e| open(e.id)))
-            });
-            again |= awake.len() != n;
+            let open = |id: Id| plugins.get(id).is_some_and(|r| r.window_open());
+            // What an open window shows has to go on.
+            for t in project.rows().filter(|t| open(t.id) || t.effects.iter().any(|e| open(e.id))) { awake.entry(t.id).or_insert((looked, false)).0 = looked + Duration::from_secs(5); }
+            let more = awake.len() != n;
+            awake.retain(|_, a| a.0 > looked);
+            again |= more || awake.len() != n;
             for (owner, remote) in plugins.all() {
                 if !remote.is_alive() {
                     let text = format!("{} has crashed. The song goes on without it until it is reopened", remote.name);

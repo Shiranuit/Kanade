@@ -49,7 +49,9 @@ A `.kanade` file holds the whole song. You can also save a song as a folder of r
 
 ## When a large song stutters
 
-*Settings > Performance* has what helps: more **processor cores for listening**, a safer **response**, and the **samples per second**. Kanade calculates 48,000 of them, which holds everything people can hear, whatever your sound card is set to. 96,000 needs about twice the processor time. Exports are not affected: they never stutter, and have their own choice.
+Once a song needs much of the computer, Kanade keeps the sound of tracks that nobody changes on disk and plays it from there. The track you have chosen always plays itself. *Settings > Kept sounds* says when this happens, in which folder and with how much space. For tracks with plugins, tick the box there, or freeze them one by one.
+
+*Settings > Performance* has more that helps: more **processor cores for listening**, a safer **response**, and the **samples per second**. Kanade calculates 48,000 of them, which holds everything people can hear, whatever your sound card is set to. 96,000 needs about twice the processor time. Exports are not affected: they never stutter, and have their own choice.
 
 ## Extensions
 

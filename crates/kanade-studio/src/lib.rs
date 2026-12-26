@@ -10,6 +10,7 @@ pub mod export;
 pub mod inside;
 pub mod jobs;
 pub mod kept;
+mod turns;
 pub mod live;
 pub mod mapping;
 pub mod mix;
@@ -119,11 +120,11 @@ impl Studio {
         let studio = Arc::new(Self { workspace: Workspace::new(home.join("samples")), cores: cores::Cores::new(settings.clone()), jobs: Default::default(), kept: Arc::new(kept::Kept::new(home.join("kept"), settings.clone())), settings, view: Mutex::default(), recordings: home.join("recordings"), live: Mutex::default(), origins: home.join("origins.json"), scripts: home.join("scripts"), recovery: home.join("recovery"), own_sounds: home.join("sounds"), extensions: home.join("extensions"), models: home.join("models"), downloads: home.join("downloads"), desks: Default::default(), sounds: Mutex::default(), broken: ready::prepare(&home.join("extensions")), copied: Mutex::default(), facts: Mutex::default(), drafts: Mutex::default(), measured: Mutex::default() });
         let weak = Arc::downgrade(&studio);
         std::thread::spawn(move || {
-            let (mut seen, mut failed) = Default::default();
+            let mut failed = Default::default();
             loop {
                 std::thread::sleep(Duration::from_millis(400));
                 let Some(s) = weak.upgrade() else { break };
-                s.refreeze(&mut seen, &mut failed);
+                s.keep_up(&mut failed);
             }
         });
         let weak = Arc::downgrade(&studio);

@@ -235,7 +235,7 @@
       {"name": "thump", "part": "filter", "shape": "low", "input": "hiss", "hz": "180 + luck * 40", "resonance": 0},
       {"name": "gravel", "part": "filter", "shape": "band", "input": "hiss * max(0, stones)", "hz": "2600 * up(luck * 0.3) * hz / note(60)", "resonance": 0.3}
     ],
-    "out": "((thump * heel * 1.4 + gravel * (heel * 0.5 + sole)) * velocity) * 7.49"
+    "out": "((thump * heel * 1.4 + gravel * (heel * 0.5 + sole)) * velocity) * 6.24"
   },
   {
     "name": "Water drop",

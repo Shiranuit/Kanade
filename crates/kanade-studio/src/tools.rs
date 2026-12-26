@@ -1263,8 +1263,18 @@ pub struct Preferences {
     pub live_cores: Option<usize>,
     /// GB of memory beyond which heavy work waits for its turn instead of running side by side. 0 leaves it to Kanade.
     pub memory_gb: Option<u32>,
-    /// GB on disk for kept sounds of frozen tracks and of tracks with plugins.
+    /// When tracks that nobody changes have their sound kept on disk and played from there, which costs nearly nothing.
+    /// `large`, the default: once a song needs much of the computer. `always`, or `never`: only frozen tracks.
+    pub cache: Option<crate::settings::When>,
+    /// Also keep that of tracks with plugins. Each plugin is opened a second time in the background for it.
+    pub cache_plugins: Option<bool>,
+    /// Folder for kept sounds, such as one on a quick disk with room, or "default".
+    pub cache_folder: Option<PathBuf>,
+    /// GB on disk for kept sounds. The oldest go first.
     pub kept_gb: Option<u32>,
+    /// Delete all kept sounds. What is needed is played again.
+    #[serde(default)]
+    pub clear_cache: bool,
     pub theme: Option<String>,
     /// Scroll along while playing.
     pub follow: Option<bool>,
@@ -3528,10 +3538,16 @@ impl Server {
             let (output, input) = (pick(&a.output, &outs)?, pick(&a.input, &ins)?);
             let theme = a.theme.as_deref().map(|t| THEMES.iter().position(|x| x.eq_ignore_ascii_case(t)).ok_or_else(|| Error(format!("Themes: {}", THEMES.join(", "))))).transpose()?;
             if let Some(r) = a.rate && !RATES.contains(&r) { return fail("Rates for listening: 44100, 48000, 88200, 96000, or 0 for the sound card's own") }
-            for f in [&a.add_sound_folder, &a.add_plugin_folder].into_iter().flatten() {
+            let cache_folder = a.cache_folder.map(|f| if f.as_os_str() == "default" { None } else { Some(f) });
+            for f in [&a.add_sound_folder, &a.add_plugin_folder, cache_folder.as_ref().unwrap_or(&None)].into_iter().flatten() {
                 if !f.is_dir() { return fail(format!("{} is not a folder", f.display())) }
             }
+            // What was kept in another place is of no more use there.
+            if a.clear_cache || cache_folder.as_ref().is_some_and(|f| *f != s.settings.get().cache_folder) { s.kept.clear() }
             s.settings.change(|x| {
+                if let Some(c) = a.cache { x.cache = c }
+                if let Some(c) = a.cache_plugins { x.cache_plugins = c }
+                if let Some(f) = cache_folder { x.cache_folder = f }
                 if let Some(o) = output { x.output = o }
                 if let Some(i) = input { x.input = i }
                 if let Some(b) = a.block { x.block = (b > 0).then_some(b.clamp(32, 8192)) }
@@ -3539,7 +3555,7 @@ impl Server {
                 if let Some(n) = a.cores { x.cores = (n > 0).then_some(n.min(crate::cores::all())) }
                 if let Some(n) = a.live_cores { x.live_cores = (n > 0).then_some(n.min(crate::cores::all())) }
                 if let Some(n) = a.memory_gb { x.memory = (n > 0).then_some(n) }
-                if let Some(n) = a.kept_gb { x.kept = Some(n) }
+                if let Some(n) = a.kept_gb { x.kept = Some(n.max(1)) }
                 if let Some(t) = theme { x.theme = t }
                 if let Some(f) = a.follow { x.follow = f }
                 for (list, add, take) in [(&mut x.folders, a.add_sound_folder, a.remove_sound_folder), (&mut x.plugin_folders, a.add_plugin_folder, a.remove_plugin_folder)] {
@@ -3549,8 +3565,8 @@ impl Server {
             });
             let x = s.settings.get();
             let all = |f: &[PathBuf]| if f.is_empty() { "none".into() } else { f.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join("; ") };
-            Ok(format!("output: {} (there are: {})\ninput: {} (there are: {})\nblock: {}\nsamples per second while listening: {}\nprocessor cores for exports: {} of {}, for listening: {}\nmemory: at most {} of {:.0} GB before heavy work waits, {:.1} in use\nkept sounds: {:.1} of {} GB\nsound folders: {}\nplugin folders besides the usual: {}\ntheme: {} (there are: {})\nfollow: {}\nassistants may install models: {}\nrecent songs: {}\nrecordings are kept in {}",
-                x.output.as_deref().unwrap_or("system"), outs.join(", "), x.input.as_deref().unwrap_or("system"), ins.join(", "), x.block.map_or("system".into(), |b| b.to_string()), if x.rate == 0 { "the sound card's own".into() } else { x.rate.to_string() }, x.cores(), crate::cores::all(), x.live_cores(), x.memory_gb(), crate::cores::memory(), crate::cores::memory_used(), s.kept.size() as f64 / 1e9, x.kept_gb(), all(&x.folders), all(&x.plugin_folders), THEMES[x.theme.min(THEMES.len() - 1)], THEMES.join(", "), x.follow, !x.no_installs, all(&x.recent), s.recordings.display()).into())
+            Ok(format!("output: {} (there are: {})\ninput: {} (there are: {})\nblock: {}\nsamples per second while listening: {}\nprocessor cores for exports: {} of {}, for listening: {}\nmemory: at most {} of {:.0} GB before heavy work waits, {:.1} in use\nkept sounds of unchanged tracks: {}{}, {:.1} of {} GB in {}\nsound folders: {}\nplugin folders besides the usual: {}\ntheme: {} (there are: {})\nfollow: {}\nassistants may install models: {}\nrecent songs: {}\nrecordings are kept in {}",
+                x.output.as_deref().unwrap_or("system"), outs.join(", "), x.input.as_deref().unwrap_or("system"), ins.join(", "), x.block.map_or("system".into(), |b| b.to_string()), if x.rate == 0 { "the sound card's own".into() } else { x.rate.to_string() }, x.cores(), crate::cores::all(), x.live_cores(), x.memory_gb(), crate::cores::memory(), crate::cores::memory_used(), match x.cache { crate::settings::When::Never => "never, only of frozen ones", crate::settings::When::Large => "for large songs", crate::settings::When::Always => "always" }, if x.cache_plugins { ", also with plugins" } else { "" }, s.kept.size() as f64 / 1e9, x.kept_gb(), s.kept.folder().display(), all(&x.folders), all(&x.plugin_folders), THEMES[x.theme.min(THEMES.len() - 1)], THEMES.join(", "), x.follow, !x.no_installs, all(&x.recent), s.recordings.display()).into())
         })
         .await
     }

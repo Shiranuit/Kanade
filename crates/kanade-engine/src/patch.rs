@@ -33,7 +33,7 @@ const CHORD: usize = 8;
 enum State {
     Nothing,
     Phase(f32),
-    Noise(u32),
+    Noise(Hiss),
     Random { phase: f32, now: f32, seed: u32 },
     /// With the times it had last, and what follows from them.
     Envelope(Env, [f32; 4], EnvelopeRates),
@@ -53,6 +53,39 @@ enum State {
     Drift { phase: f32, from: f32, to: f32, seed: u32 },
     Vowel(VowelBody),
     Ladder(LadderBody),
+}
+
+/// Noise. A strike is a very short piece of it, and by chance alone one could ring out ten times as strongly as the next.
+/// So all notes begin nearly alike, as strikes of one player do, and go over to a noise of their own.
+#[derive(Clone)]
+struct Hiss {
+    own: u32,
+    /// What all notes begin with.
+    first: u32,
+    now: u32,
+    /// Samples since the note began. Large in effects, which have no notes.
+    age: u32,
+}
+impl Hiss {
+    /// How much of its own a note has at once, in how many seconds it begins to go over, and when it has.
+    const OWN: f32 = 0.07;
+    const STAY: f32 = 0.015;
+    const OVER: f32 = 0.05;
+    fn new(first: u32, own: u32) -> Self {
+        Self { own, first, now: first, age: u32::MAX }
+    }
+    #[inline(always)]
+    fn fill(&mut self, own: &mut [f32], rate: f32) {
+        own.fill_with(|| noise(&mut self.own));
+        if self.age as f32 >= Self::OVER * rate { return }
+        for x in own.iter_mut() {
+            let gone = ((self.age as f32 / rate - Self::STAY) / (Self::OVER - Self::STAY)).clamp(0.0, 1.0);
+            let a = Self::OWN + (1.0 - Self::OWN) * gone;
+            // Together they are as strong as one alone.
+            *x = *x * a + noise(&mut self.now) * (1.0 - a * a).max(0.0).sqrt();
+            self.age += 1;
+        }
+    }
 }
 
 /// Pieces of a recording that sound at once.
@@ -189,6 +222,11 @@ fn places(at: &mut f32, steps: &Row, n: usize) -> Row {
 }
 
 #[inline(always)]
+/// Where the waves of a stack begin.
+fn scattered<const N: usize>(seed: u32) -> [f32; N] {
+    std::array::from_fn(|k| (seed.wrapping_mul(2_654_435_761).wrapping_add((k as u32).wrapping_mul(1_640_531_527)) >> 8) as f32 / (1 << 24) as f32)
+}
+
 pub(crate) fn noise(seed: &mut u32) -> f32 {
     *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
     *seed as i32 as f32 / i32::MAX as f32
@@ -317,7 +355,7 @@ fn alone(state: &mut State, kind: &PartKind, fixed: &Fixed, input: [&Row; extens
                 Wave::Square => each!(Wave::Square),
             }
         }
-        (State::Noise(seed), ..) => o.fill_with(|| noise(seed)),
+        (State::Noise(hiss), ..) => hiss.fill(o, rate),
         (State::Random { phase, now, seed }, ..) => for i in 0..n {
             if *phase >= 1.0 { *phase -= phase.floor(); *now = noise(seed) }
             o[i] = *now;
@@ -403,7 +441,7 @@ impl PatchUnit {
             let seed = 0x1234_5678u32.wrapping_add((voice * 977 + i * 7919) as u32);
             match &p.kind {
                 PartKind::Wave { .. } | PartKind::Table { .. } => State::Phase(0.0),
-                PartKind::Noise => State::Noise(seed),
+                PartKind::Noise => State::Noise(Hiss::new(0x1234_5678u32.wrapping_add(i as u32 * 7919), seed ^ 0x5bd1_e995)),
                 PartKind::Random { .. } => State::Random { phase: 1.0, now: 0.0, seed },
                 PartKind::Envelope(_) => State::Envelope(Env::default(), [f32::NAN; 4], EnvelopeRates::default()),
                 PartKind::Filter { .. } => State::Filter { svf: Svf::default(), rates: SvfRates::default(), at: (f32::NAN, 0.0) },
@@ -411,7 +449,7 @@ impl PatchUnit {
                 PartKind::Slow { .. } => State::One(f32::NAN),
                 PartKind::Level { .. } => State::One(0.0),
                 PartKind::Value { .. } | PartKind::Extension { .. } => State::Nothing,
-                PartKind::Stack { .. } => State::Stack(std::array::from_fn(|k| (seed.wrapping_mul(2_654_435_761).wrapping_add((k as u32).wrapping_mul(1_640_531_527)) >> 8) as f32 / (1 << 24) as f32)),
+                PartKind::Stack { .. } => State::Stack(scattered(seed)),
                 PartKind::Recording { .. } => State::Recording(0.0),
                 PartKind::Grains { .. } => State::Grains(Box::new(Cloud { grains: [Grain::default(); CLOUD], next: 0.0, seed })),
                 PartKind::String { .. } => State::String(Box::new(StringBody::new(rate))),
@@ -502,6 +540,20 @@ impl PatchUnit {
                 let Some(i) = self.voices.iter().position(|v| !v.active).or_else(|| (0..self.voices.len()).min_by_key(|i| (self.voices[*i].held, self.voices[*i].age))) else { return };
                 for r in &mut self.runners { r.start(i) }
                 let v = &mut self.voices[i];
+                // Chance belongs to the note, so that it sounds the same whatever was played before it.
+                // Keys pressed by hand all have the same numbers, and go on with what chance has come to.
+                if id < crate::plan::BY_HAND {
+                    let of = (id ^ (id >> 15)).wrapping_mul(0x2c1b_3c6d);
+                    for (i, s) in v.state.iter_mut().enumerate() {
+                        let own = (of ^ (of >> 12)).wrapping_add(i as u32 * 7919);
+                        match s {
+                            State::Noise(Hiss { own: seed, .. }) | State::Bow(_, seed) | State::Pipe(_, seed) | State::Random { seed, .. } | State::Drift { seed, .. } => *seed = own,
+                            State::Grains(c) => c.seed = own,
+                            State::Stack(x) => *x = scattered(own),
+                            _ => {}
+                        }
+                    }
+                }
                 for (s, p) in v.state.iter_mut().zip(&self.patch.parts) {
                     match s {
                         State::Phase(p) => *p = 0.0,
@@ -522,8 +574,9 @@ impl PatchUnit {
                         State::Drift { phase, from, to, seed } => (*phase, *from, *to) = ((noise(seed) + 1.0) * 0.5, noise(seed), noise(seed)),
                         State::Vowel(b) => b.start(),
                         State::Ladder(b) => b.start(),
-                        // Waves of a stack go on from anywhere, so no two notes begin alike.
-                        State::Nothing | State::Noise(_) | State::Stack(_) => {}
+                        // Waves of a stack begin anywhere, so no two notes begin alike.
+                        State::Nothing | State::Stack(_) => {}
+                        State::Noise(h) => (h.now, h.age) = (h.first, 0),
                     }
                 }
                 (v.id, v.pitch, v.velocity, v.age) = (id, pitch, loudness(velocity), self.clock);

@@ -99,3 +99,53 @@ fn long_work_goes_on_in_the_background() {
     drop(a);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// Tracks rest by themselves when nobody changes them, play themselves while somebody does, and rest again.
+#[test]
+fn unchanged_tracks_rest_by_themselves() {
+    let (channel, dir, studio) = setup("cache");
+    serve::start(studio.clone(), channel.clone()).unwrap();
+    let mut a = Agent::new(&channel, "Rest");
+    let place = dir.join("quick disk");
+    std::fs::create_dir_all(&place).unwrap();
+    assert!(a.ok("settings", json!({})).contains("for large songs"));
+    assert!(a.ok("settings", json!({"cache": "always", "cache_folder": place, "kept_gb": 3})).contains("always"));
+    assert!(a.no("settings", json!({"cache_folder": dir.join("nowhere")})).contains("not a folder"));
+    let s = song(&mut a, json!({"name": "Rest", "bpm": 120}));
+    for n in ["One", "Two", "Three"] {
+        a.ok("track_add", json!({"song": s, "name": n, "kind": "synth"}));
+        a.ok("pattern_write", json!({"song": s, "parts": [{"pattern": n, "track": n, "melody": "D4:1 F4 A4 D5 | C5 A4 F4 D4 | D4:4"}]}));
+    }
+    let live = studio.live(s as _).unwrap();
+    live.ready();
+    let id = |n: &str| studio.song(s as _).unwrap().project().tracks.iter().find(|t| t.name == n).unwrap().id;
+    let (one, two, three) = (id("One"), id("Two"), id("Three"));
+    let until = |what: &str, f: &dyn Fn() -> bool| { let t = Instant::now(); while !f() { assert!(t.elapsed() < Duration::from_secs(20), "{what}: {:?}", live.status()); std::thread::sleep(Duration::from_millis(20)) } };
+    let rests = |list: &[kanade_core::Id]| { let mut r = live.status().resting; r.sort(); let mut l = list.to_vec(); l.sort(); r == l };
+    until("all rest", &|| rests(&[one, two, three]));
+    assert!(studio.kept.size() > 0 && studio.kept.folder().starts_with(&place));
+    // Changed while the song plays: heard at once, and kept again a little later.
+    live.play(Some(0.0));
+    until("it plays", &|| live.status().playing);
+    a.ok("pattern_write", json!({"song": s, "parts": [{"pattern": "Two", "melody": "D4:1 F4 A4 E5 | C5 A4 F4 D4 | D4:4"}]}));
+    until("it wakes", &|| rests(&[one, three]));
+    until("it rests again", &|| rests(&[one, two, three]));
+    assert!(studio.kept.played.lock().unwrap().0 > 0.0, "only a part was played again");
+    // Level and place are no reason to wake up. Being looked at is.
+    a.ok("track_change", json!({"song": s, "track": "Two", "gain_db": -9, "pan": 0.4}));
+    live.look(one);
+    until("one is looked at", &|| rests(&[two, three]));
+    // A loop gets a sound of its own.
+    let files = || std::fs::read_dir(studio.kept.folder()).unwrap().count();
+    let before = files();
+    a.ok("song_change", json!({"song": s, "loop_beats": [4, 8]}));
+    until("the loop is kept", &|| files() >= before + 2);
+    live.stop();
+    // Undone, everything is as it was, and already there.
+    a.ok("settings", json!({"cache": "never"}));
+    until("none rests", &|| rests(&[]));
+    a.ok("settings", json!({"clear_cache": true}));
+    assert_eq!(studio.kept.size(), 0);
+    drop(a);
+    std::fs::remove_dir_all(dir).unwrap();
+}

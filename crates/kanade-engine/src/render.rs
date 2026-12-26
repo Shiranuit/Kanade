@@ -29,6 +29,39 @@ impl Default for Request {
 
 pub type Stereo = [Vec<f32>; 2];
 
+/// Plays a song once more from somewhere, as if it had been played from its start, and gives away each piece with the
+/// sample at which it begins. That is a little after `from` at most. Goes on until `each` says false, or all is over.
+/// Returns what could not be loaded, and whether it was over.
+pub fn again(project: &Project, host: Box<dyn Host>, rate: u32, from: i64, mut each: impl FnMut(i64, [&[f32]; 2]) -> bool) -> (Vec<String>, bool) {
+    let mut p = project.clone();
+    p.loop_range = None;
+    let mut builder = Builder::new(rate, host, true);
+    let mut mixer = Mixer::new(rate);
+    mixer.stop_at_end = false;
+    let plan = builder.plan(&p);
+    let (late, body) = (plan.latency as i64, (p.clock().seconds(p.end()) * rate as f64).round() as i64);
+    mixer.swap(plan);
+    // The whole song is played in blocks that begin behind the delay, so these must lie the same way.
+    let from = if from <= late { 0 } else { late + (from - late) / BLOCK as i64 * BLOCK as i64 };
+    mixer.drift(from as usize);
+    mixer.seek(from);
+    mixer.play();
+    crate::fast_floats();
+    let (mut silent, mut over) = (0, false);
+    while !over {
+        let at = mixer.position() - late;
+        let n = if from == 0 && at < 0 { (-at).min(BLOCK as i64) as usize } else { BLOCK };
+        mixer.block(n);
+        if at < from { continue }
+        let Some(b) = mixer.track(kanade_core::MASTER) else { break };
+        let peak = b.iter().flat_map(|x| &x[..n]).fold(0f32, |a, x| a.max(x.abs()));
+        silent = if peak < 3e-6 { silent + n as i64 } else { 0 };
+        if !each(at, [&b[0][..n], &b[1][..n]]) { return (std::mem::take(&mut builder.problems), false) }
+        over = at > body && silent > rate as i64 * 2 || at > body + rate as i64 * 30;
+    }
+    (std::mem::take(&mut builder.problems), true)
+}
+
 pub struct Rendered {
     pub rate: u32,
     pub sound: Stereo,
@@ -58,7 +91,9 @@ pub fn render_on(project: &Project, host: Box<dyn Host>, request: &Request, mut 
     let plan = builder.plan(&p);
     let latency = plan.latency;
     mixer.swap(plan);
-    mixer.seek((clock.seconds(from) * rate).round() as i64);
+    let first = (clock.seconds(from) * rate).round() as i64;
+    mixer.drift(first as usize);
+    mixer.seek(first);
     mixer.play();
     crate::fast_floats();
 

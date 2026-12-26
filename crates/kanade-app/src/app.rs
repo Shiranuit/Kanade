@@ -184,6 +184,8 @@ pub struct App {
     title: String,
     last_frame: Instant,
     shot: Option<Shot>,
+    /// The track the sound engine was last told about, and when.
+    looked: Option<(SongId, Id, Instant)>,
 }
 
 /// A second, tiny song that plays single recordings from the browser.
@@ -308,6 +310,7 @@ impl App {
             toasts: vec![],
             title: String::new(),
             last_frame: Instant::now(),
+            looked: None,
             shot: std::env::var_os("KANADE_SHOT").map(|p| Shot { path: p.into(), frames: 0 }),
         };
         match agents {
@@ -1159,7 +1162,7 @@ impl App {
                     "extensions" => (self.dialogs.settings, self.dialogs.group) = (true, dialogs::EXTENSIONS),
                     w if w.starts_with("page:") => (self.dialogs.settings, self.dialogs.group, self.dialogs.extension) = (true, dialogs::EXTENSIONS, Some(w[5..].into())),
                     w if w.starts_with("panel:") => v.tab = Some(Tab::Extension(crate::panels::Name(crate::panels::lasting(&w[6..])))),
-                    "models" => (self.dialogs.settings, self.dialogs.group) = (true, 5),
+                    "models" => (self.dialogs.settings, self.dialogs.group) = (true, dialogs::MODELS),
                     "compare" => if let Ok(f) = std::env::var("KANADE_BESIDE") { let t = self.view(&s).track; crate::ear::listen(self, &s, t); crate::ear::compare(self, &s, t, f.into()) },
                     "react" => { let t = self.view(&s).track; crate::ear::listen(self, &s, t); crate::ear::react(self, &s, t) }
                     "ear" => { let t = self.view(&s).track; crate::ear::listen(self, &s, t) }
@@ -1210,6 +1213,12 @@ impl App {
         let s = self.shown();
         if let Some(s) = &s {
             self.settle(s);
+            // The chosen track plays itself, so that changes to it are heard at once.
+            let track = self.view(s).track;
+            if self.looked.is_none_or(|l| (l.0, l.1) != (s.id, track) || l.2.elapsed().as_secs() >= 4) {
+                self.looked = Some((s.id, track, Instant::now()));
+                s.live.look(track);
+            }
             self.keys(s);
             self.read_levels(s);
             self.proposals(s);

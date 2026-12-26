@@ -2,7 +2,6 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::SystemTime;
 
@@ -20,9 +19,6 @@ pub struct Sample {
     pub right: Arc<[f32]>,
 }
 
-/// Begins every file made by [`Sample::keep`].
-const KEPT: &[u8; 8] = b"kanade 1";
-
 impl Sample {
     pub fn len(&self) -> usize {
         self.left.len()
@@ -34,43 +30,12 @@ impl Sample {
         self.len() as f64 / self.rate as f64
     }
 
-    /// Writes sound to a file that is read again without any work. Silence around it is left out.
-    pub fn keep(path: &Path, sound: &[Vec<f32>; 2], rate: u32) -> Result<()> {
-        let n = sound[0].len().min(sound[1].len());
-        let first = (0..n).find(|i| sound[0][*i] != 0.0 || sound[1][*i] != 0.0).unwrap_or(n);
-        let last = (first..n).rev().find(|i| sound[0][*i].abs().max(sound[1][*i].abs()) > 1e-6).map_or(first, |i| i + 1);
-        // A moment of silence at the end, where a recording would be faded.
-        let len = if last > first { last - first + 128 } else { 0 };
-        let mut d = Vec::with_capacity(32 + len * 8);
-        d.extend_from_slice(KEPT);
-        for x in [rate as u64, first as u64, len as u64] { d.extend_from_slice(&x.to_le_bytes()) }
-        for s in sound { for i in first..first + len { d.extend_from_slice(&if i < last { s[i] } else { 0.0 }.to_le_bytes()) } }
-        // Under another name first, so that nobody reads half of it.
-        static COUNT: AtomicU32 = AtomicU32::new(0);
-        let temp = path.with_extension(format!("{}-{}", std::process::id(), COUNT.fetch_add(1, Relaxed)));
-        std::fs::write(&temp, d)?;
-        std::fs::rename(&temp, path)?;
-        Ok(())
-    }
-    /// Rate, first sample and length of a file made by `keep`.
-    pub fn kept_size(path: &Path) -> Result<(u32, usize, usize)> {
-        use std::io::Read;
-        let mut head = [0u8; 32];
-        std::fs::File::open(path)?.read_exact(&mut head)?;
-        if head[..8] != *KEPT { return fail(format!("{} is not a kept sound", path.display())) }
-        let x = |i: usize| u64::from_le_bytes(std::array::from_fn(|k| head[8 + i * 8 + k]));
-        Ok((x(0) as u32, x(1) as usize, x(2) as usize))
-    }
-    fn kept(path: &Path) -> Result<Self> {
-        let (rate, _, len) = Self::kept_size(path)?;
-        let d = std::fs::read(path)?;
-        if d.len() != 32 + len * 8 { return fail(format!("{} is damaged", path.display())) }
-        let side = |i: usize| -> Arc<[f32]> { d[32 + i * len * 4..][..len * 4].chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect() };
-        Ok(Self { rate, left: side(0), right: side(1) })
-    }
-
     pub fn read(path: &Path) -> Result<Self> {
-        if path.extension().is_some_and(|e| e == "sound") { return Self::kept(path) }
+        if path.extension().is_some_and(|e| e == "sound") {
+            let r = crate::reel::Reel::open(path)?;
+            let [left, right] = r.read(0..r.len)?;
+            return Ok(Self { rate: r.rate, left: left.into(), right: right.into() });
+        }
         let bad = |e: &dyn std::fmt::Display| Error(format!("Could not read {}: {e}", path.display()));
         let file = std::fs::File::open(path).map_err(|e| bad(&e))?;
         let mut hint = Hint::new();
