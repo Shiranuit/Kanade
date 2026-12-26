@@ -175,6 +175,36 @@ pub fn table(l: &[Scenery]) -> String {
     t
 }
 
+/// How loud every track is in each section, beside the one that leads there.
+pub fn by_section(p: &Project, against: Option<Id>, places: impl Fn((f64, f64)) -> Result<Vec<Place>>) -> Result<String> {
+    let sections = p.sections();
+    if sections.is_empty() { return fail("The song has no sections yet. Set markers with song_change") }
+    let mut rows: Vec<(String, Vec<String>)> = vec![];
+    let mut leads = vec![];
+    for (i, m) in sections.iter().enumerate() {
+        let l = places((m.from, m.to))?;
+        let lead = against.filter(|x| l.iter().any(|p| p.track == *x && p.loudness.is_some())).or_else(|| leader(&l, &[]));
+        let zero = l.iter().find(|x| Some(x.track) == lead).and_then(|x| x.loudness);
+        leads.push(zero.map_or("silent".into(), |z| format!("{z:.1}")));
+        for (k, x) in l.iter().enumerate() {
+            if i == 0 { rows.push((x.name.clone(), vec![])) }
+            let Some(row) = rows.get_mut(k) else { continue };
+            row.1.push(match (x.loudness, zero) { (Some(_), Some(_)) if Some(x.track) == lead => "leads".into(), (Some(v), Some(z)) => format!("{:+.0}", v - z), _ => String::new() });
+        }
+    }
+    let wide = rows.iter().map(|r| r.0.chars().count()).max().unwrap_or(0).max(12);
+    let mut t = format!("Decibels beside the track that leads in each section; empty where it is silent\n{:wide$}", "");
+    let short = |n: &str| n.chars().take(10).collect::<String>();
+    for m in &sections { t += &format!(" {:>10}", short(&m.name)) }
+    t += &format!("\n{:wide$}", "leader, LUFS");
+    for l in &leads { t += &format!(" {l:>10}") }
+    for (n, l) in rows.iter().filter(|r| r.1.iter().any(|x| !x.is_empty())) {
+        t += &format!("\n{n:wide$}");
+        for x in l { t += &format!(" {x:>10}") }
+    }
+    Ok(t)
+}
+
 /// Seconds from the beginning of a recording to its loudest moment, as it is played.
 pub fn loudest_at(s: &kanade_engine::Sample, semitones: f32, reverse: bool) -> f64 {
     let n = (s.rate as usize / 200).max(1);

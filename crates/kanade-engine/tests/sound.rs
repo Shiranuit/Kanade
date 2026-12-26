@@ -418,14 +418,19 @@ fn notes_slide_fall_and_waver_in_every_instrument() {
         let x = &play(&p).sound[0];
         let own = if what == "font" { pitch(x, 0.5) } else { 0.0 };
         assert!(own.abs() < 0.02, "{what}: the test tone is off by {own}");
-        for (at, want, by) in [(0.5, 0.0, 0.03), (1.5, 3.0, 0.03), (2.25, 2.5, 0.12), (2.8, 2.0, 0.03), (4.03, -3.0, 0.15), (4.3, -1.5, 0.15), (4.8, 0.0, 0.03), (5.4, 0.0, 0.03), (5.96, 2.0, 0.15), (7.4, 0.0, 0.03)] {
+        for (at, want, by) in [(0.5, 0.0, 0.03), (1.5, 3.0, 0.03), (2.25, 2.3, 0.12), (2.8, 2.0, 0.03), (4.03, -2.83, 0.15), (4.3, -0.9, 0.15), (4.8, 0.0, 0.03), (5.4, 0.0, 0.03), (5.96, 2.0, 0.15), (7.4, 0.0, 0.03)] {
             near(pitch(x, at) - own, want, by, &format!("{what} at {at}"));
         }
         // The joined note goes on: nothing falls silent, and nothing strikes anew.
-        for k in 0..20 { near(rms(&x[47000 + k * 200..][..800]), rms(&x[24000..40000]), 0.03 * rms(&x[24000..40000]) + 0.01, &format!("{what} goes on")); }
-        let waver: Vec<f32> = (0..60).map(|k| pitch(x, 8.2 + k as f32 * 0.01) - own).collect();
+        for k in 0..20 { near(rms(&x[47000 + k * 200..][..800]), rms(&x[24000..40000]), 0.18 * rms(&x[24000..40000]) + 0.01, &format!("{what} goes on")); }
+        let waver: Vec<f32> = (0..55).map(|k| pitch(x, 8.1 + k as f32 * 0.01) - own).collect();
         let (lo, hi) = waver.iter().fold((9f32, -9f32), |m, v| (m.0.min(*v), m.1.max(*v)));
-        assert!((-0.55..-0.4).contains(&lo) && (0.4..0.55).contains(&hi), "{what}: wavers from {lo} to {hi}");
+        assert!((-0.6..-0.32).contains(&lo) && (0.32..0.6).contains(&hi), "{what}: wavers from {lo} to {hi}");
+        // It speaks softly while it slides in, runs out of air as it falls, and is heard in loudness as well.
+        let loud = |a: f32, b: f32| rms(&x[(a * RATE as f32) as usize..(b * RATE as f32) as usize]);
+        assert!(loud(4.03, 4.08) < 0.75 * loud(4.7, 4.9) && loud(5.93, 5.98) < 0.6 * loud(5.2, 5.4), "{what}: slides and falls are softer");
+        let l: Vec<f32> = (0..55).map(|k| loud(8.1 + k as f32 * 0.01, 8.12 + k as f32 * 0.01)).collect();
+        assert!(l.iter().fold(9f32, |m, v| m.min(*v)) < 0.86 * l.iter().fold(0f32, |m, v| m.max(*v)), "{what}: loudness wavers too");
     }
 }
 

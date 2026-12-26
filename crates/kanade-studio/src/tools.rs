@@ -664,6 +664,9 @@ pub struct Balance {
     pub from: Option<f64>,
     /// ...to this one, for example where all of them play.
     pub to: Option<f64>,
+    /// Instead: one table of how loud every track is in each section, beside the one that leads there. Finds parts that vanish or jump out.
+    #[serde(default)]
+    pub sections: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -3663,6 +3666,10 @@ impl Server {
             let range = part(&p, a.from, a.to)?;
             let against = a.against.as_ref().map(|w| track(&p, w)).transpose()?;
             let name = |id: Id| p.track(id).map_or(String::new(), |t| t.name.clone());
+            if a.sections {
+                if !a.tracks.is_empty() || range.is_some() { return fail("`sections` only measures, over the whole song") }
+                return Ok(crate::mix::by_section(&p, against, |r| s.places(a.song, Some(r)))?.into());
+            }
             if a.tracks.is_empty() {
                 let l = s.places(a.song, range)?;
                 let lead = match against { Some(x) => x, None => crate::mix::leader(&l, &[]).ok_or_else(|| Error("Everything is silent here".into()))? };

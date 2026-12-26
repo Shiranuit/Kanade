@@ -59,6 +59,10 @@ pub struct Curve {
     turn: f32,
     grow: f32,
     length: f32,
+    /// It went on from another note.
+    joined: bool,
+    /// Differs from note to note, so that no vibrato is like another.
+    turned: f32,
 }
 
 fn smooth(x: f32) -> f32 {
@@ -85,6 +89,8 @@ impl Bend {
             turn: ((if self.speed > 0.0 { self.speed } else { SPEED }) as f64 * std::f64::consts::TAU / second) as f32,
             grow: (0.35 * second) as f32,
             length: (length * beat) as f32,
+            joined: before.is_some(),
+            turned: (length * 7.3 + self.vibrato as f64 * 1.7 + self.speed as f64 * 11.0 + self.delay as f64 * 5.1).rem_euclid(1.0) as f32 * std::f32::consts::TAU,
         }
     }
 
@@ -152,14 +158,39 @@ impl Curve {
     /// Semitones above the pitch that is played, `x` after the note begins.
     pub fn at(&self, x: f32) -> f32 {
         let mut y = self.base;
-        if self.from != 0.0 && x < self.slide { y += self.from * (1.0 - smooth(x / self.slide.max(1e-6))) }
-        if self.to != 0.0 { y += self.to * smooth((x - self.length + self.fall) / self.fall.max(1e-6)) }
-        if self.depth > 0.0 && x > self.delay {
-            let u = x - self.delay;
-            // It grows, and is gone by the end, so that nothing jumps.
-            let much = (u / self.grow).min(1.0) * ((self.length - x) / (self.grow * 0.2)).clamp(0.0, 1.0);
-            y += self.depth * much * (u * self.turn).sin();
+        // Slides begin quickly and settle, falls begin slowly and drop.
+        if self.from != 0.0 && x < self.slide { y += self.from * self.off(x) }
+        if self.to != 0.0 { y += self.to * self.gone(x) }
+        if let Some((much, angle)) = self.waver(x) { y += self.depth * much * (angle.sin() + 0.15 * (angle * 0.21 + self.turned).sin()) }
+        y
+    }
+    /// How much of the slide is left, from 1 to 0.
+    fn off(&self, x: f32) -> f32 {
+        1.0 - smooth((x / self.slide.max(1e-6)).clamp(0.0, 1.0).powf(0.65))
+    }
+    /// How far the fall has come, from 0 to 1.
+    fn gone(&self, x: f32) -> f32 {
+        smooth(((x - self.length + self.fall) / self.fall.max(1e-6)).clamp(0.0, 1.0).powf(1.5))
+    }
+    /// How deep vibrato is now, and where it is in its turn. Nobody keeps it even: speed and depth wander, it takes its time
+    /// to grow, longer on longer notes, and calms down before the end.
+    fn waver(&self, x: f32) -> Option<(f32, f32)> {
+        let u = x - self.delay;
+        if self.depth <= 0.0 || u <= 0.0 || x >= self.length { return None }
+        let (long, w, a) = ((self.length - self.delay).max(1e-6), u * self.turn, self.turned);
+        let grow = (long * 0.45).clamp(self.grow, self.grow * 3.0);
+        let much = smooth(u / grow) * smooth((self.length - x) / (long * 0.22).max(self.grow * 0.2)) * (0.82 + 0.18 * (w * 0.19 + a * 2.0).sin());
+        Some((much, w + 0.9 * (w * 0.13 + a).sin() - 0.9 * a.sin() + 0.35 * (w * 0.31 + a * 3.0).sin() - 0.35 * (a * 3.0).sin()))
+    }
+    /// How loud it is beside its full strength, in dB, never above 0. Breath and bow move together with the pitch: a slide
+    /// from below speaks softly at first, a fall runs out of air, and vibrato is heard as much in loudness as in pitch.
+    pub fn level(&self, x: f32) -> f32 {
+        let mut y = 0.0;
+        if self.from != 0.0 && x < self.slide {
+            y -= if self.joined { 1.5 * (std::f32::consts::PI * x / self.slide.max(1e-6)).sin().max(0.0) } else { 2.0 * self.from.abs().min(2.0) * self.off(x) }
         }
+        if self.to != 0.0 { y -= 9.0 * self.gone(x) }
+        if let Some((much, angle)) = self.waver(x) { y -= (self.depth * 7.0).min(3.0) * much * (0.5 - 0.5 * (angle + 0.4).sin()) }
         y
     }
     pub fn scaled(mut self, by: f32) -> Self {

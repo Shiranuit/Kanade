@@ -290,7 +290,7 @@ impl PatchUnit {
             }
             Event::Off { id, .. } => self.voices.iter_mut().filter(|v| v.id == id).for_each(release),
             Event::AllOff => self.voices.iter_mut().for_each(release),
-            Event::Bend { id, by } => self.voices.iter_mut().filter(|v| v.id == id && v.active).for_each(|v| v.bend.to(by)),
+            Event::Bend { id, by, gain } => self.voices.iter_mut().filter(|v| v.id == id && v.active).for_each(|v| v.bend.to(by, gain)),
             Event::Param { .. } => {}
         }
     }
@@ -301,6 +301,7 @@ impl PatchUnit {
         let voice = &mut self.voices[v];
         let rows = &mut self.rows;
         let rate = self.rate;
+        let soft = voice.bend.gain;
         if self.effect {
             rows[4][..n].copy_from_slice(l);
             rows[5][..n].copy_from_slice(r);
@@ -540,7 +541,8 @@ impl PatchUnit {
         let down = 1.0 / (rate * 0.03);
         for i in 0..n {
             if ends { voice.fade = (voice.fade - down).max(0.0) }
-            let (x, y) = (good(a[i]) * voice.fade, good(b[i]) * voice.fade);
+            let g = voice.fade * (soft + (voice.bend.gain - soft) * (i + 1) as f32 / n as f32);
+            let (x, y) = (good(a[i]) * g, good(b[i]) * g);
             loudest = loudest.max(x.abs()).max(y.abs());
             l[i] += x * 0.32;
             r[i] += y * 0.32;

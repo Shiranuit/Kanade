@@ -66,13 +66,13 @@ struct Active {
     pitch: u8,
     id: u32,
     curves: (u32, u32),
-    /// Where its pitch was last sent to.
-    bend: f32,
+    /// Where its pitch was last sent to, and how loud.
+    bend: (f32, f32),
 }
 
 impl Active {
     fn of(n: &NotePlan) -> Self {
-        Self { start: n.start, end: n.end, unit: n.unit, pitch: n.pitch, id: n.id, curves: n.curves, bend: 0.0 }
+        Self { start: n.start, end: n.end, unit: n.unit, pitch: n.pitch, id: n.id, curves: n.curves, bend: (0.0, 1.0) }
     }
     /// Says where the pitch is during the next `n` samples.
     fn bend(&mut self, u: &mut dyn Unit, curves: &[Moving], now: i64, n: usize) {
@@ -81,10 +81,11 @@ impl Active {
         while at < n {
             let t = now + at as i64;
             let m = &own[own.partition_point(|m| m.start <= t).max(1) - 1];
-            let by = m.curve.at((t - m.start) as f32);
-            if (by - self.bend).abs() > 1e-3 {
-                self.bend = by;
-                u.event(at, Event::Bend { id: self.id, by });
+            let x = (t - m.start) as f32;
+            let (by, gain) = (m.curve.at(x), crate::gain(m.curve.level(x)));
+            if (by - self.bend.0).abs() > 1e-3 || (gain - self.bend.1).abs() > 2e-3 {
+                self.bend = (by, gain);
+                u.event(at, Event::Bend { id: self.id, by, gain });
             }
             at = (at / BEND + 1) * BEND;
         }

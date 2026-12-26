@@ -219,20 +219,23 @@ pub struct Glide {
     now: f32,
     goal: f32,
     pub ratio: f32,
+    /// How loud, and how loud it will be.
+    pub gain: f32,
+    loud: f32,
     /// Nothing was heard yet, so it may jump.
     fresh: bool,
 }
 
 impl Default for Glide {
     fn default() -> Self {
-        Self { now: 0.0, goal: 0.0, ratio: 1.0, fresh: true }
+        Self { now: 0.0, goal: 0.0, ratio: 1.0, gain: 1.0, loud: 1.0, fresh: true }
     }
 }
 
 impl Glide {
-    pub fn to(&mut self, semitones: f32) {
-        self.goal = semitones;
-        if self.fresh { (self.now, self.ratio) = (semitones, exp2(semitones / 12.0)) }
+    pub fn to(&mut self, semitones: f32, gain: f32) {
+        (self.goal, self.loud) = (semitones, gain);
+        if self.fresh { (self.now, self.ratio, self.gain) = (semitones, exp2(semitones / 12.0), gain) }
     }
     pub fn semitones(&self) -> f32 {
         self.now
@@ -245,6 +248,10 @@ impl Glide {
             self.now += (self.goal - self.now) * pace;
             if (self.now - self.goal).abs() < 1e-4 { self.now = self.goal }
             self.ratio = exp2(self.now / 12.0);
+        }
+        if self.gain != self.loud {
+            self.gain += (self.loud - self.gain) * pace;
+            if (self.gain - self.loud).abs() < 1e-5 { self.gain = self.loud }
         }
         self.ratio
     }

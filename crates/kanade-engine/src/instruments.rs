@@ -74,7 +74,7 @@ impl SynthUnit {
                 v.amp.release();
                 v.filter.release();
             }),
-            Event::Bend { id, by } => self.voices.iter_mut().filter(|v| v.id == id && v.amp.active()).for_each(|v| v.bend.to(by)),
+            Event::Bend { id, by, gain } => self.voices.iter_mut().filter(|v| v.id == id && v.amp.active()).for_each(|v| v.bend.to(by, gain)),
             Event::Param { .. } => {}
         }
     }
@@ -121,7 +121,7 @@ impl SynthUnit {
                     out[0] += x;
                     out[1] += x;
                 }
-                let g = v.amp.next(&self.amp) * v.velocity * level;
+                let g = v.amp.next(&self.amp) * v.velocity * level * v.bend.gain;
                 l[i] += v.svf[0].low(&rates, out[0]) * g;
                 r[i] += v.svf[1].low(&rates, out[1]) * g;
             }
@@ -244,7 +244,7 @@ impl SamplerUnit {
             }
             Event::Off { id, .. } => self.voices.iter_mut().filter(|v| v.id == id && !v.one_shot).for_each(|v| v.env.release()),
             Event::AllOff => self.voices.iter_mut().for_each(|v| v.env.release()),
-            Event::Bend { id, by } => self.voices.iter_mut().filter(|v| v.id == id).for_each(|v| v.bend.to(by)),
+            Event::Bend { id, by, gain } => self.voices.iter_mut().filter(|v| v.id == id).for_each(|v| v.bend.to(by, gain)),
             Event::Param { .. } => {}
         }
     }
@@ -265,7 +265,7 @@ impl SamplerUnit {
                     let g = |i: usize| x.get(i).copied().unwrap_or(0.0);
                     cubic(if k > 0 { x[k - 1] } else { 0.0 }, x[k], g(k + 1), g(k + 2), t)
                 };
-                let e = v.env.next(&self.rates);
+                let e = v.env.next(&self.rates) * v.bend.gain;
                 let x = read(a);
                 l[i] += x * e * v.gain[0];
                 r[i] += if mono { x } else { read(b) } * e * v.gain[1];
@@ -322,6 +322,13 @@ const LANES: [i32; 14] = [1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15];
 /// Semitones a channel can bend.
 const REACH: f32 = 48.0;
 
+/// At most 1. The player squares what it gets.
+fn loud(synth: &mut rustysynth::Synthesizer, channel: i32, gain: f32) {
+    let x = (gain.clamp(0.0, 1.0).sqrt() * 16256.0).round() as i32;
+    synth.process_midi_message(channel, 0xB0, 11, x >> 7);
+    synth.process_midi_message(channel, 0xB0, 43, x & 127);
+}
+
 fn turn(synth: &mut rustysynth::Synthesizer, channel: i32, semitones: f32) {
     let x = ((semitones / REACH * 8192.0).round() as i32 + 8192).clamp(0, 16383);
     synth.process_midi_message(channel, 0xE0, x & 127, x >> 7);
@@ -358,6 +365,7 @@ impl Unit for FontUnit {
                     *lane = (i + 1) % LANES.len();
                     channel = LANES[i];
                     turn(synth, channel, 0.0);
+                    loud(synth, channel, 1.0);
                 }
                 synth.note_on(channel, pitch as i32, (velocity * 127.0).round().clamp(1.0, 127.0) as i32)
             }
@@ -372,8 +380,8 @@ impl Unit for FontUnit {
                 bent.fill(None);
                 synth.note_off_all(false)
             }
-            Ok(Event::Bend { id, by }) => {
-                if let Some(i) = bent.iter().position(|b| b.is_some_and(|b| b.0 == id)) { turn(synth, LANES[i], by) }
+            Ok(Event::Bend { id, by, gain }) => {
+                if let Some(i) = bent.iter().position(|b| b.is_some_and(|b| b.0 == id)) { turn(synth, LANES[i], by); loud(synth, LANES[i], gain) }
             }
             Ok(Event::Param { .. }) => {}
             Err(part) => synth.render(&mut l[part.clone()], &mut r[part]),

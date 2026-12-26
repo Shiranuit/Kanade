@@ -313,7 +313,7 @@ fn make_sound(link: &Link, processor: &Mutex<Option<Processor>>, blocks: &Atomic
                         p.note_off(offset, pitch, id as i32);
                         held.retain(|h| h.1 != id);
                     }
-                    Some(Event::Bend { id, by }) => if let Some(w) = wheel && id == lead {
+                    Some(Event::Bend { id, by, .. }) => if let Some(w) = wheel && id == lead {
                         turned = by.clamp(-1.0, 1.0);
                         p.set_param(offset, w, 0.5 + turned as f64 * 0.5);
                     },

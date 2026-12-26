@@ -173,8 +173,8 @@ fn line(notes: &mut [Note], groups: &[std::ops::Range<usize>], how: Player, much
                 else if last && how == Player::Wind && long >= 1.9 && c.hit(0.35 * much) { (e.to, e.fall) = (-(c.between(0.4, 1.0)) as f32, c.between(0.3, 0.6) as f32) }
                 // Vibrato is what a long note does later on.
                 if much > 0.0 {
-                    if long < 0.95 { (e.vibrato, e.delay, e.speed) = (0.0, 0.0, 0.0) } else {
-                        let deep = 7.0 + 5.0 * long.min(4.0) + 8.0 * vary.1;
+                    if long < 0.95 || (!last && long < 3.0 && vary.1 < 0.3) { (e.vibrato, e.delay, e.speed) = (0.0, 0.0, 0.0) } else {
+                        let deep = 6.0 + 4.0 * long.min(4.0) + 8.0 * vary.1;
                         (e.vibrato, e.delay, e.speed) = ((deep * if how == Player::Bowed { 0.8 } else { 1.0 }) as f32, (long * (0.28 + 0.27 * vary.2)) as f32, vary.0 as f32)
                     }
                 }

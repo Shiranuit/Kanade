@@ -26,7 +26,7 @@ impl Wire {
         match e {
             Event::On { pitch, velocity, id, bends } => Self { offset, kind: if bends { 6 } else { 1 }, id, pitch: pitch as u32, value: velocity },
             Event::Off { pitch, id } => Self { offset, kind: 2, id, pitch: pitch as u32, value: 0.0 },
-            Event::Bend { id, by } => Self { offset, kind: 5, id, pitch: 0, value: by },
+            Event::Bend { id, by, .. } => Self { offset, kind: 5, id, pitch: 0, value: by },
             Event::Param { id, value } => Self { offset, kind: 3, id, pitch: 0, value },
             Event::AllOff => Self { offset, kind: 4, ..Default::default() },
         }
@@ -34,7 +34,7 @@ impl Wire {
     pub fn read(self) -> (u32, Option<Event>) {
         let event = match self.kind {
             1 | 6 => Some(Event::On { pitch: self.pitch as u8, velocity: self.value, id: self.id, bends: self.kind == 6 }),
-            5 => Some(Event::Bend { id: self.id, by: self.value }),
+            5 => Some(Event::Bend { id: self.id, by: self.value, gain: 1.0 }),
             2 => Some(Event::Off { pitch: self.pitch as u8, id: self.id }),
             3 => Some(Event::Param { id: self.id, value: self.value }),
             4 => Some(Event::AllOff),

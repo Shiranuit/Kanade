@@ -25,7 +25,8 @@ pub enum Event {
     Param { id: u32, value: f32 },
     /// Where the pitch of a sounding note is now, in semitones above the one it began with. Plugins get a share of the way
     /// their pitch wheel goes, from -1 to 1.
-    Bend { id: u32, by: f32 },
+    /// `gain` is how loud it is beside its full strength, at most 1; plugins do not get it.
+    Bend { id: u32, by: f32, gain: f32 },
     AllOff,
 }
 

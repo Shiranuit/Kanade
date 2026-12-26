@@ -68,6 +68,13 @@ fn tracks_go_where_they_are_wanted_in_one_step() {
     let t = a.ok("balance", json!({"song": s, "tracks": [{"track": "Lead", "far": 0.2}]}));
     assert!(t.contains("Lead: far 0.20"), "{t}");
     assert_eq!(studio.song(id).unwrap().project().tracks.iter().filter(|t| t.is_bus() && t.id != MASTER).count(), 1);
+    // Section by section, in one table: the pad is only there at first.
+    assert!(a.no("balance", json!({"song": s, "sections": true})).contains("no sections yet"));
+    a.ok("song_change", json!({"song": s, "markers": [{"beat": 0, "name": "Begin"}, {"beat": 9, "name": "Later on"}]}));
+    let t = a.ok("balance", json!({"song": s, "sections": true, "against": "Lead"}));
+    let row = |n: &str| t.lines().find(|l| l.starts_with(n)).unwrap().split_whitespace().skip(1).map(str::to_owned).collect::<Vec<_>>();
+    assert!(row("Lead") == ["leads", "leads"] && row("Bass") == ["-6", "-6"] && row("Pad")[0] == "-9" && !t.contains("Unused"), "{t}");
+    assert!(a.no("balance", json!({"song": s, "sections": true, "from": 2})).contains("whole song"));
     assert!(a.no("balance", json!({"song": s, "against": "Unused", "tracks": [{"track": "Lead", "level": 0}]})).contains("Unused is silent"));
     assert!(a.no("balance", json!({"song": s, "tracks": [{"track": "Hall", "far": 0.2}]})).contains("shared track"));
     drop(a);
