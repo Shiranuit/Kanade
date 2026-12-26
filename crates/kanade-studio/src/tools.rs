@@ -34,7 +34,7 @@ Each track has one sound, one level and its own effects: an instrument, or recor
 
 NOTES
 Melody text: `D5:1.5 E5:.5 | F5 r:2 A5@110 [D4 F4 A4]:4`. A note, `:` length in beats (kept until changed), `@` strength 1-127 for that note, `r` a rest, [ ] a chord, `|` only for reading. C4 is middle C (60).
-Pitch can move within a note: `~E5` slides on from the note before in one breath, `D5<-2` slides in from two semitones below, `D5>-1` falls away at its end, `D5:2%30` has vibrato (hundredths of a semitone). `/` adds beats: `<-2/.5`, `%30/1` for vibrato that begins after a beat. Flutes, voices and bowed strings need this to sound alive; pattern_shape `bend` adds it to notes that exist.
+Pitch can move within a note: `~E5` slides on from the note before in one breath, `D5<-2` slides in from two semitones below, `D5>-1` falls away at its end, `D5:4^6` swells by 6 dB and lets go, `D5:2%30` has vibrato (hundredths of a semitone). `/` adds beats: `<-2/.5`, `%30/1` for vibrato that begins after a beat. Flutes, voices and bowed strings need this to sound alive; pattern_shape `bend` adds it to notes that exist.
 Chord rows: `chords`, such as Am F C G, with a `style`; `compose` suggests some by mood, finds chords for a melody, and looks notes over.
 Drum text: `X..x o...`, one character per step: X accent, x normal, o soft, `.` nothing.
 
@@ -743,7 +743,7 @@ pub struct Part {
     pub at: Option<Vec<f64>>,
     /// Length of the pattern in beats. Without it, whole bars that hold all notes.
     pub length: Option<f64>,
-    /// Melody text. Pitch can move: `~E5` slides on from the note before without a new beginning, `D5<-2` slides in from two semitones below, `D5>-1` falls away at its end, `D5:2%30` has vibrato of 30 hundredths of a semitone; `/` adds times in beats, as in `<-2/.5` and `%30/1`.
+    /// Melody text. Pitch can move: `~E5` slides on from the note before without a new beginning, `D5<-2` slides in from two semitones below, `D5>-1` falls away at its end, `D5:4^6` swells by 6 dB and lets go, `D5:2%30` has vibrato of 30 hundredths of a semitone; `/` adds times in beats, as in `<-2/.5` and `%30/1`.
     pub melody: Option<String>,
     /// Drum text: one string per sound, such as {"C2": "X...x...", "D2": "..x."}.
     pub drums: Option<Map<String, Value>>,
@@ -813,6 +813,8 @@ pub struct BendArgs {
     pub delay: Option<f32>,
     /// Turns per second. 5.3 unless given.
     pub speed: Option<f32>,
+    /// Swells within the note: begins this many dB softer, opens and lets go again, such as 6. Below 0 it begins strong and sinks. Long notes of winds and strings that stay equally loud sound electronic.
+    pub swell: Option<f32>,
     /// Only notes at least this many beats long.
     pub at_least: Option<f64>,
 }
@@ -2547,7 +2549,7 @@ impl Server {
                     n.velocity = v.round().clamp(1.0, 127.0) as u8;
                     if let Some(b) = a.bend.as_ref().filter(|b| b.at_least.is_none_or(|l| n.length >= l - 1e-6)) {
                         let to = &mut n.bend;
-                        for (x, new) in [(&mut to.from, b.from), (&mut to.slide, b.slide), (&mut to.to, b.to), (&mut to.fall, b.fall), (&mut to.vibrato, b.vibrato), (&mut to.delay, b.delay), (&mut to.speed, b.speed)] {
+                        for (x, new) in [(&mut to.from, b.from), (&mut to.slide, b.slide), (&mut to.to, b.to), (&mut to.fall, b.fall), (&mut to.vibrato, b.vibrato), (&mut to.delay, b.delay), (&mut to.speed, b.speed), (&mut to.swell, b.swell)] {
                             if let Some(new) = new { *x = new }
                         }
                         to.joined = b.joined.unwrap_or(to.joined);

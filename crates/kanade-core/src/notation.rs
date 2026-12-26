@@ -6,6 +6,7 @@
 //! Pitch that moves: `~E5` goes on from the note before without a new beginning, sliding to E5. `D5<-2` slides in from
 //! two semitones below, `D5>-1` falls away at its end, `D5:2%30` has a vibrato of 30 hundredths of a semitone. A `/` adds
 //! times in beats: `<-2/.5`, `>-1/.5`, and `%30/1/6` for one that begins after a beat and turns 6 times a second.
+//! `D5:4^6` begins 6 dB softer, opens and lets go again; `^-6` begins strong and sinks.
 //!
 //! Drums: `x..o X...` — one character per step: `X` accent, `x` normal, `o` soft, `.` rest.
 
@@ -30,7 +31,7 @@ pub fn melody(text: &str, start: f64, velocity: u8) -> Result<(Vec<Note>, f64)> 
         let number = |s: &str| s.parse::<f64>().ok().filter(|x| x.is_finite() && *x >= 0.0).ok_or_else(|| crate::Error(format!("\"{s}\" in \"{word}\" is not a number")));
         let (joined, plain) = match word.strip_prefix('~') { Some(w) => (true, w), None => (false, word) };
         let from = plain.find(']').unwrap_or(0);
-        let signs = |c: char| ":@<>%".contains(c);
+        let signs = |c: char| c == ':' || c == '@' || crate::bend::SIGNS.contains(&c);
         let mut tail = plain[from..].find(signs).map_or("", |i| &plain[from + i..]);
         let name = &plain[..plain.len() - tail.len()];
         let (mut vel, mut bend) = (velocity, Bend { joined, ..Bend::default() });

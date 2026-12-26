@@ -54,6 +54,9 @@ Two of them, a whole tone apart, make an octave: miyako-bushi on D and on A give
 - Sung lines go mostly by step; instruments may leap by octaves without leaving their pole [2].
 - Fifths, single notes and drones suit it better than full chords. Rich harmony makes it film music, which may be wanted.
 - Slides, slow vibrato that begins late, and silence carry as much as the scale does.
+- A glide on every note sounds like a theremin. Keep slides for the notes that matter, let the others follow in one breath
+  (`~`), and let long notes open and let go: `D5:4^6`. `pattern_shape` with `perform` does this by itself.
+- Leave a pause open instead of decorating it. Where a flute sings over strings, let the strings sink rather than raising the flute.
 - Never copy a tune the user likes: measure its balance with `compare`, nothing more. The model `beat-this` finds its tempo
   and bars, and `demucs` takes its drums and bass apart. `models` fetches them (86 and 304 MB).
 - Missing a sound? `extensions` with `panel` "sound_finder" searches Freesound (with the user's key) and Wikimedia Commons

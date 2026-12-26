@@ -119,6 +119,7 @@ fn line(notes: &mut [Note], groups: &[std::ops::Range<usize>], how: Player, much
     let mut swell: Vec<(f64, f32)> = vec![];
     let mut before: Vec<Vec<(i32, i64)>> = vec![];
     let mut last_slide = 0.0;
+    let mut tied: Vec<bool> = groups.iter().map(|g| notes[g.start].bend.joined).collect();
     for (which, ph) in phrases.iter().enumerate() {
         let top = |notes: &[Note], i: usize| notes[groups[i].clone()].iter().map(|n| n.pitch).max().unwrap_or(0) as f64;
         // It grows towards its highest and longest note, rather late than early.
@@ -130,6 +131,13 @@ fn line(notes: &mut [Note], groups: &[std::ops::Range<usize>], how: Player, much
         let shape: Vec<(i32, i64)> = ph.clone().map(|i| (top(notes, i) as i32 - top(notes, ph.start) as i32, ((notes[groups[i].start].start - notes[groups[ph.start].start].start) * 4.0).round() as i64)).collect();
         let again = shape.len() > 1 && before.contains(&shape);
         before.push(shape);
+        // Not every note is tongued or bowed anew: near ones are carried along on the same breath.
+        for i in ph.clone().skip(1).filter(|i| *i != peak) {
+            if groups[i].len() > 1 || groups[i - 1].len() > 1 || tied[i] { continue }
+            let (x, y) = (&notes[groups[i - 1].start], &notes[groups[i].start]);
+            let near = (1..=5).contains(&x.pitch.abs_diff(y.pitch)) && (y.start - x.end()).abs() < 0.06 && y.bend.from == 0.0 && x.bend.to == 0.0;
+            tied[i] = near && c.hit(if how == Player::Wind { 0.55 } else { 0.3 } * much);
+        }
         let level = if again { -8.0 } else { 3.0 * c.around() } * much;
         let (a, b) = (notes[groups[ph.start].start].start, end(notes, &groups[ph.end - 1]));
         for i in ph.clone() {
@@ -140,12 +148,7 @@ fn line(notes: &mut [Note], groups: &[std::ops::Range<usize>], how: Player, much
             let by = level + much * (20.0 * place - 11.0 + 4.0 * c.around());
             let vary = (c.between(4.3, 5.5), c.next(), c.next());
             let after = groups.get(i + 1).map(|g| notes[g.start].start);
-            // Not every note is tongued or bowed anew: near ones are carried along on the same breath.
-            let near = !first && groups[i].len() == 1 && groups[i - 1].len() == 1 && i != peak && {
-                let (x, y) = (&notes[groups[i - 1].start], &notes[groups[i].start]);
-                (1..=5).contains(&x.pitch.abs_diff(y.pitch)) && (y.start - x.end()).abs() < 0.06 && y.bend.from == 0.0 && x.bend.to == 0.0
-            };
-            let carried = near && c.hit(if how == Player::Wind { 0.55 } else { 0.3 } * much);
+            let carried = tied[i];
             for n in &mut notes[groups[i].clone()] {
                 // Little notes on the way to a long one are light.
                 louder(n, by - if n.length < 0.8 && next_long { 7.0 * much } else { 0.0 });
@@ -153,7 +156,7 @@ fn line(notes: &mut [Note], groups: &[std::ops::Range<usize>], how: Player, much
                 n.length = (n.length - late).max(0.05);
                 let long = n.length;
                 let e = &mut n.bend;
-                if carried && !e.joined { (e.joined, e.slide) = (true, c.between(0.05, 0.14) as f32) }
+                if carried && !e.joined { (e.joined, e.slide) = (true, if c.hit(0.15) { c.between(0.1, 0.2) as f32 } else { 0.0 }) }
                 // Slides: gone from short notes, and never twice alike.
                 if e.from != 0.0 && !e.joined {
                     if long < 0.9 && c.hit(0.6 * much) { (e.from, e.slide) = (0.0, 0.0) } else if much > 0.0 {
@@ -167,6 +170,11 @@ fn line(notes: &mut [Note], groups: &[std::ops::Range<usize>], how: Player, much
                     (e.from, e.slide) = (-(c.between(0.4, 1.6)) as f32, c.between(0.08, 0.3) as f32)
                 }
                 let last = i + 1 == ph.end;
+                // The breath finds the pitch a moment after it begins, most often from below.
+                if how == Player::Wind && much > 0.0 && e.from == 0.0 && !e.joined { (e.from, e.slide) = ((c.between(0.08, 0.35) * much * if c.hit(0.2) { 0.6 } else { -1.0 }) as f32, c.between(0.05, 0.14) as f32) }
+                // A held note opens and lets go, unless the next one goes on from it.
+                let goes_on = tied.get(i + 1).copied().unwrap_or(false);
+                if long >= 1.2 && e.swell == 0.0 && !goes_on { e.swell = (much * c.between(3.0, 6.0 + long.min(4.0)) * if how == Player::Wind { 1.0 } else { 0.7 }) as f32 }
                 // An end that sinks belongs to the end of a phrase.
                 if e.to != 0.0 && !last && c.hit(0.7 * much) { (e.to, e.fall) = (0.0, 0.0) }
                 else if e.to != 0.0 && much > 0.0 { (e.to, e.fall) = (e.to * c.between(0.5, 1.3) as f32, c.between(0.25, 0.6) as f32) }
@@ -178,7 +186,7 @@ fn line(notes: &mut [Note], groups: &[std::ops::Range<usize>], how: Player, much
                         (e.vibrato, e.delay, e.speed) = ((deep * if how == Player::Bowed { 0.8 } else { 1.0 }) as f32, (long * (0.28 + 0.27 * vary.2)) as f32, vary.0 as f32)
                     }
                 }
-                done.slides += (e.from != 0.0 && !e.joined) as usize;
+                done.slides += (e.from.abs() >= 0.4 && !e.joined) as usize;
                 done.carried += e.joined as usize;
                 done.falls += (e.to != 0.0) as usize;
                 // Room for a breath before the next phrase.
@@ -250,7 +258,7 @@ mod tests {
         assert!(d.loudest - d.softest >= 14, "{}", d.words());
         // The highest note leads its phrase, the little one before it is light.
         assert!(l[5].velocity > l[4].velocity + 5 && l[5].velocity > l[3].velocity);
-        let mut slides: Vec<i32> = l.iter().filter(|n| n.bend.from != 0.0).map(|n| (n.bend.from * 100.0) as i32).collect();
+        let mut slides: Vec<i32> = l.iter().filter(|n| n.bend.from.abs() >= 0.4).map(|n| (n.bend.from * 100.0) as i32).collect();
         let all = slides.len();
         slides.sort();
         slides.dedup();
@@ -259,6 +267,8 @@ mod tests {
         let carried = |much| (0..40).map(|s| { let mut l = tune(); perform(&mut l, Player::Wind, much, 4.0, s).unwrap().0.carried }).sum::<usize>();
         assert!(carried(1.0) > carried(0.3) && carried(0.3) > 0 && !l[0].bend.joined && !l[3].bend.joined, "never across a breath");
         assert!(l.windows(2).all(|w| w[0].end() <= w[1].start + 0.05), "one voice stays one voice");
+        // Long notes open and let go, but not where the next one goes on from them.
+        assert!(l.iter().zip(l.iter().skip(1)).all(|(a, b)| a.length < 1.1 || (a.bend.swell > 0.0) != b.bend.joined) && l[7].bend.swell > 1.5);
         assert!(swell.windows(2).all(|w| w[0].0 < w[1].0) && swell.last().unwrap().1 < -3.0);
         let mut again = tune();
         perform(&mut again, Player::Wind, 0.7, 4.0, 5).unwrap();

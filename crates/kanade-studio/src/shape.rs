@@ -127,7 +127,7 @@ pub fn example() -> Result<Project> {
     p.add_scene("Calm");
     let q = p.add_pattern("Verse", 4.0);
     let x = p.pattern_mut(q)?;
-    x.notes = vec![Note::new(0.0, 1.0, 62, 90), Note { bend: Bend { joined: true, from: -2.0, slide: 0.5, to: -1.0, fall: 0.5, vibrato: 20.0, delay: 0.5, speed: 5.0 }, ..Note::new(1.0, 2.0, 65, 100) }];
+    x.notes = vec![Note::new(0.0, 1.0, 62, 90), Note { bend: Bend { joined: true, from: -2.0, slide: 0.5, to: -1.0, fall: 0.5, vibrato: 20.0, delay: 0.5, speed: 5.0, swell: 6.0 }, ..Note::new(1.0, 2.0, 65, 100) }];
     x.set_swell(vec![(0.0, -9.0), (4.0, 0.0)])?;
     p.add_pattern("Chorus", 8.0);
     p.pattern_mut(q + 1)?.notes = vec![Note::new(0.0, 4.0, 69, 90)];

@@ -1,4 +1,4 @@
-//! How the pitch of a note moves while it sounds: slides, falls and vibrato.
+//! How a note moves while it sounds: slides, falls and vibrato, and how it swells.
 
 use std::fmt::Write;
 
@@ -38,9 +38,14 @@ pub struct Bend {
     /// Turns per second.
     #[serde(skip_serializing_if = "zero")]
     pub speed: f32,
+    /// Begins this many dB softer, opens, and lets go again. Below 0 it begins at full strength and sinks by so many.
+    #[serde(skip_serializing_if = "zero")]
+    pub swell: f32,
 }
 
 pub const SPEED: f32 = 5.3;
+/// What a slide in, a fall, vibrato and a swell are written with.
+pub const SIGNS: [char; 4] = ['<', '>', '%', '^'];
 /// Notes this close, in beats, can be joined.
 pub const GAP: f64 = 0.12;
 
@@ -59,6 +64,7 @@ pub struct Curve {
     turn: f32,
     grow: f32,
     length: f32,
+    swell: f32,
     /// It went on from another note.
     joined: bool,
     /// Differs from note to note, so that no vibrato is like another.
@@ -81,7 +87,8 @@ impl Bend {
         Curve {
             base: 0.0,
             from: before.unwrap_or(self.from),
-            slide: time(self.slide, (0.12 * second / beat).min(length / 2.0)),
+            // Going on to the next note is a finger set down, quicker than a slide that is meant to be heard.
+            slide: time(self.slide, (if before.is_some() { 0.045 } else { 0.12 } * second / beat).min(length / 2.0)),
             to: self.to,
             fall: time(self.fall, (0.25 * second / beat).min(length / 2.0)),
             depth: self.vibrato / 100.0,
@@ -89,6 +96,7 @@ impl Bend {
             turn: ((if self.speed > 0.0 { self.speed } else { SPEED }) as f64 * std::f64::consts::TAU / second) as f32,
             grow: (0.35 * second) as f32,
             length: (length * beat) as f32,
+            swell: self.swell,
             joined: before.is_some(),
             turned: (length * 7.3 + self.vibrato as f64 * 1.7 + self.speed as f64 * 11.0 + self.delay as f64 * 5.1).rem_euclid(1.0) as f32 * std::f32::consts::TAU,
         }
@@ -100,12 +108,14 @@ impl Bend {
         ok(self.to, -24.0, 24.0, "`to`")?;
         ok(self.vibrato, 0.0, 400.0, "`vibrato`")?;
         ok(self.speed, 0.0, 20.0, "`speed`")?;
+        ok(self.swell, -40.0, 40.0, "`swell`")?;
         for (x, what) in [(self.slide, "`slide`"), (self.fall, "`fall`"), (self.delay, "`delay`")] { ok(x, 0.0, 1000.0, what)? }
         Ok(())
     }
 
     /// What stands behind a note in text: `<-2/.5` comes from two semitones below within half a beat, `>-1/.5` falls away
-    /// at the end, `%30/1/6` is a vibrato of 30 hundredths that begins after a beat and turns 6 times a second.
+    /// at the end, `%30/1/6` is a vibrato of 30 hundredths that begins after a beat and turns 6 times a second,
+    /// `^6` begins 6 dB softer, opens and lets go, `^-6` sinks by 6 dB.
     /// Being joined, `~` before the note, is not told here.
     pub fn text(&self) -> String {
         let mut t = String::new();
@@ -119,18 +129,20 @@ impl Bend {
         row('<', &[self.from, self.slide]);
         row('>', &[self.to, self.fall]);
         row('%', &[self.vibrato, self.delay, self.speed]);
+        row('^', &[self.swell]);
         t
     }
 
-    /// Reads one of the three marks, without its sign.
+    /// Reads one of the four marks, without its sign.
     pub fn read(&mut self, sign: char, text: &str) -> Result<()> {
-        let bad = || Error(format!("\"{sign}{text}\" is not understood. Write `<-2/.5` to slide in, `>-1/.5` to fall away, `%30/1/6` for vibrato"));
+        let bad = || Error(format!("\"{sign}{text}\" is not understood. Write `<-2/.5` to slide in, `>-1/.5` to fall away, `%30/1/6` for vibrato, `^6` to swell"));
         let l = text.split('/').map(|x| x.parse::<f32>().ok().filter(|x| x.is_finite())).collect::<Option<Vec<_>>>().ok_or_else(bad)?;
         let at = |i: usize| l.get(i).copied().unwrap_or(0.0);
-        if l.len() > if sign == '%' { 3 } else { 2 } { return Err(bad()) }
+        if l.len() > match sign { '%' => 3, '^' => 1, _ => 2 } { return Err(bad()) }
         match sign {
             '<' => (self.from, self.slide) = (at(0), at(1)),
             '>' => (self.to, self.fall) = (at(0), at(1)),
+            '^' => self.swell = at(0),
             _ => (self.vibrato, self.delay, self.speed) = (at(0), at(1), at(2)),
         }
         self.check()
@@ -145,8 +157,8 @@ impl Bend {
         let mut rest = text;
         if let Some(r) = rest.strip_prefix('~') { (b.joined, rest) = (true, r) }
         while let Some(sign) = rest.chars().next() {
-            if !"<>%".contains(sign) { return Err(Error(format!("\"{text}\" does not say how a note bends"))) }
-            let end = rest[1..].find(['<', '>', '%']).map_or(rest.len(), |i| i + 1);
+            if !SIGNS.contains(&sign) { return Err(Error(format!("\"{text}\" does not say how a note bends"))) }
+            let end = rest[1..].find(SIGNS).map_or(rest.len(), |i| i + 1);
             b.read(sign, &rest[1..end])?;
             rest = &rest[end..];
         }
@@ -186,8 +198,14 @@ impl Curve {
     /// from below speaks softly at first, a fall runs out of air, and vibrato is heard as much in loudness as in pitch.
     pub fn level(&self, x: f32) -> f32 {
         let mut y = 0.0;
+        if self.swell != 0.0 {
+            let u = (x / self.length.max(1e-6)).clamp(0.0, 1.0);
+            // One that goes on from another does not begin again.
+            let open = if self.joined { 1.0 } else { smooth(u / 0.4) };
+            y -= if self.swell > 0.0 { self.swell * (1.0 - open * smooth((1.0 - u) / 0.5)) } else { -self.swell * u };
+        }
         if self.from != 0.0 && x < self.slide {
-            y -= if self.joined { 1.5 * (std::f32::consts::PI * x / self.slide.max(1e-6)).sin().max(0.0) } else { 2.0 * self.from.abs().min(2.0) * self.off(x) }
+            y -= if self.joined { 2.0 * (std::f32::consts::PI * x / self.slide.max(1e-6)).sin().max(0.0) } else { 2.0 * self.from.abs().min(2.0) * self.off(x) }
         }
         if self.to != 0.0 { y -= 9.0 * self.gone(x) }
         if let Some((much, angle)) = self.waver(x) { y -= (self.depth * 7.0).min(3.0) * much * (0.5 - 0.5 * (angle + 0.4).sin()) }

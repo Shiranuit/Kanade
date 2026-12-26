@@ -435,6 +435,23 @@ fn notes_slide_fall_and_waver_in_every_instrument() {
 }
 
 #[test]
+fn notes_swell_in_every_instrument() {
+    let zone = Zone { path: wav("swell", RATE, &sine(RATE, 440.0, 12.0, 0.5)), low_key: 0, high_key: 127, low_velocity: 0, high_velocity: 127, root: 69.0, gain_db: 0.0, pan: 0.0, loop_range: None, one_shot: false, skip: 0.0 };
+    let patch = |out: &str| Instrument::Patch(serde_json::from_value(serde_json::json!({"name": "Tone", "voices": 4, "parts": [{"name": "e", "part": "envelope", "attack": 0.001, "decay": 0.1, "sustain": 1, "release": 0.02}, {"name": "w", "part": "wave", "shape": "sine", "hz": "hz"}], "out": out})).unwrap());
+    for (what, i) in [("synth", Instrument::Synth(plain())), ("sampler", Instrument::Sampler { zones: vec![zone], envelope: plain().amp }), ("patch without strength", patch("w * e")), ("patch", patch("w * e * velocity")), ("font", Instrument::SoundFont { path: font(), bank: 0, program: 0 })] {
+        let mut p = Project { tempo: vec![TempoPoint { beat: 0.0, bpm: 60.0 }], ..Default::default() };
+        let c = p.add_instrument("One", i);
+        let q = p.add_pattern("P", 10.0);
+        p.pattern_mut(q).unwrap().notes = notation::melody("A4:4^8 r:1 A4:4^-8", 0.0, 100).unwrap().0;
+        p.add_clip(c, 0.0, 10.0, Content::Pattern { pattern: q }).unwrap();
+        let x = &play(&p).sound[0];
+        let db = |at: f32| 20.0 * rms(&x[(at * RATE as f32) as usize..][..2000]).log10();
+        let full = db(1.8);
+        for (at, want) in [(0.15, -8.0), (3.9, -8.0), (5.1, 0.0), (7.0, -4.0), (8.8, -7.6)] { near(db(at) - full, want, 1.2, &format!("{what} at {at}")) }
+    }
+}
+
+#[test]
 fn a_moving_note_can_be_entered_midway_and_edited_while_it_sounds() {
     let mut p = synth(plain(), 69, 0.0, 4.0);
     let q = p.patterns[0].id;

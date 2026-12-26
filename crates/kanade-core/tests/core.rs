@@ -265,6 +265,10 @@ fn moving_pitch_is_written_and_read_the_same_everywhere() {
     let (n, length) = notation::melody("D5<-2/.5:2@80%30/1/6 ~E5:1 [C5 G5]>-1:.5 r D5", 0.0, 90).unwrap();
     assert_eq!(length, 4.5);
     assert_eq!(n[0].bend, Bend { from: -2.0, slide: 0.5, vibrato: 30.0, delay: 1.0, speed: 6.0, ..Default::default() });
+    let (l, _) = notation::melody("D5:4^6%20 E5^-3.5 ~F5>-1/.5^2", 0.0, 90).unwrap();
+    assert_eq!(l.iter().map(|n| n.bend.swell).collect::<Vec<_>>(), [6.0, -3.5, 2.0]);
+    for n in &l { assert_eq!(kanade_core::Bend::from_word(&n.bend.word()).unwrap(), n.bend) }
+    assert!(notation::melody("D5^90", 0.0, 90).is_err() && notation::melody("D5^3/1", 0.0, 90).is_err());
     assert_eq!((n[0].length, n[0].velocity, n[1].bend.joined, n[1].velocity), (2.0, 80, true, 90));
     assert_eq!((n[2].bend, n[3].bend.to), (n[3].bend, -1.0));
     assert!(n[4].bend.none());

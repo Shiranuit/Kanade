@@ -17,7 +17,7 @@
       {"name": "settle", "part": "envelope", "attack": 0.044, "decay": 0.19, "sustain": 0, "release": 0.15},
       {"name": "sway", "part": "wave", "shape": "sine", "hz": "4.9 + 0.65 * motion", "turn": 0},
       {"name": "later", "part": "envelope", "attack": 0.52, "decay": 0.35, "sustain": 0.82, "release": 0.48},
-      {"name": "tune", "part": "value", "value": "hz * up(((7 + 27 * velocity) * pull - 4 * velocity * settle + later * vibrato * (0.78 * sway + 0.32 * motion)) / 1200)"},
+      {"name": "tune", "part": "value", "value": "hz * up(((3 + 14 * velocity) * clamp((pitch - 38) / 24, 0.35, 1) * pull - 4 * velocity * settle + later * vibrato * (0.78 * sway + 0.32 * motion)) / 1200)"},
       {"name": "life", "part": "value", "value": "5.35 * up((60 - pitch) / 26)"},
       {"name": "string", "part": "string", "input": "pick - there * 0.8", "hz": "tune", "ring": "life", "bright": "0.61 + 0.085 * velocity", "stiff": 0.04},
       {"name": "across", "part": "string", "input": "pick * 0.7 - there * 0.52", "hz": "tune * up(min(3.9, 1650 / hz) / 1200)", "ring": "life * 0.64", "bright": "0.71 + 0.105 * velocity", "stiff": 0.065},

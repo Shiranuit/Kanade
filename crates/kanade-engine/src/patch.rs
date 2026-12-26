@@ -15,6 +15,8 @@ use crate::scope::Scope;
 use crate::tables::{Waves, waves};
 use crate::unit::{Context, Event, Queue, Spec, Unit};
 
+/// How much of a softer moment within a note is played as less strength, which boxes turn into tone.
+const DARKER: f32 = 0.2;
 /// Samples worked out at once.
 pub(crate) const PIECE: usize = 32;
 pub(crate) type Row = [f32; PIECE];
@@ -312,7 +314,10 @@ impl PatchUnit {
             let step = (voice.bend.step(Glide::pace(rate, PIECE)) - old) / n as f32;
             for i in 0..n { rows[0][i] = hz * (old + step * (i + 1) as f32) }
             rows[1] = [voice.pitch as f32 + voice.bend.semitones(); PIECE];
-            rows[2] = [voice.velocity; PIECE];
+            // A softer moment is not only quieter but also darker, as when it is played more softly. Only a small part goes
+            // this way: how much louder strength makes a sound, if at all, is up to its boxes.
+            let (from, to) = (soft.powf(DARKER), voice.bend.gain.powf(DARKER));
+            for i in 0..n { rows[2][i] = voice.velocity * (from + (to - from) * (i + 1) as f32 / n as f32) }
             rows[3] = [if voice.held { 1.0 } else { 0.0 }; PIECE];
         }
         let step = context.bpm / 60.0 / rate as f64;
@@ -537,11 +542,12 @@ impl PatchUnit {
         }
         let mut loudest = 0f32;
         // What has no envelope ends quickly with the key, and what still sounds long after is ended too.
+        let (from, to) = (soft.powf(1.0 - DARKER / 2.0), voice.bend.gain.powf(1.0 - DARKER / 2.0));
         let ends = !voice.held && (!self.shaped || voice.free > (rate * 12.0) as usize);
         let down = 1.0 / (rate * 0.03);
         for i in 0..n {
             if ends { voice.fade = (voice.fade - down).max(0.0) }
-            let g = voice.fade * (soft + (voice.bend.gain - soft) * (i + 1) as f32 / n as f32);
+            let g = voice.fade * (from + (to - from) * (i + 1) as f32 / n as f32);
             let (x, y) = (good(a[i]) * g, good(b[i]) * g);
             loudest = loudest.max(x.abs()).max(y.abs());
             l[i] += x * 0.32;

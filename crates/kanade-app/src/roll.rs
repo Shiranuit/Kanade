@@ -534,7 +534,7 @@ fn tools(app: &mut App, ui: &mut Ui, rect: Rect, track: Option<Id>, s: &Shown) {
             }
         });
         ui.add_enabled_ui(!scope.is_empty(), |ui| {
-            let b = ui.button("Slides").on_hover_text("Slides, falls and vibrato: pitch that moves within a note, as in a flute, a voice or a violin");
+            let b = ui.button("Slides").on_hover_text("Slides, falls, vibrato and swells: what moves within a note, as in a flute, a voice or a violin");
             Popup::menu(&b).close_behavior(PopupCloseBehavior::CloseOnClickOutside).style(egui::style::StyleModifier::default()).width(330.0).show(|ui| slides(app, ui, track, &scope, chosen.is_empty(), s));
         });
         ui.separator();
@@ -564,8 +564,8 @@ fn slides(app: &mut App, ui: &mut Ui, track: Id, scope: &[Note], every: bool, s:
         for (name, about, x) in [
             ("Straight", "No movement", Bend::default()),
             ("Gentle", "A light vibrato on what is held", Bend { vibrato: 15.0, delay: 0.5, ..b }),
-            ("Singing", "Slides in a little, then a clear vibrato", Bend { from: -1.0, slide: 0.15, vibrato: 30.0, delay: 0.4, ..b }),
-            ("Bamboo flute", "Slides up from below, waits, wavers slowly and falls away", Bend { from: -2.0, slide: 0.3, to: -0.7, fall: 0.3, vibrato: 35.0, delay: 1.0, speed: 4.6, ..b }),
+            ("Singing", "Slides in a little, then a clear vibrato", Bend { from: -1.0, slide: 0.15, vibrato: 30.0, delay: 0.4, swell: 4.0, ..b }),
+            ("Bamboo flute", "Slides up from below, waits, wavers slowly and falls away", Bend { from: -2.0, slide: 0.3, to: -0.7, fall: 0.3, vibrato: 35.0, delay: 1.0, speed: 4.6, swell: 5.0, ..b }),
         ] {
             if ui.button(name).on_hover_text(about).clicked() { b = x }
         }
@@ -590,6 +590,9 @@ fn slides(app: &mut App, ui: &mut Ui, track: Id, scope: &[Note], every: bool, s:
         let mut speed = if b.speed > 0.0 { b.speed } else { kanade_core::bend::SPEED };
         if ui.add(DragValue::new(&mut speed).range(0.5..=12.0).speed(0.02).max_decimals(1).suffix(" a second")).changed() { b.speed = speed }
         ui.end_row();
+        ui.label("Swells by").on_hover_text("Long notes that stay equally loud sound electronic");
+        ui.add(DragValue::new(&mut b.swell).range(-40.0..=40.0).speed(0.1).max_decimals(1).suffix(" dB")).on_hover_text("Begins so much softer, opens and lets go again. Below 0 it begins strong and sinks");
+        ui.end_row();
     });
     if b != first.bend {
         app.view(s).roll.chosen = scope.to_vec();
@@ -597,7 +600,7 @@ fn slides(app: &mut App, ui: &mut Ui, track: Id, scope: &[Note], every: bool, s:
         let old = first.bend;
         let new = scope.iter().map(|n| {
             let mut to = n.bend;
-            for (x, old, new) in [(&mut to.from, old.from, b.from), (&mut to.slide, old.slide, b.slide), (&mut to.to, old.to, b.to), (&mut to.fall, old.fall, b.fall), (&mut to.vibrato, old.vibrato, b.vibrato), (&mut to.delay, old.delay, b.delay), (&mut to.speed, old.speed, b.speed)] {
+            for (x, old, new) in [(&mut to.from, old.from, b.from), (&mut to.slide, old.slide, b.slide), (&mut to.to, old.to, b.to), (&mut to.fall, old.fall, b.fall), (&mut to.vibrato, old.vibrato, b.vibrato), (&mut to.delay, old.delay, b.delay), (&mut to.speed, old.speed, b.speed), (&mut to.swell, old.swell, b.swell)] {
                 if old != new { *x = new }
             }
             if old.joined != b.joined { to.joined = b.joined }
