@@ -337,6 +337,33 @@ fn a_person_can_make_a_song_and_a_random_one_breaks_nothing() {
     assert_eq!(patch(&mut h).unwrap().parts, before.parts);
     h.key(egui::Key::Z, Modifiers::COMMAND);
     assert_eq!(patch(&mut h).unwrap(), x);
+    // A frame drawn over everything chooses it. Copied and pasted, all is there twice, and what is heard stays the same.
+    let r = h.app.places[&Page::Nodes];
+    h.drag(r.min + vec2(4.0, 46.0), r.max - vec2(4.0, 50.0));
+    h.rest();
+    let boxes = x.boxes().count();
+    assert_eq!(h.app.nodes.chosen.len(), boxes + 2, "all of them, with the note and what is heard");
+    h.frame(vec![Event::Copy]);
+    h.frame(vec![Event::Paste("just words".into())]);
+    assert_eq!(patch(&mut h).unwrap(), x, "words are no boxes");
+    let text = h.app.nodes.copied.clone().unwrap();
+    h.frame(vec![Event::Paste(text.clone())]);
+    let y = patch(&mut h).unwrap();
+    assert_eq!((y.boxes().count(), &y.out), (boxes * 2, &x.out));
+    assert_eq!(h.app.nodes.chosen.len(), boxes, "the new ones are chosen");
+    h.key(egui::Key::Z, Modifiers::COMMAND);
+    // The same into a second track with this sound, which leaves the first one alone.
+    let s = h.shown();
+    let second = crate::timeline::copy_track(&mut h.app, &s, clip.track, false).unwrap();
+    h.rest();
+    h.frame(vec![Event::Paste(text)]);
+    let p = h.song();
+    let (one, two) = (crate::nodes::patch_of(&p, clip.track).unwrap().0, crate::nodes::patch_of(&p, second).unwrap().0);
+    assert_eq!((one, two.boxes().count()), (x, boxes * 2));
+    for _ in 0..2 { h.key(egui::Key::Z, Modifiers::COMMAND) }
+    assert!(h.song().track(second).is_err());
+    let s = h.shown();
+    h.app.choose(&s, clip.track);
     h.app.layout = Default::default();
     h.rest();
     // Parts of the window go to windows of their own and come back.

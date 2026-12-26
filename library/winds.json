@@ -17,12 +17,13 @@
       {"name": "hiss", "part": "noise"},
       {"name": "pipe", "part": "pipe", "shape": "open", "hz": "hz * up(sway * later * vibrato / 1200 - rise * 0.7 / 12)", "breath": "lungs * (0.42 + 0.3 * velocity) * (1 + sway * later * 0.05)", "bright": "0.25 + 0.25 * velocity", "air": "breath"},
       {"name": "lips", "part": "filter", "shape": "band", "input": "hiss * start", "hz": "min(hz * 2.5, 6000)", "resonance": 0.35},
-      {"name": "tone", "part": "filter", "shape": "low", "input": "pipe + lips * 0.8", "hz": 9000, "resonance": 0},
+      {"name": "even", "part": "filter", "shape": "high", "input": "pipe * pipe", "hz": "hz", "resonance": 0},
+      {"name": "tone", "part": "filter", "shape": "low", "input": "(pipe + even * 2.6 + lips * 0.8) * (0.2 + 0.8 * velocity)", "hz": "hz * 3.2 + 1500 * velocity", "resonance": 0},
       {"name": "left_wall", "part": "delay", "input": "tone", "seconds": 0.031, "feedback": 0.35, "damping": 0.4, "longest": 0.057},
       {"name": "right_wall", "part": "delay", "input": "tone", "seconds": 0.041, "feedback": 0.35, "damping": 0.4, "longest": 0.071}
     ],
-    "out": "(tone * 0.8 + left_wall * 0.3) * 0.663",
-    "right": "(tone * 0.8 + right_wall * 0.3) * 0.663"
+    "out": "(tone * 0.8 + left_wall * 0.3) * 0.853",
+    "right": "(tone * 0.8 + right_wall * 0.3) * 0.853"
   },
   {
     "name": "Concert flute",
@@ -31,7 +32,7 @@
     "voices": 6,
     "knobs": [
       {"name": "vibrato", "value": 16, "low": 0, "high": 80},
-      {"name": "breath", "value": 0.16, "low": 0, "high": 1}
+      {"name": "breath", "value": 0.08, "low": 0, "high": 1}
     ],
     "parts": [
       {"name": "sway", "part": "wave", "shape": "sine", "hz": 5.3, "turn": 0},
@@ -42,12 +43,13 @@
       {"name": "hiss", "part": "noise"},
       {"name": "pipe", "part": "pipe", "shape": "open", "hz": "hz * up(sway * later * vibrato / 1200 - rise * 0.0 / 12)", "breath": "lungs * (0.5 + 0.3 * velocity) * (1 + sway * later * 0.05)", "bright": "0.45 + 0.25 * velocity", "air": "breath"},
       {"name": "lips", "part": "filter", "shape": "band", "input": "hiss * start", "hz": "min(hz * 2.5, 6000)", "resonance": 0.35},
-      {"name": "tone", "part": "filter", "shape": "low", "input": "pipe + lips * 0.3", "hz": 9000, "resonance": 0},
+      {"name": "even", "part": "filter", "shape": "high", "input": "pipe * pipe", "hz": "hz", "resonance": 0},
+      {"name": "tone", "part": "filter", "shape": "low", "input": "(pipe + even * 2.6 + lips * 0.3) * (0.2 + 0.8 * velocity)", "hz": "hz * 3.2 + 1500 * velocity", "resonance": 0},
       {"name": "left_wall", "part": "delay", "input": "tone", "seconds": 0.031, "feedback": 0.35, "damping": 0.4, "longest": 0.057},
       {"name": "right_wall", "part": "delay", "input": "tone", "seconds": 0.041, "feedback": 0.35, "damping": 0.4, "longest": 0.071}
     ],
-    "out": "(tone * 0.8 + left_wall * 0.3) * 0.612",
-    "right": "(tone * 0.8 + right_wall * 0.3) * 0.612"
+    "out": "(tone * 0.8 + left_wall * 0.3) * 0.792",
+    "right": "(tone * 0.8 + right_wall * 0.3) * 0.792"
   },
   {
     "name": "Clarinet",
@@ -67,12 +69,13 @@
       {"name": "hiss", "part": "noise"},
       {"name": "pipe", "part": "pipe", "shape": "closed", "hz": "hz * up(sway * later * vibrato / 1200 - rise * 0.0 / 12)", "breath": "lungs * (0.45 + 0.3 * velocity) * (1 + sway * later * 0.05)", "bright": "0.35 + 0.25 * velocity", "air": "breath"},
       {"name": "lips", "part": "filter", "shape": "band", "input": "hiss * start", "hz": "min(hz * 2.5, 6000)", "resonance": 0.35},
-      {"name": "tone", "part": "filter", "shape": "low", "input": "pipe + lips * 0.1", "hz": 9000, "resonance": 0},
+      {"name": "even", "part": "filter", "shape": "high", "input": "pipe * pipe", "hz": "hz", "resonance": 0},
+      {"name": "tone", "part": "filter", "shape": "low", "input": "(pipe + even * 0.3 * min(hz / 400, 2) + lips * 0.1) * (0.2 + 0.8 * velocity)", "hz": 9000, "resonance": 0},
       {"name": "left_wall", "part": "delay", "input": "tone", "seconds": 0.031, "feedback": 0.35, "damping": 0.4, "longest": 0.057},
       {"name": "right_wall", "part": "delay", "input": "tone", "seconds": 0.041, "feedback": 0.35, "damping": 0.4, "longest": 0.071}
     ],
-    "out": "(tone * 0.8 + left_wall * 0.3) * 0.977",
-    "right": "(tone * 0.8 + right_wall * 0.3) * 0.977"
+    "out": "(tone * 0.8 + left_wall * 0.3) * 1.24",
+    "right": "(tone * 0.8 + right_wall * 0.3) * 1.24"
   },
   {
     "name": "Pan pipes",
@@ -92,12 +95,13 @@
       {"name": "hiss", "part": "noise"},
       {"name": "pipe", "part": "pipe", "shape": "open", "hz": "hz * up(sway * later * vibrato / 1200 - rise * 0.25 / 12)", "breath": "lungs * (0.42 + 0.3 * velocity) * (1 + sway * later * 0.05)", "bright": "0.2 + 0.25 * velocity", "air": "breath"},
       {"name": "lips", "part": "filter", "shape": "band", "input": "hiss * start", "hz": "min(hz * 2.5, 6000)", "resonance": 0.35},
-      {"name": "tone", "part": "filter", "shape": "low", "input": "pipe + lips * 1.4", "hz": 9000, "resonance": 0},
+      {"name": "even", "part": "filter", "shape": "high", "input": "pipe * pipe", "hz": "hz", "resonance": 0},
+      {"name": "tone", "part": "filter", "shape": "low", "input": "(pipe + even * 2.6 + lips * 1.4) * (0.2 + 0.8 * velocity)", "hz": "hz * 3.2 + 1500 * velocity", "resonance": 0},
       {"name": "left_wall", "part": "delay", "input": "tone", "seconds": 0.031, "feedback": 0.35, "damping": 0.4, "longest": 0.057},
       {"name": "right_wall", "part": "delay", "input": "tone", "seconds": 0.041, "feedback": 0.35, "damping": 0.4, "longest": 0.071}
     ],
-    "out": "(tone * 0.8 + left_wall * 0.3) * 0.702",
-    "right": "(tone * 0.8 + right_wall * 0.3) * 0.702"
+    "out": "(tone * 0.8 + left_wall * 0.3) * 0.895",
+    "right": "(tone * 0.8 + right_wall * 0.3) * 0.895"
   },
   {
     "name": "Ocarina",
@@ -117,12 +121,13 @@
       {"name": "hiss", "part": "noise"},
       {"name": "pipe", "part": "pipe", "shape": "open", "hz": "hz * up(sway * later * vibrato / 1200 - rise * 0.0 / 12)", "breath": "lungs * (0.4 + 0.3 * velocity) * (1 + sway * later * 0.05)", "bright": "0.05 + 0.25 * velocity", "air": "breath"},
       {"name": "lips", "part": "filter", "shape": "band", "input": "hiss * start", "hz": "min(hz * 2.5, 6000)", "resonance": 0.35},
-      {"name": "tone", "part": "filter", "shape": "low", "input": "pipe + lips * 0.15", "hz": 2600, "resonance": 0},
+      {"name": "even", "part": "filter", "shape": "high", "input": "pipe * pipe", "hz": "hz", "resonance": 0},
+      {"name": "tone", "part": "filter", "shape": "low", "input": "(pipe + even * 0.4 + lips * 0.15) * (0.2 + 0.8 * velocity)", "hz": 2600, "resonance": 0},
       {"name": "left_wall", "part": "delay", "input": "tone", "seconds": 0.031, "feedback": 0.35, "damping": 0.4, "longest": 0.057},
       {"name": "right_wall", "part": "delay", "input": "tone", "seconds": 0.041, "feedback": 0.35, "damping": 0.4, "longest": 0.071}
     ],
-    "out": "(tone * 0.8 + left_wall * 0.3) * 0.725",
-    "right": "(tone * 0.8 + right_wall * 0.3) * 0.725"
+    "out": "(tone * 0.8 + left_wall * 0.3) * 0.924",
+    "right": "(tone * 0.8 + right_wall * 0.3) * 0.924"
   },
   {
     "name": "Distant horns",
@@ -135,16 +140,21 @@
     "parts": [
       {"name": "sway", "part": "wave", "shape": "sine", "hz": 4.8, "turn": 0},
       {"name": "later", "part": "envelope", "attack": 1.1, "decay": 0.1, "sustain": 1, "release": 0.3},
-      {"name": "lips", "part": "envelope", "attack": 0.13, "decay": 0.5, "sustain": 0.75, "release": 0.16},
-      {"name": "horns", "part": "stack", "shape": "saw", "hz": "hz * 1 * up(sway * later * vibrato / 1200)", "voices": 4, "spread": 7, "width": 0.8},
-      {"name": "bell", "part": "value", "value": "220 + (900) * lips * lips * (0.25 + velocity)"},
-      {"name": "left_bell", "part": "filter", "shape": "low", "input": "horns.left", "hz": "bell + hz", "resonance": 0.12},
-      {"name": "right_bell", "part": "filter", "shape": "low", "input": "horns.right", "hz": "bell + hz", "resonance": 0.12},
+      {"name": "lips", "part": "envelope", "attack": 0.05, "decay": 0.5, "sustain": 0.75, "release": 0.16},
+      {"name": "horns", "part": "stack", "shape": "saw", "hz": "hz * 1 * up(sway * later * vibrato / 1200)", "voices": 5, "spread": 6, "width": 0.8},
+      {"name": "first", "part": "wave", "shape": "saw", "hz": "hz * 1 * up(sway * later * vibrato / 1200)"},
+      {"name": "left_all", "part": "value", "value": "first * 0.8 + horns.left * 0.5"},
+      {"name": "right_all", "part": "value", "value": "first * 0.8 + horns.right * 0.5"},
+      {"name": "bell", "part": "value", "value": "250 + (1300) * lips * lips * (0.15 + 1.1 * velocity * velocity)"},
+      {"name": "left_bell", "part": "filter", "shape": "low", "input": "left_all", "hz": "bell + hz", "resonance": 0.12},
+      {"name": "right_bell", "part": "filter", "shape": "low", "input": "right_all", "hz": "bell + hz", "resonance": 0.12},
+      {"name": "mouth_left", "part": "filter", "shape": "band", "input": "left_bell", "hz": 430, "resonance": 0.3},
+      {"name": "mouth_right", "part": "filter", "shape": "band", "input": "right_bell", "hz": 430, "resonance": 0.3},
       {"name": "left_round", "part": "filter", "shape": "low", "input": "left_bell", "hz": "bell * 2 + hz", "resonance": 0},
       {"name": "right_round", "part": "filter", "shape": "low", "input": "right_bell", "hz": "bell * 2 + hz", "resonance": 0}
     ],
-    "out": "(left_round * lips * (0.3 + 0.7 * velocity)) * 0.644",
-    "right": "(right_round * lips * (0.3 + 0.7 * velocity)) * 0.644"
+    "out": "((left_round * 0.6 + mouth_left * 1.3) * lips * velocity ^ 1.2) * 0.775",
+    "right": "((right_round * 0.6 + mouth_right * 1.3) * lips * velocity ^ 1.2) * 0.775"
   },
   {
     "name": "Brass section",
@@ -157,16 +167,21 @@
     "parts": [
       {"name": "sway", "part": "wave", "shape": "sine", "hz": 4.8, "turn": 0},
       {"name": "later", "part": "envelope", "attack": 1.1, "decay": 0.1, "sustain": 1, "release": 0.3},
-      {"name": "lips", "part": "envelope", "attack": 0.05, "decay": 0.5, "sustain": 0.75, "release": 0.16},
-      {"name": "horns", "part": "stack", "shape": "saw", "hz": "hz * 1 * up(sway * later * vibrato / 1200)", "voices": 6, "spread": 9, "width": 0.8},
-      {"name": "bell", "part": "value", "value": "220 + (4200) * lips * lips * (0.25 + velocity)"},
-      {"name": "left_bell", "part": "filter", "shape": "low", "input": "horns.left", "hz": "bell + hz", "resonance": 0.12},
-      {"name": "right_bell", "part": "filter", "shape": "low", "input": "horns.right", "hz": "bell + hz", "resonance": 0.12},
+      {"name": "lips", "part": "envelope", "attack": 0.03, "decay": 0.5, "sustain": 0.75, "release": 0.16},
+      {"name": "horns", "part": "stack", "shape": "saw", "hz": "hz * 1 * up(sway * later * vibrato / 1200)", "voices": 7, "spread": 8, "width": 0.8},
+      {"name": "first", "part": "wave", "shape": "saw", "hz": "hz * 1 * up(sway * later * vibrato / 1200)"},
+      {"name": "left_all", "part": "value", "value": "first * 0.8 + horns.left * 0.5"},
+      {"name": "right_all", "part": "value", "value": "first * 0.8 + horns.right * 0.5"},
+      {"name": "bell", "part": "value", "value": "250 + (12000) * lips * lips * (0.15 + 1.1 * velocity * velocity)"},
+      {"name": "left_bell", "part": "filter", "shape": "low", "input": "left_all", "hz": "bell + hz", "resonance": 0.12},
+      {"name": "right_bell", "part": "filter", "shape": "low", "input": "right_all", "hz": "bell + hz", "resonance": 0.12},
+      {"name": "mouth_left", "part": "filter", "shape": "band", "input": "left_bell", "hz": 1300, "resonance": 0.3},
+      {"name": "mouth_right", "part": "filter", "shape": "band", "input": "right_bell", "hz": 1300, "resonance": 0.3},
       {"name": "left_round", "part": "filter", "shape": "low", "input": "left_bell", "hz": "bell * 2 + hz", "resonance": 0},
       {"name": "right_round", "part": "filter", "shape": "low", "input": "right_bell", "hz": "bell * 2 + hz", "resonance": 0}
     ],
-    "out": "(left_round * lips * (0.3 + 0.7 * velocity)) * 0.546",
-    "right": "(right_round * lips * (0.3 + 0.7 * velocity)) * 0.546"
+    "out": "((left_round * 0.6 + mouth_left * 1.3) * lips * velocity ^ 1.2) * 0.843",
+    "right": "((right_round * 0.6 + mouth_right * 1.3) * lips * velocity ^ 1.2) * 0.843"
   },
   {
     "name": "Low brass",
@@ -179,15 +194,20 @@
     "parts": [
       {"name": "sway", "part": "wave", "shape": "sine", "hz": 4.8, "turn": 0},
       {"name": "later", "part": "envelope", "attack": 1.1, "decay": 0.1, "sustain": 1, "release": 0.3},
-      {"name": "lips", "part": "envelope", "attack": 0.07, "decay": 0.5, "sustain": 0.75, "release": 0.16},
-      {"name": "horns", "part": "stack", "shape": "saw", "hz": "hz * 0.5 * up(sway * later * vibrato / 1200)", "voices": 5, "spread": 8, "width": 0.8},
-      {"name": "bell", "part": "value", "value": "220 + (1900) * lips * lips * (0.25 + velocity)"},
-      {"name": "left_bell", "part": "filter", "shape": "low", "input": "horns.left", "hz": "bell + hz", "resonance": 0.12},
-      {"name": "right_bell", "part": "filter", "shape": "low", "input": "horns.right", "hz": "bell + hz", "resonance": 0.12},
+      {"name": "lips", "part": "envelope", "attack": 0.05, "decay": 0.5, "sustain": 0.75, "release": 0.16},
+      {"name": "horns", "part": "stack", "shape": "saw", "hz": "hz * 0.5 * up(sway * later * vibrato / 1200)", "voices": 5, "spread": 7, "width": 0.8},
+      {"name": "first", "part": "wave", "shape": "saw", "hz": "hz * 0.5 * up(sway * later * vibrato / 1200)"},
+      {"name": "left_all", "part": "value", "value": "first * 0.8 + horns.left * 0.5"},
+      {"name": "right_all", "part": "value", "value": "first * 0.8 + horns.right * 0.5"},
+      {"name": "bell", "part": "value", "value": "250 + (3600) * lips * lips * (0.15 + 1.1 * velocity * velocity)"},
+      {"name": "left_bell", "part": "filter", "shape": "low", "input": "left_all", "hz": "bell + hz", "resonance": 0.12},
+      {"name": "right_bell", "part": "filter", "shape": "low", "input": "right_all", "hz": "bell + hz", "resonance": 0.12},
+      {"name": "mouth_left", "part": "filter", "shape": "band", "input": "left_bell", "hz": 600, "resonance": 0.3},
+      {"name": "mouth_right", "part": "filter", "shape": "band", "input": "right_bell", "hz": 600, "resonance": 0.3},
       {"name": "left_round", "part": "filter", "shape": "low", "input": "left_bell", "hz": "bell * 2 + hz", "resonance": 0},
       {"name": "right_round", "part": "filter", "shape": "low", "input": "right_bell", "hz": "bell * 2 + hz", "resonance": 0}
     ],
-    "out": "(left_round * lips * (0.3 + 0.7 * velocity)) * 0.603",
-    "right": "(right_round * lips * (0.3 + 0.7 * velocity)) * 0.603"
+    "out": "((left_round * 0.6 + mouth_left * 1.3) * lips * velocity ^ 1.2) * 0.926",
+    "right": "((right_round * 0.6 + mouth_right * 1.3) * lips * velocity ^ 1.2) * 0.926"
   }
 ]

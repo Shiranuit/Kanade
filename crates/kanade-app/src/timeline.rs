@@ -140,6 +140,20 @@ fn duplicate(app: &mut App, s: &Shown) {
     }
 }
 
+/// Ways to get a second track like this one.
+pub fn copy_menu(app: &mut App, ui: &mut Ui, s: &Shown, k: &kanade_core::Track) {
+    for (text, about, parts) in [("Duplicate the sound", "A new track with the same instrument and effects, and nothing on it. Change it without touching this one", false), ("Duplicate with its parts", "The same, with everything that is placed on it", true)] {
+        if ui.button(text).on_hover_text(about).clicked() { copy_track(app, s, k.id, parts); ui.close(); }
+    }
+}
+pub fn copy_track(app: &mut App, s: &Shown, id: Id, parts: bool) -> Option<Id> {
+    let new = app.edit(s, "Copy a track", |p| p.copy_track(id, parts))?;
+    // The new track is not in `s` yet.
+    let now = app.shown()?;
+    app.choose(&now, new);
+    Some(new)
+}
+
 fn copy_clips(p: &mut Project, ids: &[Id], by: f64) -> kanade_core::Result<Vec<Id>> {
     ids.iter().map(|i| {
         let id = p.copy_clip(*i)?;
@@ -593,6 +607,8 @@ fn draw_heads(app: &mut App, ui: &mut Ui, heads: Rect, rect: Rect, s: &Shown, to
             if ui.button("Rename...").clicked() { app.dialogs.rename = Some(Rename::Track(k.id, k.name.clone())); ui.close(); }
             if k.instrument().is_some() { ui.menu_button("Change sound", |ui| sound::choices(app, ui, s, Some(k.id))); }
             crate::layers::menu(app, ui, s, k);
+            copy_menu(app, ui, s, k);
+            if matches!(k.instrument().map(|i| &**i), Some(kanade_core::Instrument::Patch(_))) && ui.button("Open the sound editor").clicked() { crate::nodes::open(app, s, k.id); ui.close(); }
             if ui.button("Effects...").clicked() { app.view(s).tab = Some(Tab::Mixer); ui.close(); }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 3.0;

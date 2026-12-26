@@ -352,10 +352,17 @@ fn an_agent_builds_sounds_from_boxes() {
     assert!(wrong.contains("Step 2") && wrong.contains("nowhere"), "{wrong}");
     let ring = a.no("patch_change", json!({"song": song, "track": "Ready", "steps": [{"do": "set", "box": "bell", "values": {"rings": 2}}]}));
     assert!(ring.contains("rings"), "{ring}");
-    a.ok("show", json!({"song": song, "hear": "harp"}));
-    assert_eq!(studio.view.lock().unwrap().take().unwrap().hear.unwrap().patch.name, "Harp");
     let look = a.ok("patch_look", json!({"song": song, "track": "Ready"}));
     assert!(t.ends_with(&look) && look.contains("resonance = 0.2,"), "{look}");
+    // Boxes from another sound come along with their wires; a copied track leaves the first one as it was.
+    let t = a.ok("track_change", json!({"song": song, "track": "Ready", "copy": true, "rename": "Mine"}));
+    assert!(t.contains("Mine"), "{t}");
+    let t = a.ok("patch_change", json!({"song": song, "track": "Mine", "steps": [{"do": "copy", "ready": "Solo cello", "boxes": ["string", "vibrato"]}, {"do": "copy", "track": "Ready", "boxes": ["bell"]}]}));
+    assert!(t.contains("Copied string, vibrato") && t.contains("bell as bell2"), "{t}");
+    assert_eq!(a.ok("patch_look", json!({"song": song, "track": "Ready"})), look);
+    a.ok("track_change", json!({"song": song, "track": "Mine", "remove": true}));
+    a.ok("show", json!({"song": song, "hear": "harp"}));
+    assert_eq!(studio.view.lock().unwrap().take().unwrap().hear.unwrap().patch.name, "Harp");
     a.ok("sound_try", json!({"song": song, "track": "Ready", "notes": ["A4"]}));
 
     // Kept, found and used again, and taken away.

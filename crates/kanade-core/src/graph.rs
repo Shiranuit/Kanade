@@ -144,6 +144,44 @@ impl Patch {
         if let Some(at) = self.places.remove(old) { self.places.insert(new.to_owned(), at); }
         Ok(())
     }
+    /// Some of its boxes by themselves, to be put in elsewhere with [`Patch::insert`].
+    pub fn piece(&self, which: &[String]) -> Patch {
+        let mut p = Patch { name: self.name.clone(), ..Default::default() };
+        p.knobs = self.knobs.iter().filter(|k| which.contains(&k.name)).cloned().collect();
+        p.parts = self.parts.iter().filter(|x| which.contains(&x.name)).cloned().collect();
+        p.places = self.places.iter().filter(|x| which.contains(x.0)).map(|(n, at)| (n.clone(), *at)).collect();
+        p
+    }
+    /// Puts copies of boxes in, with the wires between them. Names that are taken change; gives back old and new ones.
+    /// Wires from other boxes are kept only if the boxes come from here (`home`): elsewhere the same name means something else.
+    pub fn insert(&mut self, piece: &Patch, by: [f32; 2], home: bool, effect: bool) -> BTreeMap<String, String> {
+        let mut names = BTreeMap::new();
+        let known = Self::known(effect);
+        for k in &piece.knobs {
+            let new = self.free_name(&k.name);
+            self.knobs.push(crate::patch::Knob { name: new.clone(), ..k.clone() });
+            names.insert(k.name.clone(), new);
+        }
+        let first = self.parts.len();
+        for p in &piece.parts {
+            let new = self.free_name(&p.name);
+            self.parts.push(Part { name: new.clone(), ..p.clone() });
+            names.insert(p.name.clone(), new);
+        }
+        let here: Vec<String> = self.boxes().map(str::to_owned).collect();
+        let first_name = |n: &str| n.split('.').next().unwrap_or(n).to_owned();
+        for p in &mut self.parts[first..] {
+            let empty: HashMap<String, f32> = p.kind.sockets().into_iter().map(|s| (s.name.into_owned(), s.empty)).collect();
+            p.kind.each(|socket, f| {
+                f.cut(&|n| { let n = first_name(n); !(names.contains_key(&n) || known.contains(&n.as_str()) || home && here.contains(&n)) }, empty.get(socket).copied().unwrap_or(0.0));
+                // In two rounds, since a new name may be the old one of another.
+                for (i, old) in names.keys().enumerate() { f.rename(old, &format!("moving__{i}")) }
+                for (i, new) in names.values().enumerate() { f.rename(&format!("moving__{i}"), new) }
+            });
+        }
+        for (old, new) in &names { if let Some(at) = piece.places.get(old) { self.places.insert(new.clone(), [at[0] + by[0], at[1] + by[1]]); } }
+        names
+    }
     /// Adds a box: a kind from [`SORTS`], or the name of an extension. Gives back what it is called.
     pub fn add(&mut self, kind: &str, name: Option<&str>) -> Result<String> {
         let name = match name { Some(n) => n.to_owned(), None => self.free_name(kind) };
@@ -313,6 +351,31 @@ mod tests {
         }
     }
 
+    #[test]
+    fn boxes_can_be_copied_within_a_patch_and_into_others() {
+        let mut p = Patch::default();
+        for (kind, name) in [("knob", "depth"), ("wave", "sway"), ("wave", "sway2"), ("filter", "soft")] { p.add(kind, Some(name)).unwrap(); }
+        p.set_formula("sway2", "hz", "hz * 2 + sway * depth".into()).unwrap();
+        p.set_formula("soft", "input", "sway2".into()).unwrap();
+        let some: Vec<String> = ["sway", "sway2"].map(str::to_owned).into();
+        let piece = p.piece(&some);
+        // At home, what feeds them from outside still does. The names do not get mixed up.
+        let names = p.insert(&piece, [0.0; 2], true, false);
+        assert_eq!((names["sway"].as_str(), names["sway2"].as_str()), ("sway3", "sway22"));
+        assert_eq!(p.formula("sway22", "hz").unwrap().text(), "hz * 2 + sway3 * depth");
+        p.program(false).unwrap();
+        // Elsewhere a box of the same name is another one.
+        let mut q = Patch::default();
+        q.add("knob", Some("depth")).unwrap();
+        q.insert(&piece, [0.0; 2], false, false);
+        assert_eq!(q.formula("sway2", "hz").unwrap().text(), "hz * 2 + sway");
+        q.program(false).unwrap();
+        // An effect knows no note.
+        let mut e = Patch::default();
+        e.insert(&piece, [0.0; 2], false, true);
+        assert_eq!(e.formula("sway2", "hz").unwrap().text(), "2 + sway");
+        e.program(true).unwrap();
+    }
     #[test]
     fn a_patch_can_be_built_box_by_box() {
         let mut p = Patch::default();

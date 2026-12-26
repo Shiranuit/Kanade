@@ -317,10 +317,12 @@ fn offer_with(app: &mut App, ui: &mut Ui, depth: usize, name: &str, mark: Color3
     x.dnd_set_drag_payload(gift.clone());
     let mut add = x.double_clicked();
     let heard = x.clicked() && !add;
+    let mut open = false;
     let mut other = None;
     x.context_menu(|ui| {
         let (yes, no) = match &gift { Gift::Effect(..) => (format!("Put it on {on}"), "Use it as an instrument"), _ => ("Add a track with it".into(), "Use it as an effect") };
         if ui.button(yes).clicked() { add = true; ui.close(); }
+        if matches!(&gift, Gift::New(_, Instrument::Patch(_)) | Gift::Effect(_, EffectKind::Patch(_))) && ui.button("Change a copy of it...").on_hover_text("Adds it to the song and opens it in the sound editor. The one here stays as it is").clicked() { (add, open) = (true, true); ui.close(); }
         if own && ui.button("Take it out of your sounds").on_hover_text("Songs that use it keep it").clicked() {
             if let Err(e) = app.studio.drop_sound(name) { app.toast(e.0, true) }
             ui.close();
@@ -336,6 +338,11 @@ fn offer_with(app: &mut App, ui: &mut Ui, depth: usize, name: &str, mark: Color3
         Some(Gift::Effect(n, k)) => mixer::add_effect(app, s, strip, &n, k),
         Some(Gift::New(n, i)) => sound::add(app, s, &n, i),
         _ => {}
+    }
+    if open {
+        let v = app.view(s);
+        v.tab = Some(crate::app::Tab::Nodes);
+        app.nodes.effect = v.effect;
     }
     heard
 }

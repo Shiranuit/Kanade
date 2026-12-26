@@ -114,6 +114,10 @@ pub enum Metal {
     Bowl,
     Plate,
     Gong,
+    /// A bar cut so that its overtones fit, as in a marimba or vibraphone.
+    Tuned,
+    /// The same as in a xylophone.
+    Xylo,
     Drum,
 }
 

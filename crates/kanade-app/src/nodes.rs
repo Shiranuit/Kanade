@@ -37,8 +37,12 @@ pub struct Nodes {
     wire: Option<(String, Option<(String, String)>)>,
     /// Boxes on their way to another place.
     moving: Option<Vec2>,
-    /// A frame drawn to choose boxes.
-    frame: Option<Pos2>,
+    /// A frame drawn to choose boxes: where it began, and what was chosen before.
+    frame: Option<(Pos2, BTreeSet<String>)>,
+    /// Where the mouse is on the canvas.
+    mouse: Option<Pos2>,
+    /// Boxes that were copied, as in the clipboard.
+    pub copied: Option<String>,
     /// The list of boxes to add: where on the canvas, what it is to be connected with, and what is searched.
     adding: Option<(Pos2, Option<String>, String, bool)>,
     /// What is typed: box, socket (or a name for the box), text.
@@ -58,7 +62,7 @@ pub struct Nodes {
 impl Default for Nodes {
     fn default() -> Self {
         let long_ago = Instant::now().checked_sub(std::time::Duration::from_secs(60)).unwrap_or_else(Instant::now);
-        Self { owner: None, effect: None, corner: Vec2::ZERO, zoom: 1.0, fitted: false, chosen: BTreeSet::new(), wire: None, moving: None, frame: None, adding: None, typing: None, asking: None, still: Still::default(), key: None, hold: false, held: vec![], seen: long_ago, count: (0, long_ago) }
+        Self { owner: None, effect: None, corner: Vec2::ZERO, zoom: 1.0, fitted: false, chosen: BTreeSet::new(), wire: None, moving: None, frame: None, mouse: None, copied: None, adding: None, typing: None, asking: None, still: Still::default(), key: None, hold: false, held: vec![], seen: long_ago, count: (0, long_ago) }
     }
 }
 
@@ -116,7 +120,7 @@ fn settings(k: &PartKind) -> Vec<Setting> {
         PartKind::Level { attack, release, .. } => vec![s("attack", "Attack", time(*attack, 0.01)), s("release", "Release", time(*release, 0.2))],
         PartKind::Filter { .. } => vec![s("shape", "Keeps", What::Choice(vec!["low", "high", "band"], now("shape")))],
         PartKind::Pipe { .. } => vec![s("shape", "Pipe", What::Choice(vec!["open", "closed"], now("shape")))],
-        PartKind::Metal { .. } => vec![s("shape", "Shape", What::Choice(vec!["bar", "bell", "bowl", "plate", "gong", "drum"], now("shape")))],
+        PartKind::Metal { .. } => vec![s("shape", "Shape", What::Choice(vec!["bar", "bell", "bowl", "plate", "gong", "drum", "tuned", "xylo"], now("shape")))],
         PartKind::Table { table, file, .. } => {
             let mut all = vec![];
             if file.is_none() { all.push(s("table", "Waves", What::Choice(TABLES.to_vec(), if let Table::Named(n) = table { n.clone() } else { "your own".into() }))) }
@@ -286,33 +290,63 @@ fn quiet(app: &mut App) {
 
 pub fn keys(app: &mut App, s: &Shown) {
     let hit = |m: Modifiers, k: Key| app.ctx.input_mut(|i| i.consume_key(m, k));
-    let (delete, all, copy) = (hit(Modifiers::NONE, Key::Delete) || hit(Modifiers::NONE, Key::Backspace), hit(Modifiers::COMMAND, Key::A), hit(Modifiers::COMMAND, Key::D));
+    let (delete, all, twice) = (hit(Modifiers::NONE, Key::Delete) || hit(Modifiers::NONE, Key::Backspace), hit(Modifiers::COMMAND, Key::A), hit(Modifiers::COMMAND, Key::D));
+    // The system tells these three in a way of its own.
+    let (mut copy, mut cut, mut paste) = (false, false, None);
+    app.ctx.input_mut(|i| i.events.retain(|e| { match e { Event::Copy => copy = true, Event::Cut => cut = true, Event::Paste(t) => paste = Some(t.clone()), _ => return true } false }));
     let Some((_, owner)) = app.nodes.owner else { return };
     let Some((x, _)) = patch_of(&s.p, owner) else { return };
     if all { app.nodes.chosen = x.boxes().map(str::to_owned).collect() }
     let chosen: Vec<String> = app.nodes.chosen.iter().filter(|c| x.boxes().any(|b| b == **c)).cloned().collect();
+    if let Some(t) = paste { return put(app, s, owner, &t) }
     if chosen.is_empty() { return }
-    if delete {
-        app.nodes.chosen.clear();
-        change(app, s, owner, "Remove boxes", None, |x| chosen.iter().try_for_each(|c| x.remove(c)));
-    } else if copy { double(app, s, owner, &chosen) }
+    if copy || cut { take(app, s, owner, &chosen) }
+    if delete || cut { remove(app, s, owner, &chosen) } else if twice { double(app, s, owner, &chosen) }
+}
+
+fn remove(app: &mut App, s: &Shown, owner: Id, which: &[String]) {
+    app.nodes.chosen.clear();
+    let label = if let [n] = which { format!("Remove {n}") } else { "Remove boxes".into() };
+    change(app, s, owner, &label, None, |x| which.iter().try_for_each(|c| x.remove(c)));
+}
+
+/// Where these boxes stand, also those that found their place by themselves.
+fn placed(x: &mut Patch, effect: bool) {
+    for b in boxes(x, effect) { x.places.entry(b.name).or_insert(b.rect.min.into()); }
+}
+/// Boxes as text in the clipboard, for this sound or another one.
+fn take(app: &mut App, s: &Shown, owner: Id, which: &[String]) {
+    let Some((mut x, effect)) = patch_of(&s.p, owner) else { return };
+    placed(&mut x, effect);
+    let text = json!({ "kanade_boxes": x.piece(which), "from": format!("{}/{owner}", s.id) }).to_string();
+    app.ctx.copy_text(text.clone());
+    app.nodes.copied = Some(text);
+}
+/// Puts them where the mouse is, or beside where they were.
+fn put(app: &mut App, s: &Shown, owner: Id, text: &str) {
+    let found = serde_json::from_str::<Value>(text).ok().and_then(|v| Some((serde_json::from_value::<Patch>(v.get("kanade_boxes")?.clone()).ok()?, v["from"] == format!("{}/{owner}", s.id))));
+    let Some((piece, home)) = found.filter(|f| f.0.boxes().next().is_some()) else { return app.toast("There are no boxes in the clipboard. Choose some and press Ctrl+C", true) };
+    let mouse = app.nodes.mouse;
+    let mut names = BTreeMap::new();
+    if change(app, s, owner, "Paste boxes", None, |x| {
+        let effect = s.p.track(owner).is_err();
+        placed(x, effect);
+        let corner = piece.places.values().fold([f32::INFINITY; 2], |a, b| [a[0].min(b[0]), a[1].min(b[1])]);
+        let mut by = match mouse { Some(m) if corner[0].is_finite() => [m.x - corner[0], m.y - corner[1]], _ => [30.0, 30.0] };
+        // Not exactly on others, or they would not be seen.
+        while piece.places.values().any(|a| x.places.values().any(|b| (a[0] + by[0] - b[0]).abs() < 8.0 && (a[1] + by[1] - b[1]).abs() < 8.0)) { by = by.map(|v| v + 30.0) }
+        names = x.insert(&piece, by, home, effect);
+        Ok(())
+    }) { app.nodes.chosen = names.into_values().collect() }
 }
 
 /// Copies boxes. What connects them with each other connects the copies too.
 fn double(app: &mut App, s: &Shown, owner: Id, which: &[String]) {
     let mut names = BTreeMap::new();
-    let places: HashMap<String, [f32; 2]> = patch_of(&s.p, owner).map(|(x, e)| boxes(&x, e).into_iter().map(|b| (b.name, b.rect.min.into())).collect()).unwrap_or_default();
     if change(app, s, owner, "Copy boxes", None, |x| {
-        let mut parts = vec![];
-        for n in which {
-            let new = x.free_name(n);
-            if let Some(k) = x.knobs.iter().find(|k| k.name == *n).cloned() { x.knobs.push(kanade_core::Knob { name: new.clone(), ..k }) }
-            else if let Some(p) = x.parts.iter().find(|p| p.name == *n).cloned() { x.parts.push(kanade_core::patch::Part { name: new.clone(), ..p }); parts.push(new.clone()) }
-            for (k, v) in &places { x.places.entry(k.clone()).or_insert(*v); }
-            if let Some(p) = places.get(n) { x.places.insert(new.clone(), [p[0] + 30.0, p[1] + 30.0]); }
-            names.insert(n.clone(), new);
-        }
-        for p in x.parts.iter_mut().filter(|p| parts.contains(&p.name)) { p.kind.each(|_, f| for (old, new) in &names { f.rename(old, new) }) }
+        let effect = s.p.track(owner).is_err();
+        placed(x, effect);
+        names = x.insert(&x.piece(which), [30.0, 30.0], true, effect);
         Ok(())
     }) { app.nodes.chosen = names.into_values().collect() }
 }
@@ -342,7 +376,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
     if app.nodes.owner != Some((s.id, owner)) {
         quiet(app);
         let kept = std::mem::take(&mut app.nodes);
-        app.nodes = Nodes { owner: Some((s.id, owner)), effect: kept.effect, hold: kept.hold, seen: kept.seen, ..Default::default() };
+        app.nodes = Nodes { owner: Some((s.id, owner)), effect: kept.effect, copied: kept.copied, hold: kept.hold, seen: kept.seen, ..Default::default() };
     }
 
     let bar = Rect::from_min_max(rect.min, pos2(rect.right(), rect.top() + 40.0));
@@ -373,6 +407,8 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
     let fit = tool(70.0, "fit", "Show all", Kind::Plain, "Shows all boxes");
     let text = tool(70.0, "text", "As text", Kind::Plain, "The same sound as text, to read, copy or change");
     let keep = tool(60.0, "keep", "Keep...", Kind::Plain, "Keeps this sound in your own collection, for other songs");
+    let twice = !effect && rect.width() > 900.0 && tool(82.0, "twice", "Duplicate", Kind::Plain, "A second track with the same sound, to change without touching this one");
+    if twice { crate::timeline::copy_track(app, s, track, false); }
     if text { crate::scripts::write(app, owner, &x) }
     if keep { app.browser.keep_sound(&x, effect) }
     if tidy { change(app, s, owner, "Arrange the boxes", None, |x| { x.places.clear(); Ok(()) }); app.nodes.fitted = false }
@@ -382,6 +418,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
     let mut inner = ui.new_child(UiBuilder::new().max_rect(canvas).id_salt("canvas"));
     inner.set_clip_rect(canvas.intersect(ui.clip_rect()));
     draw(app, &mut inner, canvas, s, owner, &x, effect, list);
+    chosen_bar(app, &mut inner, canvas, s, owner, &x);
     adding(app, ui, canvas, s, owner, &x, effect);
     asking(app, ui, s, owner);
     typing(app, ui, canvas, s, owner, &x, effect);
@@ -390,6 +427,37 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
     p.rect_filled(foot, 0.0, t.panel);
     p.hline(foot.x_range(), foot.top(), Stroke::new(1.0, t.line));
     if effect { label(&p, "Play the song to hear the effect. Each box shows what comes out of it", foot.left_center() + vec2(14.0, 0.0), Align2::LEFT_CENTER, 11.5, false, t.dim, foot.width() - 20.0); } else { piano(app, ui, foot, s, track, col(c.color)) }
+}
+
+/// What can be done with the boxes that are chosen, and with those that were copied.
+fn chosen_bar(app: &mut App, ui: &mut Ui, canvas: Rect, s: &Shown, owner: Id, x: &Patch) {
+    let t = th();
+    let chosen: Vec<String> = app.nodes.chosen.iter().filter(|c| x.boxes().any(|b| b == **c)).cloned().collect();
+    let many = chosen.len() > 1 && app.nodes.frame.is_none();
+    let paste = app.nodes.copied.is_some();
+    if !many && !paste {
+        if canvas.width() > 640.0 { label(ui.painter(), "Drag to choose several. Drag with the right button to look around", canvas.left_bottom() + vec2(14.0, -13.0), Align2::LEFT_CENTER, 11.0, false, t.faint, 500.0); }
+        return;
+    }
+    let list: &[(&str, &str, f32)] = if many { &[("Copy", "Ctrl+C. Paste them here or into another sound", 58.0), ("Paste", "Ctrl+V puts them where the mouse is", 58.0), ("Duplicate", "Ctrl+D", 78.0), ("Remove", "Delete", 66.0)] } else { &[("Paste", "Ctrl+V puts them where the mouse is", 58.0)] };
+    let list: Vec<_> = list.iter().filter(|x| x.0 != "Paste" || paste).collect();
+    let head = if many { 74.0 } else { 0.0 };
+    let r = Rect::from_min_size(canvas.min + vec2(12.0, 10.0), vec2(list.iter().map(|x| x.2 + 4.0).sum::<f32>() + head + 8.0, 32.0));
+    ui.interact(r, ui.scope_id().with("chosen"), Sense::click_and_drag());
+    plate(ui.painter(), r, 8.0, lift(t.raised, 6), t.raised, Some(t.line));
+    if many { label(ui.painter(), &format!("{} boxes", chosen.len()), r.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, 12.0, true, t.text, head); }
+    let mut at = r.left() + head + 6.0;
+    for (name, about, w) in list {
+        if button(ui, Rect::from_min_size(pos2(at, r.center().y - 12.0), vec2(*w, 24.0)), ("chosen", *name), name, Kind::Plain, 11.5).on_hover_text(*about).clicked() {
+            match *name {
+                "Copy" => take(app, s, owner, &chosen),
+                "Paste" => { app.nodes.mouse = None; if let Some(t) = app.nodes.copied.clone() { put(app, s, owner, &t) } }
+                "Duplicate" => double(app, s, owner, &chosen),
+                _ => remove(app, s, owner, &chosen),
+            }
+        }
+        at += w + 4.0;
+    }
 }
 
 fn beginning_here(app: &mut App, ui: &mut Ui, rect: Rect, c: &Track, s: &Shown) {
@@ -550,10 +618,11 @@ fn draw(app: &mut App, ui: &mut Ui, canvas: Rect, s: &Shown, owner_: Id, x: &Pat
         if ui.input(|i| i.pointer.any_pressed()) { app.focus = Focus::Boxes }
     }
     let z = app.nodes.zoom;
-    if back.dragged_by(PointerButton::Primary) && !ui.input(|i| i.modifiers.shift) && app.nodes.frame.is_none() || ui.input(|i| i.pointer.middle_down()) && mouse.is_some() { app.nodes.corner -= ui.input(|i| i.pointer.delta()) / z }
+    if back.dragged_by(PointerButton::Secondary) || ui.input(|i| i.pointer.middle_down()) && mouse.is_some() { app.nodes.corner -= ui.input(|i| i.pointer.delta()) / z }
     let corner = app.nodes.corner;
     let to = |q: Pos2| canvas.min + (q.to_vec2() - corner) * z;
     let from = |q: Pos2| ((q - canvas.min) / z + corner).to_pos2();
+    app.nodes.mouse = mouse.map(from);
     // --- dots, to see that something moves
     let gap = 24.0 * z * if z < 0.5 { 2.0 } else { 1.0 };
     let off = vec2((corner.x * z).rem_euclid(gap), (corner.y * z).rem_euclid(gap));
@@ -596,11 +665,15 @@ fn draw(app: &mut App, ui: &mut Ui, canvas: Rect, s: &Shown, owner_: Id, x: &Pat
     let click = ui.input(|i| i.pointer.interact_pos());
     if let Some(q) = click && (back.double_clicked() || back.secondary_clicked() && over.is_none()) { app.nodes.adding = Some((q, None, String::new(), true)) }
     // --- a frame around several
-    if back.drag_started() && ui.input(|i| i.modifiers.shift) { app.nodes.frame = click }
-    if let (Some(a), Some(b)) = (app.nodes.frame, ui.input(|i| i.pointer.latest_pos())) {
+    if back.drag_started_by(PointerButton::Primary) && let Some(q) = ui.input(|i| i.pointer.press_origin()) {
+        let more = ui.input(|i| i.modifiers.shift || i.modifiers.command);
+        app.nodes.frame = Some((q, if more { app.nodes.chosen.clone() } else { BTreeSet::new() }));
+        (app.nodes.adding, app.nodes.asking) = (None, None);
+    }
+    if let (Some((a, before)), Some(b)) = (app.nodes.frame.clone(), ui.input(|i| i.pointer.latest_pos())) {
         let f = Rect::from_two_pos(a, b);
         p.rect(f, 2.0, alpha(t.accent, 24), Stroke::new(1.0, t.accent), StrokeKind::Inside);
-        app.nodes.chosen = list.iter().filter(|b| b.rect.intersects(f)).map(|b| b.name.clone()).collect();
+        app.nodes.chosen = list.iter().filter(|b| b.rect.intersects(f)).map(|b| b.name.clone()).chain(before).collect();
         if back.drag_stopped() || !ui.input(|i| i.pointer.any_down()) { app.nodes.frame = None }
     }
 
@@ -656,8 +729,12 @@ fn draw(app: &mut App, ui: &mut Ui, canvas: Rect, s: &Shown, owner_: Id, x: &Pat
         if !own(&b.name) {
             Popup::context_menu(&r).width(180.0).show(|ui| {
                 if ui.button("Rename...").clicked() { app.nodes.typing = Some((b.name.clone(), None, b.name.clone(), true)); ui.close() }
-                if ui.button("Copy").clicked() { double(app, s, owner_, std::slice::from_ref(&b.name)); ui.close() }
-                if ui.button("Remove").clicked() { let n = b.name.clone(); app.nodes.chosen.remove(&n); change(app, s, owner_, &format!("Remove {n}"), None, |x| x.remove(&n)); ui.close() }
+                // Those that are chosen, if this is one of them.
+                let all: Vec<String> = if on { app.nodes.chosen.iter().filter(|n| !own(n)).cloned().collect() } else { vec![b.name.clone()] };
+                let what = |t: &str| if all.len() > 1 { format!("{t} {} boxes", all.len()) } else { t.to_owned() };
+                if ui.add(Button::new(what("Copy")).shortcut_text("Ctrl+C")).clicked() { take(app, s, owner_, &all); ui.close() }
+                if ui.add(Button::new(what("Duplicate")).shortcut_text("Ctrl+D")).clicked() { double(app, s, owner_, &all); ui.close() }
+                if ui.add(Button::new(what("Remove")).shortcut_text("Del")).clicked() { remove(app, s, owner_, &all); ui.close() }
                 if let Some(k) = &b.knob {
                     ui.separator();
                     for (what, mut v) in [("low", k.low), ("high", k.high)] {

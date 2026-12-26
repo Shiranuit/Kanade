@@ -856,6 +856,36 @@ impl Project {
         std::iter::once(name.to_owned()).chain((2..).map(|n| format!("{name} {n}"))).find(|n| !self.patterns.iter().any(|q| q.name == *n)).unwrap_or_default()
     }
 
+    /// A second track beside the first, with the same sound, effects, curves and levels. With `parts`, everything placed on it too.
+    pub fn copy_track(&mut self, id: Id, parts: bool) -> Result<Id> {
+        if id == MASTER { return fail("There is only one master track") }
+        let at = self.tracks.iter().position(|t| t.id == id).ok_or_else(|| Error(format!("There is no track {id}")))?;
+        let mut t = self.tracks[at].clone();
+        let mut ids = vec![];
+        let new = self.new_id();
+        (t.id, t.name, t.color) = (new, self.free_track_name(&t.name), self.color(self.tracks.len() - 1));
+        for e in &mut t.effects { let n = self.new_id(); ids.push((e.id, n)); e.id = n; }
+        self.tracks.insert(at + 1, t);
+        for a in self.automation.clone() {
+            let effect = |e: Id| ids.iter().find(|x| x.0 == e).map(|x| x.1);
+            let target = match a.target {
+                Target::TrackGain { track } if track == id => Target::TrackGain { track: new },
+                Target::TrackPan { track } if track == id => Target::TrackPan { track: new },
+                Target::SendGain { track, to } if track == id => Target::SendGain { track: new, to },
+                Target::EffectMix { effect: e } => match effect(e) { Some(effect) => Target::EffectMix { effect }, None => continue },
+                Target::PluginParam { owner, param } => match if owner == id { Some(new) } else { effect(owner) } { Some(owner) => Target::PluginParam { owner, param }, None => continue },
+                _ => continue,
+            };
+            let id = self.new_id();
+            self.automation.push(Automation { id, target, points: a.points });
+        }
+        if parts {
+            let clips: Vec<Id> = self.clips.iter().filter(|c| c.track == id).map(|c| c.id).collect();
+            for c in clips { let c = self.copy_clip(c)?; self.clip_mut(c)?.track = new; }
+        }
+        Ok(new)
+    }
+
     /// The same for tracks.
     pub fn free_track_name(&self, name: &str) -> String {
         std::iter::once(name.to_owned()).chain((2..).map(|n| format!("{name} {n}"))).find(|n| !self.tracks.iter().any(|t| t.name == *n)).unwrap_or_default()

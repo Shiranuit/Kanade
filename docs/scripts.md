@@ -74,7 +74,7 @@ Every input is a number or a formula. A formula can use the names of parts and k
 | `string` | `input`, `hz`, `ring`, `bright`, `stiff` | a string. A short noise at `input` plucks it |
 | `bow` | `hz`, `speed`, `force`, `bright` | a string under a bow |
 | `pipe` | `shape` (`open`, `closed`), `hz`, `breath`, `bright`, `air` | a flute or a clarinet |
-| `metal` | `shape` (`bar`, `bell`, `bowl`, `plate`, `gong`, `drum`), `input`, `hz`, `ring`, `bright` | what rings when `input` strikes it |
+| `metal` | `shape` (`bar`, `bell`, `bowl`, `plate`, `gong`, `drum`, and `tuned` and `xylo` for bars of a marimba and a xylophone), `input`, `hz`, `ring`, `bright` | what rings when `input` strikes it |
 | `vowel` | `input`, `place`, `size` | a mouth: a is 0, e 1, i 2, o 3, u 4 |
 | `recording` | `file`, `speed`, `begin`, `again` | a sound file |
 | `grains` | `file`, `place`, `speed`, `size`, `many`, `scatter`, `width` | a cloud of pieces from a sound file |

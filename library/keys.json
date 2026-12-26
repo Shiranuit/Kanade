@@ -7,15 +7,15 @@
     "knobs": [],
     "parts": [
       {"name": "hiss", "part": "noise"},
-      {"name": "hammer", "part": "envelope", "attack": 0.0005, "decay": 0.007, "sustain": 0, "release": 0.01},
-      {"name": "felt", "part": "filter", "shape": "low", "input": "hiss * hammer", "hz": "420 + 4500 * velocity * velocity", "resonance": 0},
-      {"name": "string", "part": "string", "input": "felt", "hz": "hz * up(-0.0009)", "ring": "7 * up((60 - pitch) / 24)", "bright": "0.42 * (0.6 + 0.4 * velocity)", "stiff": 0.16},
-      {"name": "second", "part": "string", "input": "felt", "hz": "hz * up(0.0009)", "ring": "7 * 0.8 * up((60 - pitch) / 24)", "bright": "0.42 * (0.6 + 0.4 * velocity)", "stiff": 0.16},
+      {"name": "hammer", "part": "envelope", "attack": 0.0008, "decay": 0.006, "sustain": 0, "release": 0.01},
+      {"name": "felt", "part": "filter", "shape": "low", "input": "hammer + hiss * hammer * 0.25", "hz": "200 + hz * (0.5 + 2.2 * velocity * velocity)", "resonance": 0},
+      {"name": "string", "part": "string", "input": "felt", "hz": "hz * up(-0.0009)", "ring": "7 * up((60 - pitch) / 24)", "bright": "0.46 * (0.6 + 0.4 * velocity)", "stiff": 0.16},
+      {"name": "second", "part": "string", "input": "felt", "hz": "hz * up(0.0009)", "ring": "7 * 0.8 * up((60 - pitch) / 24)", "bright": "0.46 * (0.6 + 0.4 * velocity)", "stiff": 0.16},
       {"name": "damper", "part": "envelope", "attack": 0.001, "decay": 0.1, "sustain": 1, "release": 0.22},
       {"name": "wood", "part": "filter", "shape": "low", "input": "felt", "hz": 190, "resonance": 0.4}
     ],
-    "out": "((string + second * 0.55 + wood * 0.5) * damper * (0.35 + 0.65 * velocity)) * 2.08",
-    "right": "((string * 0.55 + second + wood * 0.5) * damper * (0.35 + 0.65 * velocity)) * 2.08"
+    "out": "((string + second * 0.55 + wood * 0.5) * damper * velocity ^ 1.5) * 0.928",
+    "right": "((string * 0.55 + second + wood * 0.5) * damper * velocity ^ 1.5) * 0.928"
   },
   {
     "name": "Bright piano",
@@ -25,15 +25,15 @@
     "knobs": [],
     "parts": [
       {"name": "hiss", "part": "noise"},
-      {"name": "hammer", "part": "envelope", "attack": 0.0005, "decay": 0.007, "sustain": 0, "release": 0.01},
-      {"name": "felt", "part": "filter", "shape": "low", "input": "hiss * hammer", "hz": "1500 + 4500 * velocity * velocity", "resonance": 0},
-      {"name": "string", "part": "string", "input": "felt", "hz": "hz * up(-0.0009)", "ring": "9 * up((60 - pitch) / 24)", "bright": "0.72 * (0.6 + 0.4 * velocity)", "stiff": 0.2},
-      {"name": "second", "part": "string", "input": "felt", "hz": "hz * up(0.0009)", "ring": "9 * 0.8 * up((60 - pitch) / 24)", "bright": "0.72 * (0.6 + 0.4 * velocity)", "stiff": 0.2},
+      {"name": "hammer", "part": "envelope", "attack": 0.0008, "decay": 0.006, "sustain": 0, "release": 0.01},
+      {"name": "felt", "part": "filter", "shape": "low", "input": "hammer + hiss * hammer * 0.25", "hz": "700 + hz * (0.5 + 2.2 * velocity * velocity)", "resonance": 0},
+      {"name": "string", "part": "string", "input": "felt", "hz": "hz * up(-0.0009)", "ring": "9 * up((60 - pitch) / 24)", "bright": "0.7 * (0.6 + 0.4 * velocity)", "stiff": 0.2},
+      {"name": "second", "part": "string", "input": "felt", "hz": "hz * up(0.0009)", "ring": "9 * 0.8 * up((60 - pitch) / 24)", "bright": "0.7 * (0.6 + 0.4 * velocity)", "stiff": 0.2},
       {"name": "damper", "part": "envelope", "attack": 0.001, "decay": 0.1, "sustain": 1, "release": 0.22},
       {"name": "wood", "part": "filter", "shape": "low", "input": "felt", "hz": 190, "resonance": 0.4}
     ],
-    "out": "((string + second * 0.55 + wood * 0.5) * damper * (0.35 + 0.65 * velocity)) * 1.62",
-    "right": "((string * 0.55 + second + wood * 0.5) * damper * (0.35 + 0.65 * velocity)) * 1.62"
+    "out": "((string + second * 0.55 + wood * 0.5) * damper * velocity ^ 1.5) * 0.809",
+    "right": "((string * 0.55 + second + wood * 0.5) * damper * velocity ^ 1.5) * 0.809"
   },
   {
     "name": "Electric piano",
@@ -83,14 +83,14 @@
     "knobs": [],
     "parts": [
       {"name": "hiss", "part": "noise"},
-      {"name": "quill", "part": "envelope", "attack": 0.0003, "decay": 0.003, "sustain": 0, "release": 0.005},
-      {"name": "pick", "part": "filter", "shape": "high", "input": "hiss * quill", "hz": 900, "resonance": 0},
-      {"name": "long", "part": "string", "input": "pick", "hz": "hz", "ring": "3.5 * up((60 - pitch) / 30)", "bright": 0.9, "stiff": 0.05},
-      {"name": "short", "part": "string", "input": "pick", "hz": "hz * 2.001", "ring": "2.4 * up((60 - pitch) / 30)", "bright": 0.92, "stiff": 0.05},
+      {"name": "quill", "part": "envelope", "attack": 0.0003, "decay": 0.002, "sustain": 0, "release": 0.005},
+      {"name": "pick", "part": "filter", "shape": "low", "input": "quill + hiss * quill * 0.3", "hz": "1500 + hz * 6", "resonance": 0},
+      {"name": "long", "part": "string", "input": "pick", "hz": "hz", "ring": "3.5 * up((60 - pitch) / 30)", "bright": 0.8, "stiff": 0.05},
+      {"name": "short", "part": "string", "input": "pick", "hz": "hz * 2.001", "ring": "2.4 * up((60 - pitch) / 30)", "bright": 0.84, "stiff": 0.05},
       {"name": "damper", "part": "envelope", "attack": 0.001, "decay": 0.1, "sustain": 1, "release": 0.09}
     ],
-    "out": "((long + short * 0.35) * damper) * 0.993",
-    "right": "((long * 0.8 + short * 0.6) * damper) * 0.993"
+    "out": "((long + short * 0.35) * damper * (0.75 + 0.25 * velocity)) * 0.825",
+    "right": "((long * 0.8 + short * 0.6) * damper * (0.75 + 0.25 * velocity)) * 0.825"
   },
   {
     "name": "Music box",
@@ -107,8 +107,8 @@
       {"name": "box", "part": "filter", "shape": "band", "input": "hiss * pin", "hz": 620, "resonance": 0.6},
       {"name": "uneven", "part": "random", "hz": 0}
     ],
-    "out": "(tooth + pure * fade * 0.16 * velocity + box * 0.4) * 1.83",
-    "right": "(tooth * (0.9 + uneven * 0.1) + pure * fade * 0.16 * velocity + box * 0.4) * 1.83"
+    "out": "((tooth + pure * fade * 0.13 + box * 0.4) * velocity ^ 1.2) * 2.6",
+    "right": "((tooth * (0.9 + uneven * 0.1) + pure * fade * 0.13 + box * 0.4) * velocity ^ 1.2) * 2.6"
   },
   {
     "name": "Celesta",
@@ -123,7 +123,7 @@
       {"name": "tone", "part": "wave", "shape": "sine", "hz": "hz", "turn": "upper * strike * 0.13 * velocity"},
       {"name": "octave", "part": "wave", "shape": "sine", "hz": "hz * 2.002", "turn": 0}
     ],
-    "out": "((tone + octave * 0.22) * fade * velocity) * 0.612",
-    "right": "((tone + octave * 0.34) * fade * velocity) * 0.612"
+    "out": "((tone + octave * 0.22) * fade * velocity ^ 1.4) * 0.694",
+    "right": "((tone + octave * 0.34) * fade * velocity ^ 1.4) * 0.694"
   }
 ]

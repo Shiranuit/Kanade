@@ -5,23 +5,25 @@
     "tags": ["melody", "sad", "love", "orchestra"],
     "voices": 8,
     "knobs": [
-      {"name": "vibrato", "value": 22, "low": 0, "high": 80},
+      {"name": "vibrato", "value": 18, "low": 0, "high": 80},
       {"name": "pressure", "value": 0.45, "low": 0.1, "high": 0.95}
     ],
     "parts": [
       {"name": "sway", "part": "wave", "shape": "sine", "hz": 5.4, "turn": 0},
       {"name": "later", "part": "envelope", "attack": 0.9, "decay": 0.1, "sustain": 1, "release": 0.3},
       {"name": "swell", "part": "envelope", "attack": 0.09, "decay": 0.4, "sustain": 0.85, "release": 0.22},
-      {"name": "string", "part": "bow", "hz": "hz * up(sway * later * vibrato / 1200)", "speed": "swell * (0.35 + 0.55 * velocity)", "force": "pressure", "bright": "0.35 + 0.35 * velocity"},
+      {"name": "bite", "part": "envelope", "attack": 0.004, "decay": 0.14, "sustain": 0, "release": 0.05},
+      {"name": "string", "part": "bow", "hz": "hz * up(sway * later * vibrato / 1200)", "speed": "swell * (0.35 + 0.4 * velocity) + bite * 0.25", "force": "pressure", "bright": "0.6 + 0.35 * velocity"},
+      {"name": "edge", "part": "filter", "shape": "high", "input": "string", "hz": 1300, "resonance": 0.1},
       {"name": "wood1", "part": "filter", "shape": "band", "input": "string", "hz": 290, "resonance": 0.5},
-      {"name": "wood2", "part": "filter", "shape": "band", "input": "string", "hz": 460, "resonance": 0.5},
-      {"name": "wood3", "part": "filter", "shape": "band", "input": "string", "hz": 2600, "resonance": 0.35},
-      {"name": "soft", "part": "filter", "shape": "low", "input": "string * 0.55 + wood1 * 0.6 + wood2 * 0.5 + wood3 * 0.5", "hz": 7500, "resonance": 0},
+      {"name": "wood2", "part": "filter", "shape": "band", "input": "string", "hz": 560, "resonance": 0.5},
+      {"name": "wood3", "part": "filter", "shape": "band", "input": "string", "hz": 2600, "resonance": 0.45},
+      {"name": "soft", "part": "filter", "shape": "low", "input": "(string * 0.55 + wood1 * 0.6 + wood2 * 0.5 + wood3 * 1.6 + edge * 2.0) * (0.15 + 0.85 * velocity ^ 1.4)", "hz": "9000 * (0.6 + 0.4 * velocity)", "resonance": 0},
       {"name": "left_wall", "part": "delay", "input": "soft", "seconds": 0.019, "feedback": 0.3, "damping": 0.4, "longest": 0.038},
       {"name": "right_wall", "part": "delay", "input": "soft", "seconds": 0.027, "feedback": 0.3, "damping": 0.4, "longest": 0.051}
     ],
-    "out": "(soft * 0.8 + left_wall * 0.3) * 0.406",
-    "right": "(soft * 0.8 + right_wall * 0.3) * 0.406"
+    "out": "(soft * 0.8 + left_wall * 0.3) * 0.317",
+    "right": "(soft * 0.8 + right_wall * 0.3) * 0.317"
   },
   {
     "name": "Solo cello",
@@ -29,23 +31,25 @@
     "tags": ["melody", "sad", "calm", "orchestra"],
     "voices": 8,
     "knobs": [
-      {"name": "vibrato", "value": 18, "low": 0, "high": 80},
+      {"name": "vibrato", "value": 16, "low": 0, "high": 80},
       {"name": "pressure", "value": 0.45, "low": 0.1, "high": 0.95}
     ],
     "parts": [
       {"name": "sway", "part": "wave", "shape": "sine", "hz": 4.9, "turn": 0},
       {"name": "later", "part": "envelope", "attack": 0.9, "decay": 0.1, "sustain": 1, "release": 0.3},
       {"name": "swell", "part": "envelope", "attack": 0.13, "decay": 0.4, "sustain": 0.85, "release": 0.22},
-      {"name": "string", "part": "bow", "hz": "hz * up(sway * later * vibrato / 1200)", "speed": "swell * (0.35 + 0.55 * velocity)", "force": "pressure", "bright": "0.35 + 0.35 * velocity"},
+      {"name": "bite", "part": "envelope", "attack": 0.004, "decay": 0.14, "sustain": 0, "release": 0.05},
+      {"name": "string", "part": "bow", "hz": "hz * up(sway * later * vibrato / 1200)", "speed": "swell * (0.35 + 0.4 * velocity) + bite * 0.25", "force": "pressure", "bright": "0.6 + 0.35 * velocity"},
+      {"name": "edge", "part": "filter", "shape": "high", "input": "string", "hz": 900, "resonance": 0.1},
       {"name": "wood1", "part": "filter", "shape": "band", "input": "string", "hz": 110, "resonance": 0.5},
       {"name": "wood2", "part": "filter", "shape": "band", "input": "string", "hz": 220, "resonance": 0.5},
       {"name": "wood3", "part": "filter", "shape": "band", "input": "string", "hz": 900, "resonance": 0.35},
-      {"name": "soft", "part": "filter", "shape": "low", "input": "string * 0.55 + wood1 * 0.6 + wood2 * 0.6 + wood3 * 0.4", "hz": 4200, "resonance": 0},
+      {"name": "soft", "part": "filter", "shape": "low", "input": "(string * 0.55 + wood1 * 0.6 + wood2 * 0.6 + wood3 * 0.4 + edge * 0.5) * (0.15 + 0.85 * velocity ^ 1.4)", "hz": "4200 * (0.6 + 0.4 * velocity)", "resonance": 0},
       {"name": "left_wall", "part": "delay", "input": "soft", "seconds": 0.019, "feedback": 0.3, "damping": 0.4, "longest": 0.038},
       {"name": "right_wall", "part": "delay", "input": "soft", "seconds": 0.027, "feedback": 0.3, "damping": 0.4, "longest": 0.051}
     ],
-    "out": "(soft * 0.8 + left_wall * 0.3) * 0.313",
-    "right": "(soft * 0.8 + right_wall * 0.3) * 0.313"
+    "out": "(soft * 0.8 + left_wall * 0.3) * 0.489",
+    "right": "(soft * 0.8 + right_wall * 0.3) * 0.489"
   },
   {
     "name": "Erhu",
@@ -60,16 +64,18 @@
       {"name": "sway", "part": "wave", "shape": "sine", "hz": 5.8, "turn": 0},
       {"name": "later", "part": "envelope", "attack": 0.9, "decay": 0.1, "sustain": 1, "release": 0.3},
       {"name": "swell", "part": "envelope", "attack": 0.11, "decay": 0.4, "sustain": 0.85, "release": 0.22},
-      {"name": "string", "part": "bow", "hz": "hz * up(sway * later * vibrato / 1200)", "speed": "swell * (0.35 + 0.55 * velocity)", "force": "pressure", "bright": "0.35 + 0.35 * velocity"},
+      {"name": "bite", "part": "envelope", "attack": 0.004, "decay": 0.14, "sustain": 0, "release": 0.05},
+      {"name": "string", "part": "bow", "hz": "hz * up(sway * later * vibrato / 1200)", "speed": "swell * (0.35 + 0.4 * velocity) + bite * 0.25", "force": "pressure", "bright": "0.6 + 0.35 * velocity"},
+      {"name": "edge", "part": "filter", "shape": "high", "input": "string", "hz": 1500, "resonance": 0.1},
       {"name": "wood1", "part": "filter", "shape": "band", "input": "string", "hz": 520, "resonance": 0.55},
       {"name": "wood2", "part": "filter", "shape": "band", "input": "string", "hz": 1150, "resonance": 0.6},
       {"name": "wood3", "part": "filter", "shape": "band", "input": "string", "hz": 2400, "resonance": 0.5},
-      {"name": "soft", "part": "filter", "shape": "low", "input": "string * 0.55 + wood1 * 0.6 + wood2 * 0.9 + wood3 * 0.5", "hz": 6500, "resonance": 0},
+      {"name": "soft", "part": "filter", "shape": "low", "input": "(string * 0.55 + wood1 * 0.6 + wood2 * 0.9 + wood3 * 0.9 + edge * 1.0) * (0.15 + 0.85 * velocity ^ 1.4)", "hz": "7500 * (0.6 + 0.4 * velocity)", "resonance": 0},
       {"name": "left_wall", "part": "delay", "input": "soft", "seconds": 0.019, "feedback": 0.3, "damping": 0.4, "longest": 0.038},
       {"name": "right_wall", "part": "delay", "input": "soft", "seconds": 0.027, "feedback": 0.3, "damping": 0.4, "longest": 0.051}
     ],
-    "out": "(soft * 0.8 + left_wall * 0.3) * 0.239",
-    "right": "(soft * 0.8 + right_wall * 0.3) * 0.239"
+    "out": "(soft * 0.8 + left_wall * 0.3) * 0.351",
+    "right": "(soft * 0.8 + right_wall * 0.3) * 0.351"
   },
   {
     "name": "String section",
@@ -83,16 +89,16 @@
       {"name": "sway1", "part": "wave", "shape": "sine", "hz": "4.9 + player1 * 0.4", "turn": 0},
       {"name": "sway2", "part": "wave", "shape": "sine", "hz": "5.5 + player2 * 0.4", "turn": 0},
       {"name": "later", "part": "envelope", "attack": 0.7, "decay": 0.1, "sustain": 1, "release": 0.3},
-      {"name": "swell", "part": "envelope", "attack": 0.16, "decay": 0.5, "sustain": 0.9, "release": 0.35},
-      {"name": "front", "part": "bow", "hz": "hz * 1 * up((sway1 * later * 13 + player1 * 4) / 1200)", "speed": "swell * (0.35 + 0.5 * velocity)", "force": 0.4, "bright": "0.35 + 0.3 * velocity"},
-      {"name": "back", "part": "bow", "hz": "hz * 1 * up((sway2 * later * 11 + player2 * 4) / 1200)", "speed": "swell * (0.3 + 0.5 * velocity)", "force": 0.5, "bright": "0.3 + 0.3 * velocity"},
+      {"name": "swell", "part": "envelope", "attack": 0.14, "decay": 0.5, "sustain": 0.9, "release": 0.35},
+      {"name": "front", "part": "bow", "hz": "hz * 1 * up((sway1 * later * 13 + player1 * 4) / 1200)", "speed": "swell * (0.35 + 0.5 * velocity)", "force": 0.4, "bright": "0.6 + 0.3 * velocity"},
+      {"name": "back", "part": "bow", "hz": "hz * 1 * up((sway2 * later * 11 + player2 * 4) / 1200)", "speed": "swell * (0.3 + 0.5 * velocity)", "force": 0.5, "bright": "0.55 + 0.3 * velocity"},
       {"name": "others", "part": "stack", "shape": "saw", "hz": "hz * 1 * up(sway1 * later * 6 / 1200)", "voices": 7, "spread": 16, "width": 1},
-      {"name": "bright", "part": "value", "value": "(1500 + 4500 * velocity) * (0.5 + 0.5 * swell) * up((pitch - 60) / 40)"},
-      {"name": "left_hall", "part": "filter", "shape": "low", "input": "others.left * swell * swell * 0.35 + front * 0.75 + back * 0.25", "hz": "bright", "resonance": 0},
-      {"name": "right_hall", "part": "filter", "shape": "low", "input": "others.right * swell * swell * 0.35 + back * 0.75 + front * 0.25", "hz": "bright", "resonance": 0}
+      {"name": "bright", "part": "value", "value": "(2600 + 7000 * velocity) * (0.5 + 0.5 * swell) * up((pitch - 60) / 40)"},
+      {"name": "left_hall", "part": "filter", "shape": "low", "input": "others.left * swell * 0.5 + front * 0.75 + back * 0.25", "hz": "bright", "resonance": 0},
+      {"name": "right_hall", "part": "filter", "shape": "low", "input": "others.right * swell * 0.5 + back * 0.75 + front * 0.25", "hz": "bright", "resonance": 0}
     ],
-    "out": "(left_hall * (0.4 + 0.6 * velocity)) * 0.437",
-    "right": "(right_hall * (0.4 + 0.6 * velocity)) * 0.437"
+    "out": "(left_hall * velocity ^ 1.3) * 0.513",
+    "right": "(right_hall * velocity ^ 1.3) * 0.513"
   },
   {
     "name": "Soft strings",
@@ -107,15 +113,15 @@
       {"name": "sway2", "part": "wave", "shape": "sine", "hz": "5.5 + player2 * 0.4", "turn": 0},
       {"name": "later", "part": "envelope", "attack": 0.7, "decay": 0.1, "sustain": 1, "release": 0.3},
       {"name": "swell", "part": "envelope", "attack": 0.7, "decay": 0.5, "sustain": 0.9, "release": 0.9},
-      {"name": "front", "part": "bow", "hz": "hz * 1 * up((sway1 * later * 13 + player1 * 4) / 1200)", "speed": "swell * (0.35 + 0.5 * velocity)", "force": 0.4, "bright": "0.35 + 0.3 * velocity"},
-      {"name": "back", "part": "bow", "hz": "hz * 1 * up((sway2 * later * 11 + player2 * 4) / 1200)", "speed": "swell * (0.3 + 0.5 * velocity)", "force": 0.5, "bright": "0.3 + 0.3 * velocity"},
+      {"name": "front", "part": "bow", "hz": "hz * 1 * up((sway1 * later * 13 + player1 * 4) / 1200)", "speed": "swell * (0.35 + 0.5 * velocity)", "force": 0.4, "bright": "0.6 + 0.3 * velocity"},
+      {"name": "back", "part": "bow", "hz": "hz * 1 * up((sway2 * later * 11 + player2 * 4) / 1200)", "speed": "swell * (0.3 + 0.5 * velocity)", "force": 0.5, "bright": "0.55 + 0.3 * velocity"},
       {"name": "others", "part": "stack", "shape": "saw", "hz": "hz * 1 * up(sway1 * later * 6 / 1200)", "voices": 7, "spread": 16, "width": 1},
       {"name": "bright", "part": "value", "value": "(700 + 1800 * velocity) * (0.5 + 0.5 * swell) * up((pitch - 60) / 40)"},
-      {"name": "left_hall", "part": "filter", "shape": "low", "input": "others.left * swell * swell * 0.35 + front * 0.75 + back * 0.25", "hz": "bright", "resonance": 0},
-      {"name": "right_hall", "part": "filter", "shape": "low", "input": "others.right * swell * swell * 0.35 + back * 0.75 + front * 0.25", "hz": "bright", "resonance": 0}
+      {"name": "left_hall", "part": "filter", "shape": "low", "input": "others.left * swell * 0.5 + front * 0.75 + back * 0.25", "hz": "bright", "resonance": 0},
+      {"name": "right_hall", "part": "filter", "shape": "low", "input": "others.right * swell * 0.5 + back * 0.75 + front * 0.25", "hz": "bright", "resonance": 0}
     ],
-    "out": "(left_hall * (0.4 + 0.6 * velocity)) * 0.507",
-    "right": "(right_hall * (0.4 + 0.6 * velocity)) * 0.507"
+    "out": "(left_hall * velocity ^ 1.3) * 0.574",
+    "right": "(right_hall * velocity ^ 1.3) * 0.574"
   },
   {
     "name": "Low strings",
@@ -129,16 +135,16 @@
       {"name": "sway1", "part": "wave", "shape": "sine", "hz": "4.9 + player1 * 0.4", "turn": 0},
       {"name": "sway2", "part": "wave", "shape": "sine", "hz": "5.5 + player2 * 0.4", "turn": 0},
       {"name": "later", "part": "envelope", "attack": 0.7, "decay": 0.1, "sustain": 1, "release": 0.3},
-      {"name": "swell", "part": "envelope", "attack": 0.12, "decay": 0.5, "sustain": 0.9, "release": 0.3},
-      {"name": "front", "part": "bow", "hz": "hz * 0.5 * up((sway1 * later * 13 + player1 * 4) / 1200)", "speed": "swell * (0.35 + 0.5 * velocity)", "force": 0.4, "bright": "0.35 + 0.3 * velocity"},
-      {"name": "back", "part": "bow", "hz": "hz * 0.5 * up((sway2 * later * 11 + player2 * 4) / 1200)", "speed": "swell * (0.3 + 0.5 * velocity)", "force": 0.5, "bright": "0.3 + 0.3 * velocity"},
+      {"name": "swell", "part": "envelope", "attack": 0.07, "decay": 0.5, "sustain": 0.9, "release": 0.3},
+      {"name": "front", "part": "bow", "hz": "hz * 0.5 * up((sway1 * later * 13 + player1 * 4) / 1200)", "speed": "swell * (0.35 + 0.5 * velocity)", "force": 0.4, "bright": "0.6 + 0.3 * velocity"},
+      {"name": "back", "part": "bow", "hz": "hz * 0.5 * up((sway2 * later * 11 + player2 * 4) / 1200)", "speed": "swell * (0.3 + 0.5 * velocity)", "force": 0.5, "bright": "0.55 + 0.3 * velocity"},
       {"name": "others", "part": "stack", "shape": "saw", "hz": "hz * 0.5 * up(sway1 * later * 6 / 1200)", "voices": 7, "spread": 16, "width": 1},
-      {"name": "bright", "part": "value", "value": "(800 + 2400 * velocity) * (0.5 + 0.5 * swell) * up((pitch - 60) / 40)"},
-      {"name": "left_hall", "part": "filter", "shape": "low", "input": "others.left * swell * swell * 0.35 + front * 0.75 + back * 0.25", "hz": "bright", "resonance": 0},
-      {"name": "right_hall", "part": "filter", "shape": "low", "input": "others.right * swell * swell * 0.35 + back * 0.75 + front * 0.25", "hz": "bright", "resonance": 0}
+      {"name": "bright", "part": "value", "value": "(1000 + 3000 * velocity) * (0.5 + 0.5 * swell) * up((pitch - 60) / 40)"},
+      {"name": "left_hall", "part": "filter", "shape": "low", "input": "others.left * swell * 0.5 + front * 0.75 + back * 0.25", "hz": "bright", "resonance": 0},
+      {"name": "right_hall", "part": "filter", "shape": "low", "input": "others.right * swell * 0.5 + back * 0.75 + front * 0.25", "hz": "bright", "resonance": 0}
     ],
-    "out": "(left_hall * (0.4 + 0.6 * velocity)) * 0.626",
-    "right": "(right_hall * (0.4 + 0.6 * velocity)) * 0.626"
+    "out": "(left_hall * velocity ^ 1.3) * 0.712",
+    "right": "(right_hall * velocity ^ 1.3) * 0.712"
   },
   {
     "name": "Short strings",

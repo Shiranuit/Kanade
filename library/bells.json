@@ -14,8 +14,8 @@
       {"name": "deep", "part": "wave", "shape": "sine", "hz": "hz * 0.5", "turn": 0},
       {"name": "fade", "part": "envelope", "attack": 0.02, "decay": 7, "sustain": 0, "release": 4}
     ],
-    "out": "((metal + twin * 0.35 + deep * fade * 0.07) * (0.3 + 0.7 * velocity)) * 0.667",
-    "right": "((twin + metal * 0.35 + deep * fade * 0.07) * (0.3 + 0.7 * velocity)) * 0.667"
+    "out": "((metal + twin * 0.35 + deep * fade * 0.07) * velocity ^ 1.4) * 0.839",
+    "right": "((twin + metal * 0.35 + deep * fade * 0.07) * velocity ^ 1.4) * 0.839"
   },
   {
     "name": "Small bells",
@@ -30,8 +30,8 @@
       {"name": "metal", "part": "metal", "shape": "bell", "input": "touch", "hz": "hz * 2", "ring": "2.5 * up((72 - pitch) / 30)", "bright": 0.75},
       {"name": "twin", "part": "metal", "shape": "bell", "input": "touch", "hz": "hz * 2 * 1.0016", "ring": "2.5 * up((72 - pitch) / 30)", "bright": 0.75}
     ],
-    "out": "((metal + twin * 0.35) * (0.3 + 0.7 * velocity)) * 1.02",
-    "right": "((twin + metal * 0.35) * (0.3 + 0.7 * velocity)) * 1.02"
+    "out": "((metal + twin * 0.35) * velocity ^ 1.4) * 1.29",
+    "right": "((twin + metal * 0.35) * velocity ^ 1.4) * 1.29"
   },
   {
     "name": "Church bell",
@@ -46,8 +46,8 @@
       {"name": "metal", "part": "metal", "shape": "bell", "input": "touch", "hz": "hz", "ring": 9, "bright": 0.6},
       {"name": "twin", "part": "metal", "shape": "bell", "input": "touch", "hz": "hz * 1.0016", "ring": 9, "bright": 0.6}
     ],
-    "out": "((metal + twin * 0.35) * (0.3 + 0.7 * velocity)) * 0.786",
-    "right": "((twin + metal * 0.35) * (0.3 + 0.7 * velocity)) * 0.786"
+    "out": "((metal + twin * 0.35) * velocity ^ 1.4) * 0.989",
+    "right": "((twin + metal * 0.35) * velocity ^ 1.4) * 0.989"
   },
   {
     "name": "Singing bowl",
@@ -98,15 +98,15 @@
       {"name": "hiss", "part": "noise"},
       {"name": "mallet", "part": "envelope", "attack": 0.0005, "decay": 0.006, "sustain": 0, "release": 0.02},
       {"name": "touch", "part": "filter", "shape": "low", "input": "hiss * mallet", "hz": "1100 + 2600 * velocity", "resonance": 0},
-      {"name": "metal", "part": "metal", "shape": "bar", "input": "touch", "hz": "hz", "ring": "4 * up((60 - pitch) / 40)", "bright": 0.22},
-      {"name": "twin", "part": "metal", "shape": "bar", "input": "touch", "hz": "hz * 1.0016", "ring": "4 * up((60 - pitch) / 40)", "bright": 0.22},
+      {"name": "metal", "part": "metal", "shape": "tuned", "input": "touch", "hz": "hz", "ring": "4 * up((60 - pitch) / 40)", "bright": 0.22},
+      {"name": "twin", "part": "metal", "shape": "tuned", "input": "touch", "hz": "hz * 1.0016", "ring": "4 * up((60 - pitch) / 40)", "bright": 0.22},
       {"name": "lids", "part": "wave", "shape": "sine", "hz": "turning", "turn": 0},
       {"name": "pure", "part": "wave", "shape": "sine", "hz": "hz", "turn": 0},
       {"name": "fade", "part": "envelope", "attack": 0.002, "decay": 3, "sustain": 0, "release": 0.5},
       {"name": "hand", "part": "envelope", "attack": 0.001, "decay": 0.1, "sustain": 1, "release": 0.5}
     ],
-    "out": "((metal + twin * 0.35 + pure * fade * 0.12) * (0.8 + lids * 0.2) * hand * (0.3 + 0.7 * velocity)) * 1.51",
-    "right": "((twin + metal * 0.35 + pure * fade * 0.12) * (0.8 + lids * 0.2) * hand * (0.3 + 0.7 * velocity)) * 1.51"
+    "out": "((metal + twin * 0.35 + pure * fade * 0.12) * (0.8 + lids * 0.2) * hand * velocity ^ 1.4) * 1.96",
+    "right": "((twin + metal * 0.35 + pure * fade * 0.12) * (0.8 + lids * 0.2) * hand * velocity ^ 1.4) * 1.96"
   },
   {
     "name": "Marimba",
@@ -116,15 +116,15 @@
     "knobs": [],
     "parts": [
       {"name": "hiss", "part": "noise"},
-      {"name": "mallet", "part": "envelope", "attack": 0.0005, "decay": 0.005, "sustain": 0, "release": 0.02},
-      {"name": "touch", "part": "filter", "shape": "low", "input": "hiss * mallet", "hz": "900 + 2600 * velocity", "resonance": 0},
-      {"name": "metal", "part": "metal", "shape": "bar", "input": "touch", "hz": "hz", "ring": "0.55 * up((60 - pitch) / 24)", "bright": 0.18},
-      {"name": "twin", "part": "metal", "shape": "bar", "input": "touch", "hz": "hz * 1.0016", "ring": "0.55 * up((60 - pitch) / 24)", "bright": 0.18},
+      {"name": "mallet", "part": "envelope", "attack": 0.0005, "decay": 0.0015, "sustain": 0, "release": 0.02},
+      {"name": "touch", "part": "filter", "shape": "low", "input": "hiss * mallet", "hz": "3000 + 9000 * velocity", "resonance": 0},
+      {"name": "metal", "part": "metal", "shape": "tuned", "input": "touch", "hz": "hz", "ring": "2.2 * up((60 - pitch) / 20)", "bright": 0.3},
+      {"name": "twin", "part": "metal", "shape": "tuned", "input": "touch", "hz": "hz * 1.0016", "ring": "2.2 * up((60 - pitch) / 20)", "bright": 0.3},
       {"name": "tube", "part": "wave", "shape": "sine", "hz": "hz", "turn": 0},
-      {"name": "fade", "part": "envelope", "attack": 0.002, "decay": 0.35, "sustain": 0, "release": 0.2}
+      {"name": "fade", "part": "envelope", "attack": 0.002, "decay": 1.2, "sustain": 0, "release": 0.8}
     ],
-    "out": "((metal + twin * 0.35 + tube * fade * 0.18) * (0.3 + 0.7 * velocity)) * 3.04",
-    "right": "((twin + metal * 0.35 + tube * fade * 0.18) * (0.3 + 0.7 * velocity)) * 3.04"
+    "out": "((metal + twin * 0.35 + tube * fade * 0.18) * velocity ^ 1.4) * 2.14",
+    "right": "((twin + metal * 0.35 + tube * fade * 0.18) * velocity ^ 1.4) * 2.14"
   },
   {
     "name": "Xylophone",
@@ -136,10 +136,10 @@
       {"name": "hiss", "part": "noise"},
       {"name": "mallet", "part": "envelope", "attack": 0.0005, "decay": 0.0015, "sustain": 0, "release": 0.02},
       {"name": "touch", "part": "filter", "shape": "low", "input": "hiss * mallet", "hz": 9000, "resonance": 0},
-      {"name": "metal", "part": "metal", "shape": "bar", "input": "touch", "hz": "hz", "ring": "0.22 * up((72 - pitch) / 30)", "bright": 0.7},
-      {"name": "twin", "part": "metal", "shape": "bar", "input": "touch", "hz": "hz * 1.0016", "ring": "0.22 * up((72 - pitch) / 30)", "bright": 0.7}
+      {"name": "metal", "part": "metal", "shape": "xylo", "input": "touch", "hz": "hz", "ring": "0.7 * up((72 - pitch) / 30)", "bright": 0.7},
+      {"name": "twin", "part": "metal", "shape": "xylo", "input": "touch", "hz": "hz * 1.0016", "ring": "0.7 * up((72 - pitch) / 30)", "bright": 0.7}
     ],
-    "out": "((metal + twin * 0.35) * (0.3 + 0.7 * velocity)) * 4.51",
-    "right": "((twin + metal * 0.35) * (0.3 + 0.7 * velocity)) * 4.51"
+    "out": "((metal + twin * 0.35) * velocity ^ 1.4) * 3.98",
+    "right": "((twin + metal * 0.35) * velocity ^ 1.4) * 3.98"
   }
 ]

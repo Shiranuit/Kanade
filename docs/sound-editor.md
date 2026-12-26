@@ -26,10 +26,23 @@ Then press *Hold* and a key at the bottom. The note goes on while you work.
 | Drag a value sideways | Change it, with Shift more finely |
 | Click a value | Type a number, or a [calculation](scripts.md#sounds-of-your-own) such as `hz * 2` |
 | Double-click a title | Rename the box |
-| Shift+drag | Choose several. Drag, copy (Ctrl+D) or delete them together |
-| Wheel, drag the canvas | Larger or smaller, move around |
+| Drag over the canvas | Choose all boxes in the frame, with Shift more of them |
+| Shift+click | Add a box to the choice, or take it out |
+| Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut and paste boxes with the wires between them, also **into another sound** |
+| Ctrl+D, Delete, Ctrl+A | Duplicate, remove, choose all |
+| Wheel, drag with the right or middle button | Larger or smaller, move around |
 
 Drop a recording from the browser on the canvas, and it becomes a box that plays it.
+
+## Change a copy
+
+What you change belongs to your track. The sound in the browser stays as it is.
+
+- *Duplicate* at the top makes a second track with the same sound, to try something without touching the first. A right-click on any track offers it too, for every kind of instrument.
+- A right-click on a ready-made sound offers *Change a copy of it...*.
+- *Keep...* puts your version into the browser.
+
+Boxes pasted into another sound keep the wires between them. Wires that came from boxes left behind are taken out, because a box of the same name may be something else there.
 
 ## What the boxes do
 

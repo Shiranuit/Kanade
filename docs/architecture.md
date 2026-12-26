@@ -45,6 +45,10 @@ cargo run -p kanade-vst2 --example probe -- "C:/Program Files/VstPlugins/Plugin.
 
 The VST2 part was written from publicly known facts about the interface, and contains nothing from Steinberg's kit.
 
+To hear how a ready-made sound compares with a real one, `cargo run -p kanade-studio --example notes` writes single notes of it, at any key and strength, to be measured beside recordings.
+
+Patches are not walked through as a graph while they play. Each is turned once into a short list of steps in the right order, which work on 32 samples at a time. The boxes themselves are Rust; extensions are turned into machine code.
+
 ## The icon
 
 `assets/kanade.svg` is the original: a K made of a string that swings, and the sound leaving it. The `.ico`, `.icns` and `.png` files beside it are drawn from it. After a change, draw them again.

@@ -617,7 +617,7 @@ pub struct Sound {
     pub ready: Option<String>,
     /// For kind patch: {name, voices, knobs: [{name, value, low, high}], parts: [{name, part, ...}], out, right?}. Every input is a number or a formula over the names of parts and knobs and `hz`, `pitch`, `velocity` (0-1), `gate`, `beat`, `bpm`, `time`; functions sin cos tanh abs sqrt floor fract db up note min max clamp mix.
     /// Parts, with what each takes: wave {shape sine|triangle|saw|square, hz, turn}; stack {shape, hz, voices, spread, width}: many waves side by side; table {table bright|organ|voice|glass|reed|hollow, hz, place 0-1}; noise; random {hz}; envelope {attack, decay, sustain, release};
-    /// string {input, hz, ring, bright, stiff}: give `input` a short noise to pluck it; bow {hz, speed, force, bright}; pipe {shape open|closed, hz, breath, bright, air}; metal {shape bar|bell|bowl|plate|gong|drum, input, hz, ring, bright}; recording {file, speed, begin, again}; grains {file, place, speed, size, many, scatter, width};
+    /// string {input, hz, ring, bright, stiff}: give `input` a short noise to pluck it; bow {hz, speed, force, bright}; pipe {shape open|closed, hz, breath, bright, air}; metal {shape bar|bell|bowl|plate|gong|drum|tuned|xylo, input, hz, ring, bright}; recording {file, speed, begin, again}; grains {file, place, speed, size, many, scatter, width};
     /// filter {shape low|high|band, input, hz, resonance}; vowel {input, place 0-4, size}; delay {input, seconds, feedback, damping, longest}; slow {input, seconds}; level {input, attack, release}; value {value}; extension {extension, inputs}. stack, recording and grains also give `name.left` and `name.right`. Ready-made ones to learn from: sounds_find, then patch_look.
     pub patch: Option<Map<String, Value>>,
 }
@@ -707,6 +707,12 @@ pub struct TrackChange {
     pub wheel: Option<f32>,
     /// Another instrument in place of the present one. Notes, level and effects stay.
     pub sound: Option<Sound>,
+    /// Make a second track like it, with the same sound and effects, and leave this one alone. Everything else given here is then for the copy.
+    #[serde(default)]
+    pub copy: bool,
+    /// With `copy`: also what is placed on it.
+    #[serde(default)]
+    pub with_parts: bool,
     /// Remove it, with what is placed on it and patterns used nowhere else.
     #[serde(default)]
     pub remove: bool,
@@ -1508,6 +1514,8 @@ pub enum Do {
     Connect,
     /// Takes the wire away again. Give `from`, `box`, `socket`.
     Cut,
+    /// Copies of `boxes`, or of all, with the wires between them. From this sound, or give `track`, `effect` or `ready`.
+    Copy,
     /// Give `box`.
     Remove,
     /// Give `box` and `name`.
@@ -1545,10 +1553,26 @@ pub struct Step {
     pub how: Option<How>,
     /// Place in the editor. Boxes find one by themselves.
     pub at: Option<[f32; 2]>,
+    /// For copy: the names of boxes and knobs.
+    #[serde(default)]
+    pub boxes: Vec<String>,
+    /// For copy: another track, whose boxes are meant...
+    pub track: Option<Which>,
+    /// ...or the number of an effect made of boxes...
+    pub effect: Option<Id>,
+    /// ...or the name of a ready-made sound or effect.
+    pub ready: Option<String>,
 }
 
 impl Step {
-    fn run(self, x: &mut kanade_core::Patch) -> Result<Option<String>> {
+    /// The other sound that boxes are copied from.
+    fn other(&self, s: &Studio, p: &Project) -> Result<Option<kanade_core::Patch>> {
+        if !matches!(self.r#do, Do::Copy) { return Ok(None) }
+        if let Some(n) = &self.ready { return s.ready_named(n, false).or_else(|e| s.ready_named(n, true).map_err(|_| e)).map(|r| Some(r.patch)) }
+        if self.track.is_none() && self.effect.is_none() { return Ok(None) }
+        Ok(Some(crate::ready::patch_of(p, boxes_of(p, self.track.as_ref(), self.effect)?)?.0.clone()))
+    }
+    fn run(self, x: &mut kanade_core::Patch, other: Option<kanade_core::Patch>, effect: bool) -> Result<Option<String>> {
         use kanade_core::graph::{Join, OUT};
         let need = |v: Option<String>, what: &str| v.ok_or_else(|| Error(format!("Give `{what}`")));
         let it = self.r#box.map(|b| if b == "out" && !x.boxes().any(|n| n == "out") { OUT.to_owned() } else { b });
@@ -1567,6 +1591,16 @@ impl Step {
             }
             Do::Set => { let n = need(it, "box")?; if self.values.is_none() { return fail("Give `values`") } values(x, &n, self.values)? }
             Do::Connect => x.connect(&need(self.from, "from")?, &need(it, "box")?, &need(self.socket, "socket")?, match self.how.unwrap_or_default() { How::Instead => Join::Instead, How::Add => Join::Add, How::Multiply => Join::Multiply })?,
+            Do::Copy => {
+                let from = other.as_ref().unwrap_or(x);
+                let which: Vec<String> = if self.boxes.is_empty() { from.boxes().map(str::to_owned).collect() } else { self.boxes };
+                if let Some(n) = which.iter().find(|n| !from.boxes().any(|b| b == **n)) { return fail(format!("{} has no box \"{n}\". It has: {}", from.name, from.boxes().collect::<Vec<_>>().join(", "))) }
+                let mut piece = from.piece(&which);
+                // They find places that are free by themselves.
+                piece.places.clear();
+                let names = x.insert(&piece, [0.0; 2], other.is_none(), effect);
+                said = Some(format!("Copied {}", names.iter().map(|(a, b)| if a == b { a.clone() } else { format!("{a} as {b}") }).collect::<Vec<_>>().join(", ")));
+            }
             Do::Cut => x.cut(&need(self.from, "from")?, &need(it, "box")?, &need(self.socket, "socket")?)?,
             Do::Remove => x.remove(&need(it, "box")?)?,
             Do::Rename => x.rename(&need(it, "box")?, &need(self.name, "name")?)?,
@@ -2130,13 +2164,15 @@ impl Server {
         .await
     }
 
-    #[tool(description = "Change a track: name, level, pan, mute, solo, colour, place, sends, output, the settings of its instrument or another instrument; or remove it")]
+    #[tool(description = "Change a track: name, level, pan, mute, solo, colour, place, sends, output, the settings of its instrument or another instrument; or `copy` it, to try something without touching it; or remove it")]
     async fn track_change(&self, Parameters(a): Parameters<TrackChange>, call: Call) -> Out {
         self.run(call, move |s, by| {
             let is_plugin = matches!(&a.sound, Some(Sound { kind: Kind::Plugin, .. }));
             let sound = a.sound.as_ref().map(|x| sound_from(s, x)).transpose()?;
-            let t = s.edit(a.song, by, if a.remove { "Remove a track" } else { "Change a track" }, |p| {
-                let id = track(p, &a.track)?;
+            if a.copy && a.remove { return fail("Give either `copy` or `remove`") }
+            let t = s.edit(a.song, by, if a.remove { "Remove a track" } else if a.copy { "Copy a track" } else { "Change a track" }, |p| {
+                let mut id = track(p, &a.track)?;
+                if a.copy { id = p.copy_track(id, a.with_parts)? }
                 if a.remove {
                     return p.remove_track(id).map(|_| "Removed".to_owned());
                 }
@@ -3664,6 +3700,7 @@ impl Server {
         self.run(call, move |s, by| {
             let p = s.song(a.song)?.project();
             let owner = boxes_of(&p, a.track.as_ref(), a.effect)?;
+            let others = a.steps.iter().map(|x| x.other(s, &p)).collect::<Result<Vec<_>>>()?;
             let done = s.edit(a.song, by, "Change boxes", |p| {
                 if let Some(b) = a.begin {
                     if a.effect.is_some() { return fail("`begin` is for the sound of a track") }
@@ -3677,7 +3714,7 @@ impl Server {
                 }
                 let (x, effect) = crate::ready::patch_mut(p, owner)?;
                 let mut said = vec![];
-                for (i, step) in a.steps.into_iter().enumerate() { if let Some(t) = step.run(x).map_err(|e| Error(format!("Step {}: {e}", i + 1)))? { said.push(t) } }
+                for (i, (step, other)) in a.steps.into_iter().zip(others).enumerate() { if let Some(t) = step.run(x, other, effect).map_err(|e| Error(format!("Step {}: {e}", i + 1)))? { said.push(t) } }
                 x.program(effect)?;
                 Ok(said)
             })?;
