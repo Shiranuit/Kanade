@@ -130,7 +130,9 @@ impl Player {
         let rate = config.sample_rate;
         let device = device.description().map(|d| d.name().to_string()).unwrap_or_else(|_| "Default output".into());
         let keeper = Keeper::new(&shared, rate);
-        Ok(Self { _stream: stream, commands, old, keeper, builder: Builder::new(rate, host, false), shared, rate, device, latency: 0 })
+        let mut builder = Builder::new(rate, host, false);
+        builder.library.cores = wanted.cores;
+        Ok(Self { _stream: stream, commands, old, keeper, builder, shared, rate, device, latency: 0 })
     }
 
     fn start(device: &cpal::Device, format: cpal::SampleFormat, config: cpal::StreamConfig, cores: usize) -> Result<Started> {

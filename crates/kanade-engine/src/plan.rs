@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Weak};
 
+use kanade_core::patch::PartKind;
 use kanade_core::{Clip, Clock, Content, Curve, EffectKind, GAP, Id, Instrument, Note, PluginRef, Project, Result, Source, Target, Track, midi};
 
 use crate::dsp::DelayLine;
@@ -499,6 +500,13 @@ impl Builder {
             // A recording's own effects sleep with the track it lies on.
             sleeps(t.id) || t.output.is_some_and(|o| sleeps(o) && p.clips.iter().any(|c| c.id == t.id))
         }).map(|t| t.id).collect();
+        let there = |id: Id| !asleep.contains(&id);
+        let instruments = p.tracks.iter().filter(|t| there(t.id)).filter_map(|t| t.instrument()).flat_map(|i| match &**i {
+            Instrument::Sampler { zones, .. } => zones.iter().map(|z| &z.path).collect(),
+            Instrument::Patch(x) => x.parts.iter().filter_map(|q| if let PartKind::Recording { file, .. } | PartKind::Grains { file, .. } = &q.kind { Some(file).filter(|f| !f.as_os_str().is_empty()) } else { None }).collect(),
+            _ => vec![],
+        });
+        self.library.fetch(instruments.chain(p.clips.iter().filter(|c| !c.mute && there(c.track)).filter_map(|c| if let Content::Audio { path, .. } = &c.content { Some(path) } else { None })));
         let rate = self.library.rate as f64;
         let clock = p.clock();
         let at = |beat: f64| (clock.seconds(beat) * rate).round() as i64;

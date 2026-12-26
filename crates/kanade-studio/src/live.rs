@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use kanade_core::{Author, Content, Error, Id, Project, Result, Song, TempoPoint, fail, file};
+use kanade_engine::sample::Loading;
 use kanade_engine::{Change, Cue, Player, Recorder, Sample, Shared, Stage};
 use kanade_plugins::Plugins;
 
@@ -41,6 +42,8 @@ pub struct Status {
     pub awake: Vec<Id>,
     /// The song has needed much of the computer.
     pub heavy: bool,
+    /// How many recordings are ready, and how many the song still waits for in all. It begins to play after that.
+    pub loading: Option<(usize, usize)>,
     /// The scene that is on, or comes next.
     pub scene: Option<Id>,
     /// The run of scenes that plays, and how many beats of it are over.
@@ -119,14 +122,16 @@ pub struct Live {
     shared: Arc<Mutex<Option<Arc<Shared>>>>,
     /// Another version is heard, so its plugins say nothing about the song.
     away: Arc<AtomicBool>,
+    loading: Arc<Mutex<Arc<Loading>>>,
 }
 
 impl Live {
     pub(crate) fn start(song: Arc<Song>, shelf: Arc<Shelf>, kept: Arc<Kept>) -> Arc<Self> {
         let (send, inbox) = mpsc::channel();
-        let live = Arc::new(Self { send: Mutex::new(send), plugins: Plugins::default(), status: Arc::default(), shared: Arc::default(), away: Arc::default() });
+        let live = Arc::new(Self { send: Mutex::new(send), plugins: Plugins::default(), status: Arc::default(), shared: Arc::default(), away: Arc::default(), loading: Arc::default() });
         let (plugins, status, shared, away) = (live.plugins.clone(), live.status.clone(), live.shared.clone(), live.away.clone());
-        std::thread::spawn(move || run(&song, &inbox, &plugins, &status, &shared, &shelf, &kept, &away));
+        let loading = live.loading.clone();
+        std::thread::spawn(move || run(&song, &inbox, &plugins, &status, &shared, &shelf, &kept, &away, &loading));
         live
     }
 
@@ -201,7 +206,10 @@ impl Live {
         answer.recv_timeout(Duration::from_secs(30)).map_err(|_| Error("The recording could not be ended".into()))?
     }
     pub fn status(&self) -> Status {
-        lock(&self.status).clone()
+        let mut s = lock(&self.status).clone();
+        let l = lock(&self.loading);
+        s.loading = Some((l.done.load(Relaxed), l.all.load(Relaxed))).filter(|l| l.1 > 0);
+        s
     }
     pub fn shared(&self) -> Option<Arc<Shared>> {
         lock(&self.shared).clone()
@@ -316,13 +324,14 @@ fn staging(p: &Project, run: Id, rate: u32) -> Option<Stage> {
     Some(Stage::new(p.scene_gains(first.scene).ok()?, changes, Some(samples(last, at))))
 }
 
-fn run(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status: &Mutex<Status>, shared: &Mutex<Option<Arc<Shared>>>, shelf: &Shelf, kept: &Kept, away: &AtomicBool) {
+fn run(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status: &Mutex<Status>, shared: &Mutex<Option<Arc<Shared>>>, shelf: &Shelf, kept: &Kept, away: &AtomicBool, loading: &Mutex<Arc<Loading>>) {
     let mut beat = 0.0;
     loop {
         let wanted = shelf.sound();
         match Player::open(Box::new(plugins.clone()), &wanted) {
             Ok(player) => {
                 *lock(shared) = Some(player.shared.clone());
+                *lock(loading) = player.builder.library.loading.clone();
                 {
                     let mut s = lock(status);
                     (s.device, s.rate) = (player.device.clone(), player.rate);

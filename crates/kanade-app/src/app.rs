@@ -1112,6 +1112,11 @@ impl App {
         }
         if let Some(s) = s {
             for x in s.status.problems.iter().take(3) { show(x, WARM); }
+            if let Some((done, all)) = s.status.loading {
+                let r = show(&format!("Getting recordings ready, {done} of {all}. The song can play after that"), t.accent);
+                flat(&p, Rect::from_min_size(pos2(r.left() + 10.0, r.bottom() - 4.0), vec2((r.width() - 20.0) * done as f32 / all as f32, 2.0)), 1.0, t.accent);
+                self.ctx.request_repaint_after(Duration::from_millis(100));
+            }
         }
         if !self.toasts.is_empty() || !self.busy.is_empty() || !jobs.is_empty() { self.ctx.request_repaint_after(Duration::from_millis(200)) }
     }

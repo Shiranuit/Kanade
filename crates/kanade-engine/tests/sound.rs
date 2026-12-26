@@ -514,3 +514,43 @@ fn a_moving_note_can_be_entered_midway_and_edited_while_it_sounds() {
     }
     for at in [0.05, 0.3, 0.9] { near(pitch(&l, at), 5.0, 0.03, "D5 all along") }
 }
+
+/// Recordings at other rates keep their pitch, their level and their length.
+#[test]
+fn recordings_are_brought_to_the_engines_rate() {
+    for (from, to) in [(44100, 48000), (48000, 44100), (44100, 96000), (96000, 48000), (22257, 48000)] {
+        let wave = |rate: u32, n: usize| -> Vec<f32> { (0..n).map(|i| (i as f64 * 1000.0 / rate as f64 * std::f64::consts::TAU).sin() as f32 * 0.5).collect() };
+        let new = kanade_engine::sample::resample(&wave(from, from as usize), from, to);
+        assert_eq!(new.len(), to as usize, "{from} to {to}");
+        // Its ends are cut off sharply, which rings a little.
+        let (a, b) = (2000, to as usize - 2000);
+        let far = new[a..b].iter().zip(&wave(to, to as usize)[a..b]).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+        assert!(far < 1e-4, "{from} to {to}: {far} apart");
+    }
+}
+
+/// Many recordings are read at once, and one that is missing stops none of the others.
+#[test]
+fn many_recordings_are_read_at_once() {
+    let dir = std::env::temp_dir().join(format!("kanade-many-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut files: Vec<std::path::PathBuf> = (0..12).map(|i| {
+        let f = dir.join(format!("{i}.sound"));
+        let mut w = kanade_engine::reel::Writer::new(&f, 44100).unwrap();
+        let x = vec![(i + 1) as f32 * 0.05; 4410];
+        w.push([&x, &x]).unwrap();
+        w.finish().unwrap();
+        f
+    }).collect();
+    files.insert(5, dir.join("missing.wav"));
+    let mut l = kanade_engine::Library::new(48000);
+    l.fetch(files.iter());
+    assert_eq!(l.loading.done.load(std::sync::atomic::Ordering::Relaxed), 13);
+    for (i, f) in files.iter().enumerate() {
+        if i == 5 { assert!(l.sample(f).is_err()); continue }
+        let s = l.sample(f).unwrap();
+        let n = if i > 5 { i } else { i + 1 };
+        assert!(s.rate == 48000 && s.len() == 4800 && (s.left[2400] - n as f32 * 0.05).abs() < 1e-3, "{i}: {}", s.left[2400]);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

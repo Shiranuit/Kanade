@@ -1,7 +1,8 @@
 //! Recordings: reading files and bringing them to the engine's rate.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::SystemTime;
 
@@ -104,44 +105,87 @@ impl Sample {
     }
 }
 
-/// Changes the sample rate with a windowed-sinc filter (about 90 dB clean).
-pub fn resample(x: &[f32], from: u32, to: u32) -> Vec<f32> {
-    const HALF: usize = 24;
-    const PHASES: usize = 512;
-    let ratio = to as f64 / from as f64;
-    let cutoff = ratio.min(1.0) * 0.97;
-    // Going down needs a wider filter to keep the removed treble from folding back.
-    let half = (HALF as f64 / ratio.min(1.0)).ceil() as usize;
-    let bessel = |x: f64| (1..25).fold((1.0, 1.0), |(sum, term): (f64, f64), k| { let t = term * (x / 2.0 / k as f64).powi(2); (sum + t, t) }).0;
-    let table: Vec<f32> = (0..=PHASES)
-        .flat_map(|p| {
-            (0..2 * half).map(move |i| (p, i))
-        })
-        .map(|(p, i)| {
-            let t = i as f64 - (half as f64 - 1.0) - p as f64 / PHASES as f64;
+/// The filters to go from one rate to another. Each new sample lies `down / up` old ones after the last, so there are only
+/// `up` places between two old samples, and a filter of `2 * half` numbers for each.
+struct Steps {
+    up: usize,
+    down: usize,
+    half: usize,
+    table: Vec<f32>,
+}
+
+impl Steps {
+    fn new(from: u32, to: u32) -> Self {
+        const HALF: usize = 24;
+        let (mut a, mut b) = (from.max(1), to.max(1));
+        while b != 0 { (a, b) = (b, a % b) }
+        let (up, down) = ((to.max(1) / a) as usize, (from.max(1) / a) as usize);
+        let ratio = up as f64 / down as f64;
+        let cutoff = ratio.min(1.0) * 0.97;
+        // Going down needs a wider filter to keep the removed treble from folding back. In eights, as they are worked out.
+        let half = ((HALF as f64 / ratio.min(1.0)).ceil() as usize).next_multiple_of(4);
+        let bessel = |x: f64| (1..25).fold((1.0, 1.0), |(sum, term): (f64, f64), k| { let t = term * (x / 2.0 / k as f64).powi(2); (sum + t, t) }).0;
+        let whole = bessel(9.0);
+        let table = (0..up).flat_map(|p| (0..2 * half).map(move |i| (p, i))).map(|(p, i)| {
+            let t = i as f64 - (half as f64 - 1.0) - p as f64 / up as f64;
             let sinc = if t.abs() < 1e-9 { cutoff } else { (std::f64::consts::PI * t * cutoff).sin() / (std::f64::consts::PI * t) };
             let w = (1.0 - (t / half as f64).powi(2)).max(0.0).sqrt();
-            (sinc * bessel(9.0 * w) / bessel(9.0)) as f32
-        })
-        .collect();
-    let out = (x.len() as f64 * ratio).ceil() as usize;
-    (0..out)
-        .map(|n| {
-            let pos = n as f64 / ratio;
-            let base = pos.floor() as isize;
-            let phase = (pos - base as f64) * PHASES as f64;
-            let (p, f) = (phase as usize, phase.fract() as f32);
-            let (a, b) = (&table[p * 2 * half..(p + 1) * 2 * half], &table[(p + 1).min(PHASES) * 2 * half..][..2 * half]);
-            let first = base - (half as isize - 1);
-            let mut sum = 0.0;
-            for i in 0..2 * half {
-                if let Some(v) = usize::try_from(first + i as isize).ok().and_then(|k| x.get(k)) {
-                    sum += v * (a[i] + (b[i] - a[i]) * f);
-                }
-            }
-            sum
-        })
-        .collect()
+            (sinc * bessel(9.0 * w) / whole) as f32
+        }).collect();
+        Self { up, down, half, table }
+    }
+    /// Made once for each pair of rates, as an instrument may have hundreds of recordings.
+    fn of(from: u32, to: u32) -> Arc<Self> {
+        static MADE: LazyLock<Mutex<HashMap<(u32, u32), Arc<Steps>>>> = LazyLock::new(Mutex::default);
+        let look = || MADE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(s) = look().get(&(from, to)) { return s.clone() }
+        let new = Arc::new(Self::new(from, to));
+        // Rates that have little in common need a large table, which is not worth keeping.
+        if new.table.len() < 1 << 22 { look().insert((from, to), new.clone()); }
+        new
+    }
+    /// `x` has silence on both sides, as far as the filters reach.
+    #[inline(always)]
+    fn run(&self, x: &[f32], out: &mut [f32]) {
+        let (wide, mut base, mut place) = (2 * self.half, 1, 0);
+        for out in out {
+            let (Some(x), Some(a)) = (x.get(base..base + wide), self.table.get(place * wide..(place + 1) * wide)) else { break };
+            let mut sum = [0.0f32; 8];
+            for (x, a) in x.as_chunks::<8>().0.iter().zip(a.as_chunks::<8>().0) { for i in 0..8 { sum[i] += x[i] * a[i] } }
+            *out = sum.iter().sum();
+            place += self.down;
+            base += place / self.up;
+            place %= self.up;
+        }
+    }
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    fn run_wide(&self, x: &[f32], out: &mut [f32]) {
+        self.run(x, out)
+    }
+}
+
+/// Changes the sample rate with a windowed-sinc filter (about 90 dB clean).
+pub fn resample(x: &[f32], from: u32, to: u32) -> Vec<f32> {
+    let steps = Steps::of(from, to);
+    let mut long = vec![0.0; x.len() + 2 * steps.half + 2];
+    long[steps.half..][..x.len()].copy_from_slice(x);
+    let mut out = vec![0.0; (x.len() * steps.up).div_ceil(steps.down)];
+    #[cfg(target_arch = "x86_64")]
+    if is_x86_feature_detected!("avx2") {
+        // SAFETY: the processor was asked whether it can.
+        unsafe { steps.run_wide(&long, &mut out) };
+        return out;
+    }
+    steps.run(&long, &mut out);
+    out
+}
+
+/// How many recordings are being made ready, and how many of them are.
+#[derive(Debug, Default)]
+pub struct Loading {
+    pub done: AtomicUsize,
+    pub all: AtomicUsize,
 }
 
 type Known<T> = Mutex<HashMap<(PathBuf, u32, Option<SystemTime>), Weak<T>>>;
@@ -163,6 +207,9 @@ fn shared<T>(known: &Known<T>, path: &Path, rate: u32, load: impl FnOnce() -> Re
 /// Recordings and sound fonts already loaded, at one rate. They stay loaded, so nothing is freed while playing.
 pub struct Library {
     pub rate: u32,
+    /// How many files are read at once.
+    pub cores: usize,
+    pub loading: Arc<Loading>,
     samples: HashMap<PathBuf, Arc<Sample>>,
     reversed: HashMap<PathBuf, Arc<Sample>>,
     fonts: HashMap<PathBuf, Arc<rustysynth::SoundFont>>,
@@ -170,7 +217,31 @@ pub struct Library {
 
 impl Library {
     pub fn new(rate: u32) -> Self {
-        Self { rate, samples: HashMap::new(), reversed: HashMap::new(), fonts: HashMap::new() }
+        Self { rate, cores: std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 4), loading: Arc::default(), samples: HashMap::new(), reversed: HashMap::new(), fonts: HashMap::new() }
+    }
+    /// Reads many recordings at once. What cannot be read is told by `sample`.
+    pub fn fetch<'a>(&mut self, paths: impl Iterator<Item = &'a PathBuf>) {
+        let mut seen = HashSet::new();
+        let list: Vec<&PathBuf> = paths.filter(|p| !self.samples.contains_key(*p) && seen.insert(*p)).collect();
+        if list.len() < 2 { return }
+        let (rate, next, loading) = (self.rate, AtomicUsize::new(0), self.loading.clone());
+        loading.done.store(0, Relaxed);
+        loading.all.store(list.len(), Relaxed);
+        let work = || {
+            let mut mine = vec![];
+            while let Some(p) = list.get(next.fetch_add(1, Relaxed)) {
+                if let Ok(s) = shared(&SAMPLES, p, rate, || Ok(Sample::read(p)?.at_rate(rate))) { mine.push(((*p).clone(), s)) }
+                loading.done.fetch_add(1, Relaxed);
+            }
+            mine
+        };
+        let found: Vec<_> = std::thread::scope(|s| {
+            let all: Vec<_> = (0..self.cores.clamp(1, list.len())).map(|_| s.spawn(work)).collect();
+            // One that broke down leaves its files to `sample`.
+            all.into_iter().filter_map(|t| t.join().ok()).flatten().collect()
+        });
+        self.samples.extend(found);
+        loading.all.store(0, Relaxed);
     }
     pub fn sample(&mut self, path: &Path) -> Result<Arc<Sample>> {
         if let Some(s) = self.samples.get(path) {
