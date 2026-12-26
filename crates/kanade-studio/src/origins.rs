@@ -105,7 +105,8 @@ impl Studio {
                     Instrument::Sampler { zones, .. } => files.extend(zones.iter().map(|z| (z.path.clone(), What::Recordings, t.id))),
                     Instrument::SoundFont { path, .. } => files.push((path.clone(), What::SoundFont, t.id)),
                     Instrument::Plugin(r) => plugins.push((r.name.clone(), t.id)),
-                    Instrument::Synth(_) | Instrument::Patch(_) => {}
+                    Instrument::Patch(x) => files.extend(x.files().map(|f| (f.clone(), What::Recordings, t.id))),
+                    Instrument::Synth(_) => {}
                 }
             }
             plugins.extend(t.effects.iter().filter_map(|e| if let EffectKind::Plugin(r) = &*e.kind { Some((r.name.clone(), t.id)) } else { None }));
@@ -114,6 +115,7 @@ impl Studio {
             if let Content::Audio { path, .. } = &c.content { files.push((path.clone(), What::Recordings, c.track)) }
             plugins.extend(c.effects().iter().filter_map(|e| if let EffectKind::Plugin(r) = &*e.kind { Some((r.name.clone(), c.track)) } else { None }));
         }
+        for t in &p.tracks { for e in &t.effects { if let EffectKind::Patch(x) = &*e.kind { files.extend(x.files().map(|f| (f.clone(), What::Recordings, t.id))) } } }
         let mut out: Vec<Sourced> = vec![];
         let mut add = |name: String, what: What, folder: Option<PathBuf>, track: Id, origin: Option<Origin>, from: Option<PathBuf>| {
             let x = match out.iter_mut().find(|x| x.what == what && x.origin == origin && x.from == from && (x.folder == folder || origin.is_some()) && what != What::Plugin || x.what == what && x.names[0] == name) {

@@ -23,6 +23,7 @@ mod look;
 mod mixer;
 mod origins;
 mod roll;
+mod nodes;
 mod scripts;
 mod sections;
 mod sound;

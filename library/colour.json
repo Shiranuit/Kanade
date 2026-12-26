@@ -1,0 +1,153 @@
+[
+  {
+    "name": "Old radio",
+    "about": "A voice from a small speaker, with a little dust",
+    "tags": ["old", "story"],
+    "voices": 1,
+    "knobs": [
+      {"name": "drive", "value": 0.35, "low": 0, "high": 1},
+      {"name": "dust", "value": 0.5, "low": 0, "high": 1}
+    ],
+    "parts": [
+      {"name": "hiss", "part": "noise"},
+      {"name": "crackle", "part": "random", "hz": 70},
+      {"name": "thin", "part": "filter", "shape": "high", "input": "input", "hz": 420, "resonance": 0.2},
+      {"name": "small", "part": "filter", "shape": "low", "input": "thin", "hz": 2700, "resonance": 0.35},
+      {"name": "bent", "part": "value", "value": "tanh(small * (1 + drive * 8)) / (1 + drive * 2.2)"}
+    ],
+    "out": "bent + (hiss * 0.004 + max(0, crackle - 0.96) * hiss) * dust",
+    "right": "bent + (hiss * 0.004 + max(0, crackle - 0.96) * hiss) * dust"
+  },
+  {
+    "name": "Underwater",
+    "about": "Everything as it sounds below the surface",
+    "tags": ["water", "dream"],
+    "voices": 1,
+    "knobs": [
+      {"name": "depth", "value": 0.85, "low": 0, "high": 1}
+    ],
+    "parts": [
+      {"name": "slowly", "part": "wave", "shape": "sine", "hz": 0.23, "turn": 0},
+      {"name": "other", "part": "wave", "shape": "sine", "hz": 0.37, "turn": 0},
+      {"name": "depth_now", "part": "slow", "input": "depth", "seconds": 0.15},
+      {"name": "left_water", "part": "filter", "shape": "low", "input": "left", "hz": "9000 * up(-depth_now * 4.6 + slowly * 0.35)", "resonance": 0.25},
+      {"name": "right_water", "part": "filter", "shape": "low", "input": "right", "hz": "9000 * up(-depth_now * 4.6 + other * 0.35)", "resonance": 0.25},
+      {"name": "left_wave", "part": "delay", "input": "left_water", "seconds": "0.012 + slowly * 0.004", "feedback": 0, "damping": 0, "longest": 0.05},
+      {"name": "right_wave", "part": "delay", "input": "right_water", "seconds": "0.012 + other * 0.004", "feedback": 0, "damping": 0, "longest": 0.05}
+    ],
+    "out": "left_water * 0.7 + left_wave * 0.5",
+    "right": "right_water * 0.7 + right_wave * 0.5"
+  },
+  {
+    "name": "Turning speaker",
+    "about": "A horn that turns in its wooden box, as in old organs",
+    "tags": ["old", "sacred", "movement"],
+    "voices": 1,
+    "knobs": [
+      {"name": "speed", "value": 5.8, "low": 0.2, "high": 9}
+    ],
+    "parts": [
+      {"name": "pace", "part": "slow", "input": "speed", "seconds": 0.8},
+      {"name": "turn", "part": "wave", "shape": "sine", "hz": "pace", "turn": 0},
+      {"name": "quarter", "part": "wave", "shape": "sine", "hz": "pace", "turn": 0.25},
+      {"name": "warm", "part": "value", "value": "tanh(input * 1.5) * 0.75"},
+      {"name": "left_horn", "part": "delay", "input": "warm", "seconds": "0.004 + turn * 0.0007", "feedback": 0, "damping": 0, "longest": 0.02},
+      {"name": "right_horn", "part": "delay", "input": "warm", "seconds": "0.004 - turn * 0.0007", "feedback": 0, "damping": 0, "longest": 0.02}
+    ],
+    "out": "left_horn * (0.8 + quarter * 0.25)",
+    "right": "right_horn * (0.8 - quarter * 0.25)"
+  },
+  {
+    "name": "Slow sweep",
+    "about": "A filter that wanders up and down with the music",
+    "tags": ["electronic", "movement"],
+    "voices": 1,
+    "knobs": [
+      {"name": "middle", "value": 1100, "low": 100, "high": 8000},
+      {"name": "width", "value": 1.6, "low": 0, "high": 4},
+      {"name": "beats", "value": 8, "low": 0.5, "high": 64},
+      {"name": "bite", "value": 0.35, "low": 0, "high": 0.95}
+    ],
+    "parts": [
+      {"name": "place", "part": "value", "value": "sin(beat / beats * 2 * pi)"},
+      {"name": "cut", "part": "value", "value": "middle * up(place * width)"},
+      {"name": "left_soft", "part": "filter", "shape": "low", "input": "left", "hz": "cut", "resonance": "bite"},
+      {"name": "right_soft", "part": "filter", "shape": "low", "input": "right", "hz": "cut", "resonance": "bite"}
+    ],
+    "out": "left_soft",
+    "right": "right_soft"
+  },
+  {
+    "name": "Tremolo",
+    "about": "Louder and softer in time with the song",
+    "tags": ["rhythm", "movement", "old"],
+    "voices": 1,
+    "knobs": [
+      {"name": "depth", "value": 0.6, "low": 0, "high": 1},
+      {"name": "times", "value": 2, "low": 0.25, "high": 8},
+      {"name": "sides", "value": 0, "low": 0, "high": 1}
+    ],
+    "parts": [
+      {"name": "swing", "part": "value", "value": "0.5 + 0.5 * cos(beat * times * 2 * pi)"}
+    ],
+    "out": "left * (1 - depth + depth * swing)",
+    "right": "right * (1 - depth + depth * mix(swing, 1 - swing, sides))"
+  },
+  {
+    "name": "Talking filter",
+    "about": "Gives any sound a mouth",
+    "tags": ["funny", "strange", "monster"],
+    "voices": 1,
+    "knobs": [
+      {"name": "amount", "value": 0.8, "low": 0, "high": 1},
+      {"name": "mouth", "value": 1.5, "low": 0, "high": 4},
+      {"name": "movement", "value": 0.6, "low": 0, "high": 1},
+      {"name": "pace", "value": 0.6, "low": 0.05, "high": 8},
+      {"name": "size", "value": 1, "low": 0.5, "high": 2}
+    ],
+    "parts": [
+      {"name": "slowly", "part": "wave", "shape": "sine", "hz": "pace", "turn": 0},
+      {"name": "left_mouth", "part": "vowel", "input": "left", "place": "mouth + slowly * movement * 2", "size": "size"},
+      {"name": "right_mouth", "part": "vowel", "input": "right", "place": "mouth + slowly * movement * 2", "size": "size"}
+    ],
+    "out": "left * (1 - amount) + left_mouth * amount",
+    "right": "right * (1 - amount) + right_mouth * amount"
+  },
+  {
+    "name": "Warm push",
+    "about": "Rounds and thickens a thin sound",
+    "tags": ["warm", "near"],
+    "voices": 1,
+    "knobs": [
+      {"name": "push", "value": 0.4, "low": 0, "high": 1},
+      {"name": "bright", "value": 7000, "low": 500, "high": 18000}
+    ],
+    "parts": [
+      {"name": "left_warm", "part": "extension", "extension": "ladder", "inputs": {"input": "left * (1 + push * 4)", "cut": "bright", "resonance": 0.05, "drive": 1}},
+      {"name": "right_warm", "part": "extension", "extension": "ladder", "inputs": {"input": "right * (1 + push * 4)", "cut": "bright", "resonance": 0.05, "drive": 1}}
+    ],
+    "out": "left * 0.35 + left_warm * 0.75 / (1 + push * 1.4)",
+    "right": "right * 0.35 + right_warm * 0.75 / (1 + push * 1.4)"
+  },
+  {
+    "name": "Broken machine",
+    "about": "Few steps and few samples: a sound through a damaged computer",
+    "tags": ["machine", "retro", "strange"],
+    "voices": 1,
+    "knobs": [
+      {"name": "clean", "value": 0.35, "low": 0, "high": 1},
+      {"name": "metal", "value": 0.2, "low": 0, "high": 1},
+      {"name": "hum", "value": 180, "low": 10, "high": 2000}
+    ],
+    "parts": [
+      {"name": "steps", "part": "value", "value": "up(1 + 9 * clean)"},
+      {"name": "left_steps", "part": "value", "value": "floor(left * steps + 0.5) / steps"},
+      {"name": "right_steps", "part": "value", "value": "floor(right * steps + 0.5) / steps"},
+      {"name": "ring", "part": "wave", "shape": "sine", "hz": "hum", "turn": 0},
+      {"name": "left_soft", "part": "filter", "shape": "low", "input": "left_steps", "hz": 9000, "resonance": 0},
+      {"name": "right_soft", "part": "filter", "shape": "low", "input": "right_steps", "hz": 9000, "resonance": 0}
+    ],
+    "out": "left_soft * (1 - metal + metal * ring)",
+    "right": "right_soft * (1 - metal + metal * ring)"
+  }
+]

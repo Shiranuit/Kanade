@@ -39,7 +39,7 @@ A failing tool ends the script, unless you catch it with `pcall`. A script may c
 
 ## Sounds of your own
 
-A **patch** is an instrument or an effect made of small parts that feed each other. This one is a bell:
+A **patch** is an instrument or an effect made of small parts that feed each other. The [sound editor](sound-editor.md) shows it as boxes and wires. This one is a bell:
 
 ```lua
 kanade.track_add{ name = "Bell", kind = "patch", patch = {
@@ -69,6 +69,18 @@ Every input is a number or a formula. A formula can use the names of parts and k
 | `slow` | `input`, `seconds` | follows without jumps |
 | `level` | `input`, `attack`, `release` | how loud something is |
 | `value` | `value` | a name for a calculation |
+| `stack` | `shape`, `hz`, `voices`, `spread`, `width` | many waves side by side |
+| `table` | `table` (`bright`, `organ`, `voice`, `glass`, `reed`, `hollow`, or rows of overtones) or `file`, `hz`, `place` | a tone whose colour moves with `place` |
+| `string` | `input`, `hz`, `ring`, `bright`, `stiff` | a string. A short noise at `input` plucks it |
+| `bow` | `hz`, `speed`, `force`, `bright` | a string under a bow |
+| `pipe` | `shape` (`open`, `closed`), `hz`, `breath`, `bright`, `air` | a flute or a clarinet |
+| `metal` | `shape` (`bar`, `bell`, `bowl`, `plate`, `gong`, `drum`), `input`, `hz`, `ring`, `bright` | what rings when `input` strikes it |
+| `vowel` | `input`, `place`, `size` | a mouth: a is 0, e 1, i 2, o 3, u 4 |
+| `recording` | `file`, `speed`, `begin`, `again` | a sound file |
+| `grains` | `file`, `place`, `speed`, `size`, `many`, `scatter`, `width` | a cloud of pieces from a sound file |
+| `extension` | `extension` (its name), `inputs` | [sound maths from others](extensions.md) |
+
+`stack`, `recording` and `grains` are stereo: use `name.left` and `name.right`. A `knob` is no part, but stands under `knobs`.
 
 Instruments know `hz`, `pitch`, `velocity` and `gate`; effects know `left`, `right` and `input`; both know `beat`, `bpm` and `time`. The functions are `sin cos tanh abs sqrt floor fract db up note min max clamp mix`.
 

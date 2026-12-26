@@ -1,0 +1,86 @@
+[
+  {
+    "name": "Round bass",
+    "about": "Simple and deep; it carries any song",
+    "tags": ["calm", "background"],
+    "voices": 6,
+    "knobs": [],
+    "parts": [
+      {"name": "shape", "part": "envelope", "attack": 0.006, "decay": 0.8, "sustain": 0.7, "release": 0.12},
+      {"name": "deep", "part": "wave", "shape": "sine", "hz": "hz", "turn": 0},
+      {"name": "edge", "part": "wave", "shape": "triangle", "hz": "hz"},
+      {"name": "soft", "part": "filter", "shape": "low", "input": "edge", "hz": "250 + 900 * velocity * shape", "resonance": 0}
+    ],
+    "out": "((deep * 0.7 + soft * 0.6) * shape * (0.4 + 0.6 * velocity)) * 0.878"
+  },
+  {
+    "name": "Upright bass",
+    "about": "A big wooden bass plucked with the finger",
+    "tags": ["jazz", "village", "calm"],
+    "voices": 6,
+    "knobs": [],
+    "parts": [
+      {"name": "hiss", "part": "noise"},
+      {"name": "finger", "part": "envelope", "attack": 0.001, "decay": 0.012, "sustain": 0, "release": 0.02},
+      {"name": "pluck", "part": "filter", "shape": "low", "input": "hiss * finger", "hz": "500 + 1300 * velocity", "resonance": 0},
+      {"name": "string", "part": "string", "input": "pluck", "hz": "hz", "ring": "2.6 * up((36 - pitch) / 40)", "bright": 0.4, "stiff": 0.02},
+      {"name": "belly", "part": "filter", "shape": "band", "input": "string", "hz": 95, "resonance": 0.5},
+      {"name": "front", "part": "filter", "shape": "band", "input": "string", "hz": 230, "resonance": 0.45},
+      {"name": "hand", "part": "envelope", "attack": 0.001, "decay": 0.1, "sustain": 1, "release": 0.12}
+    ],
+    "out": "((string + belly * 0.7 + front * 0.4 + pluck * 0.05) * hand * (0.3 + 0.7 * velocity)) * 5.86"
+  },
+  {
+    "name": "Rolling bass",
+    "about": "A bass that opens and closes like a mouth",
+    "tags": ["electronic", "battle", "rhythm"],
+    "voices": 6,
+    "knobs": [
+      {"name": "bright", "value": 2200, "low": 100, "high": 9000},
+      {"name": "bite", "value": 0.55, "low": 0, "high": 1}
+    ],
+    "parts": [
+      {"name": "shape", "part": "envelope", "attack": 0.003, "decay": 0.5, "sustain": 0.7, "release": 0.08},
+      {"name": "opening", "part": "envelope", "attack": 0.002, "decay": 0.22, "sustain": 0.1, "release": 0.1},
+      {"name": "saw", "part": "wave", "shape": "saw", "hz": "hz"},
+      {"name": "square", "part": "wave", "shape": "square", "hz": "hz * 0.5"},
+      {"name": "warm", "part": "extension", "extension": "ladder", "inputs": {"input": "saw * 0.7 + square * 0.5", "cut": "90 + bright * opening * (0.4 + 0.6 * velocity) + hz", "resonance": "bite", "drive": 2}}
+    ],
+    "out": "(warm * shape) * 1.28"
+  },
+  {
+    "name": "Growl",
+    "about": "A folded wave that snarls when it is played hard",
+    "tags": ["monster", "battle", "electronic", "dark"],
+    "voices": 6,
+    "knobs": [
+      {"name": "pace", "value": 3, "low": 0, "high": 14}
+    ],
+    "parts": [
+      {"name": "shape", "part": "envelope", "attack": 0.008, "decay": 0.5, "sustain": 0.8, "release": 0.12},
+      {"name": "wobble", "part": "wave", "shape": "sine", "hz": "pace", "turn": 0},
+      {"name": "tone", "part": "wave", "shape": "sine", "hz": "hz", "turn": 0},
+      {"name": "teeth", "part": "extension", "extension": "fold", "inputs": {"input": "tone", "drive": "1 + shape * (1 + 4 * velocity) * (1 + wobble * 0.5)", "lean": "wobble * 0.3"}},
+      {"name": "soft", "part": "filter", "shape": "low", "input": "teeth", "hz": 2600, "resonance": 0},
+      {"name": "deep", "part": "wave", "shape": "sine", "hz": "hz * 0.5", "turn": 0}
+    ],
+    "out": "((soft * 0.8 + deep * 0.5) * shape) * 0.513"
+  },
+  {
+    "name": "Deep drone",
+    "about": "A tone under the earth that slowly breathes",
+    "tags": ["dark", "cave", "tension", "background"],
+    "voices": 6,
+    "knobs": [],
+    "parts": [
+      {"name": "swell", "part": "envelope", "attack": 1.5, "decay": 1, "sustain": 1, "release": 3},
+      {"name": "breath", "part": "wave", "shape": "sine", "hz": 0.12, "turn": 0},
+      {"name": "waves", "part": "stack", "shape": "saw", "hz": "hz", "voices": 5, "spread": 9, "width": 1},
+      {"name": "left_soft", "part": "filter", "shape": "low", "input": "waves.left", "hz": "hz * up(1.4 + breath * 0.9)", "resonance": 0.4},
+      {"name": "right_soft", "part": "filter", "shape": "low", "input": "waves.right", "hz": "hz * up(1.4 - breath * 0.9)", "resonance": 0.4},
+      {"name": "deep", "part": "wave", "shape": "sine", "hz": "hz", "turn": 0}
+    ],
+    "out": "((left_soft * 0.8 + deep * 0.5) * swell * velocity) * 0.819",
+    "right": "((right_soft * 0.8 + deep * 0.5) * swell * velocity) * 0.819"
+  }
+]

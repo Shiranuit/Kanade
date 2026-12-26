@@ -1,0 +1,256 @@
+[
+  {
+    "name": "Menu click",
+    "about": "A small friendly tick for buttons",
+    "tags": ["unpitched", "effect", "menu"],
+    "voices": 8,
+    "knobs": [],
+    "parts": [
+      {"name": "tick", "part": "envelope", "attack": 0.0005, "decay": 0.035, "sustain": 0, "release": 0.02},
+      {"name": "tone", "part": "wave", "shape": "sine", "hz": "hz * 4 * up(tick * 0.4)", "turn": 0},
+      {"name": "hiss", "part": "noise"},
+      {"name": "edge", "part": "envelope", "attack": 0.0002, "decay": 0.002, "sustain": 0, "release": 0.004}
+    ],
+    "out": "((tone * tick + hiss * edge * 0.3) * velocity) * 2.38"
+  },
+  {
+    "name": "Pick-up",
+    "about": "Two quick rising tones: something was found",
+    "tags": ["unpitched", "effect", "item", "happy"],
+    "voices": 8,
+    "knobs": [],
+    "parts": [
+      {"name": "all", "part": "envelope", "attack": 0.001, "decay": 0.32, "sustain": 0, "release": 0.1},
+      {"name": "first", "part": "envelope", "attack": 0.075, "decay": 0.001, "sustain": 1, "release": 0.05},
+      {"name": "second", "part": "value", "value": "floor(first + 0.001)"},
+      {"name": "over", "part": "wave", "shape": "sine", "hz": "hz * 4 * up(second * 7 / 12)", "turn": 0},
+      {"name": "tone", "part": "wave", "shape": "sine", "hz": "hz * 2 * up(second * 7 / 12)", "turn": "over * all * 0.06"}
+    ],
+    "out": "(tone * all * velocity) * 1.25"
+  },
+  {
+    "name": "Level up",
+    "about": "A fast run upwards that ends in light",
+    "tags": ["unpitched", "effect", "triumph", "happy", "item"],
+    "voices": 8,
+    "knobs": [],
+    "parts": [
+      {"name": "climb", "part": "envelope", "attack": 0.55, "decay": 0.01, "sustain": 1, "release": 0.3},
+      {"name": "all", "part": "envelope", "attack": 0.004, "decay": 1.4, "sustain": 0, "release": 0.4},
+      {"name": "step", "part": "value", "value": "floor(climb * 7.99) * 2.4"},
+      {"name": "tone", "part": "table", "table": "glass", "hz": "hz * up(step / 12)", "place": "climb * 0.6"},
+      {"name": "light", "part": "wave", "shape": "sine", "hz": "hz * 4", "turn": 0},
+      {"name": "left_echo", "part": "delay", "input": "tone * all", "seconds": 0.11, "feedback": 0.5, "damping": 0.2, "longest": 0.175},
+      {"name": "right_echo", "part": "delay", "input": "tone * all", "seconds": 0.15, "feedback": 0.5, "damping": 0.2, "longest": 0.235}
+    ],
+    "out": "((tone * all + left_echo * 0.4 + light * climb * all * 0.15) * velocity) * 0.838",
+    "right": "((tone * all + right_echo * 0.4 + light * climb * all * 0.15) * velocity) * 0.838"
+  },
+  {
+    "name": "Laser",
+    "about": "A shot from a small spaceship",
+    "tags": ["unpitched", "effect", "space", "weapon", "battle"],
+    "voices": 8,
+    "knobs": [
+      {"name": "depth", "value": 3, "low": 0.5, "high": 6}
+    ],
+    "parts": [
+      {"name": "shot", "part": "envelope", "attack": 0.001, "decay": 0.22, "sustain": 0, "release": 0.05},
+      {"name": "wave1", "part": "wave", "shape": "saw", "hz": "hz * up(shot * depth)"},
+      {"name": "wave2", "part": "wave", "shape": "square", "hz": "hz * 0.503 * up(shot * depth)"},
+      {"name": "soft", "part": "filter", "shape": "low", "input": "wave1 + wave2 * 0.6", "hz": "600 + 9000 * shot", "resonance": 0}
+    ],
+    "out": "(soft * shot * velocity) * 1.4"
+  },
+  {
+    "name": "Explosion",
+    "about": "A deep blast with debris falling after it",
+    "tags": ["unpitched", "effect", "weapon", "battle"],
+    "voices": 4,
+    "knobs": [],
+    "parts": [
+      {"name": "hiss", "part": "noise"},
+      {"name": "blast", "part": "envelope", "attack": 0.002, "decay": 0.9, "sustain": 0, "release": 0.6},
+      {"name": "drop", "part": "envelope", "attack": 0.001, "decay": 0.35, "sustain": 0, "release": 0.2},
+      {"name": "roar", "part": "filter", "shape": "low", "input": "hiss", "hz": "90 + 3800 * blast * blast * blast", "resonance": 0},
+      {"name": "ground", "part": "wave", "shape": "sine", "hz": "34 * up(drop * 1.6)", "turn": 0},
+      {"name": "pieces", "part": "random", "hz": 38},
+      {"name": "debris", "part": "value", "value": "max(0, pieces - 0.7) * 3"},
+      {"name": "stones", "part": "filter", "shape": "band", "input": "hiss * debris * blast", "hz": 1400, "resonance": 0.4}
+    ],
+    "out": "(tanh((roar * 1.6 + ground * 0.9) * blast * 2 + stones * 0.5) * velocity) * 0.954",
+    "right": "(tanh((roar * 1.5 + ground * 0.9) * blast * 2 + stones * 0.7) * velocity) * 0.954"
+  },
+  {
+    "name": "Magic sparkle",
+    "about": "Bright dust that falls after a spell",
+    "tags": ["unpitched", "effect", "magic", "item"],
+    "voices": 4,
+    "knobs": [
+      {"name": "many", "value": 14, "low": 3, "high": 40}
+    ],
+    "parts": [
+      {"name": "all", "part": "envelope", "attack": 0.02, "decay": 1.5, "sustain": 0, "release": 0.6},
+      {"name": "where", "part": "random", "hz": "many"},
+      {"name": "grain", "part": "metal", "shape": "bar", "input": "flick * hiss", "hz": "hz * 4 * up(floor(where * 6) * 2 / 12)", "ring": 0.35, "bright": 0.8},
+      {"name": "hiss", "part": "noise"},
+      {"name": "ticks", "part": "wave", "shape": "saw", "hz": "many"},
+      {"name": "flick", "part": "value", "value": "max(0, -ticks - 0.96) * 20 * all"},
+      {"name": "left_echo", "part": "delay", "input": "grain", "seconds": 0.13, "feedback": 0.55, "damping": 0.1, "longest": 0.205},
+      {"name": "right_echo", "part": "delay", "input": "grain", "seconds": 0.19, "feedback": 0.55, "damping": 0.1, "longest": 0.295}
+    ],
+    "out": "((grain + left_echo * 0.7) * velocity) * 3.02",
+    "right": "((grain * 0.7 + right_echo) * velocity) * 3.02"
+  },
+  {
+    "name": "Whoosh",
+    "about": "Something fast flies past",
+    "tags": ["unpitched", "effect", "weapon", "movement"],
+    "voices": 8,
+    "knobs": [],
+    "parts": [
+      {"name": "hiss", "part": "noise"},
+      {"name": "pass", "part": "envelope", "attack": 0.22, "decay": 0.28, "sustain": 0, "release": 0.1},
+      {"name": "side", "part": "envelope", "attack": 0.5, "decay": 0.01, "sustain": 1, "release": 0.1},
+      {"name": "air", "part": "filter", "shape": "band", "input": "hiss", "hz": "300 * up(pass * 3.2) * hz / note(60)", "resonance": 0.55}
+    ],
+    "out": "(air * pass * pass * velocity * cos(side * 1.57)) * 4.23",
+    "right": "(air * pass * pass * velocity * sin(side * 1.57)) * 4.23"
+  },
+  {
+    "name": "Engine",
+    "about": "A motor that hums; \"speed\" makes it work harder",
+    "tags": ["unpitched", "effect", "machine", "space", "background", "loop"],
+    "voices": 4,
+    "knobs": [
+      {"name": "speed", "value": 0.3, "low": 0, "high": 1}
+    ],
+    "parts": [
+      {"name": "start", "part": "envelope", "attack": 0.4, "decay": 0.1, "sustain": 1, "release": 0.7},
+      {"name": "speedy", "part": "slow", "input": "speed", "seconds": 0.3},
+      {"name": "rev", "part": "value", "value": "hz * 0.5 * up(speedy * 1.6)"},
+      {"name": "pistons", "part": "stack", "shape": "saw", "hz": "rev", "voices": 4, "spread": 12, "width": 0.6},
+      {"name": "beat_wave", "part": "wave", "shape": "square", "hz": "rev * 0.25"},
+      {"name": "hiss", "part": "noise"},
+      {"name": "exhaust", "part": "filter", "shape": "band", "input": "hiss * (0.6 + beat_wave * 0.4)", "hz": "260 * up(speedy * 2)", "resonance": 0.4},
+      {"name": "left_box", "part": "filter", "shape": "low", "input": "pistons.left * (0.8 + beat_wave * 0.2) + exhaust * 0.8", "hz": "240 + 1800 * speedy", "resonance": 0.2},
+      {"name": "right_box", "part": "filter", "shape": "low", "input": "pistons.right * (0.8 + beat_wave * 0.2) + exhaust * 0.8", "hz": "240 + 1800 * speedy", "resonance": 0.2}
+    ],
+    "out": "(left_box * start * velocity) * 0.65",
+    "right": "(right_box * start * velocity) * 0.65"
+  },
+  {
+    "name": "Wind",
+    "about": "Gusts over an empty plain, for as long as the key is held",
+    "tags": ["unpitched", "effect", "nature", "lonely", "background", "loop"],
+    "voices": 3,
+    "knobs": [
+      {"name": "strength", "value": 0.9, "low": 0, "high": 2}
+    ],
+    "parts": [
+      {"name": "hiss", "part": "noise"},
+      {"name": "swell", "part": "envelope", "attack": 1.2, "decay": 0.5, "sustain": 1, "release": 2},
+      {"name": "gust", "part": "random", "hz": 0.6},
+      {"name": "other", "part": "random", "hz": 0.45},
+      {"name": "blow", "part": "slow", "input": "gust", "seconds": 0.9},
+      {"name": "turn_wind", "part": "slow", "input": "other", "seconds": 1.2},
+      {"name": "left_air", "part": "filter", "shape": "band", "input": "hiss", "hz": "520 * up(blow * strength) * hz / note(60)", "resonance": 0.6},
+      {"name": "right_air", "part": "filter", "shape": "band", "input": "hiss", "hz": "560 * up(blow * strength * 0.8 + turn_wind * 0.4) * hz / note(60)", "resonance": 0.6}
+    ],
+    "out": "(left_air * swell * (0.65 + blow * 0.35) * velocity) * 3.34",
+    "right": "(right_air * swell * (0.65 + turn_wind * 0.35) * velocity) * 3.34"
+  },
+  {
+    "name": "Rain",
+    "about": "Steady rain with single drops close by",
+    "tags": ["unpitched", "effect", "nature", "calm", "sad", "background", "loop"],
+    "voices": 3,
+    "knobs": [
+      {"name": "drops", "value": 0.6, "low": 0, "high": 1}
+    ],
+    "parts": [
+      {"name": "hiss", "part": "noise"},
+      {"name": "swell", "part": "envelope", "attack": 1, "decay": 0.5, "sustain": 1, "release": 1.8},
+      {"name": "sheet", "part": "filter", "shape": "high", "input": "hiss", "hz": 2400, "resonance": 0},
+      {"name": "far_rain", "part": "filter", "shape": "low", "input": "sheet", "hz": 9000, "resonance": 0},
+      {"name": "chance", "part": "random", "hz": 130},
+      {"name": "drop", "part": "value", "value": "max(0, chance - 0.93) * 10"},
+      {"name": "pool", "part": "metal", "shape": "drum", "input": "hiss * drop * 0.5", "hz": "1100 * up(chance2 * 0.7)", "ring": 0.03, "bright": 0.6},
+      {"name": "chance2", "part": "random", "hz": 22}
+    ],
+    "out": "((far_rain * 0.3 + pool * drops) * swell * velocity) * 3.3",
+    "right": "((far_rain * 0.3 + pool * drops * (0.6 + chance2 * 0.4)) * swell * velocity) * 3.3"
+  },
+  {
+    "name": "Heartbeat",
+    "about": "Two soft thuds, again and again while the key is held",
+    "tags": ["unpitched", "effect", "tension", "danger", "loop"],
+    "voices": 2,
+    "knobs": [
+      {"name": "pulse", "value": 70, "low": 30, "high": 180}
+    ],
+    "parts": [
+      {"name": "hold", "part": "envelope", "attack": 0.01, "decay": 0.1, "sustain": 1, "release": 0.3},
+      {"name": "turn_beat", "part": "wave", "shape": "saw", "hz": "pulse / 60"},
+      {"name": "place", "part": "value", "value": "turn_beat * 0.5 + 0.5"},
+      {"name": "first", "part": "value", "value": "max(0, 1 - abs(place - 0.06) * 18)"},
+      {"name": "second", "part": "value", "value": "max(0, 1 - abs(place - 0.32) * 18)"},
+      {"name": "beat_shape", "part": "value", "value": "first + second * 0.7"},
+      {"name": "thud", "part": "wave", "shape": "sine", "hz": "42 + beat_shape * 22", "turn": 0},
+      {"name": "hiss", "part": "noise"},
+      {"name": "skin", "part": "filter", "shape": "low", "input": "hiss", "hz": 130, "resonance": 0}
+    ],
+    "out": "((thud + skin) * beat_shape * hold * velocity) * 1.95"
+  },
+  {
+    "name": "Alarm",
+    "about": "A warning that something is wrong",
+    "tags": ["unpitched", "effect", "danger", "machine", "space", "loop"],
+    "voices": 3,
+    "knobs": [
+      {"name": "pace", "value": 1.4, "low": 0.3, "high": 8}
+    ],
+    "parts": [
+      {"name": "hold", "part": "envelope", "attack": 0.005, "decay": 0.1, "sustain": 1, "release": 0.08},
+      {"name": "swap", "part": "wave", "shape": "square", "hz": "pace"},
+      {"name": "horn", "part": "stack", "shape": "square", "hz": "hz * 2 * up(swap * 2.5 / 12)", "voices": 3, "spread": 10, "width": 0.6},
+      {"name": "left_horn", "part": "filter", "shape": "low", "input": "horn.left", "hz": 2600, "resonance": 0.3},
+      {"name": "right_horn", "part": "filter", "shape": "low", "input": "horn.right", "hz": 2600, "resonance": 0.3}
+    ],
+    "out": "(left_horn * hold * velocity) * 0.311",
+    "right": "(right_horn * hold * velocity) * 0.311"
+  },
+  {
+    "name": "Footstep",
+    "about": "One step on gravel; each a little different",
+    "tags": ["unpitched", "effect", "movement", "nature"],
+    "voices": 8,
+    "knobs": [],
+    "parts": [
+      {"name": "hiss", "part": "noise"},
+      {"name": "luck", "part": "random", "hz": 0},
+      {"name": "heel", "part": "envelope", "attack": 0.001, "decay": 0.03, "sustain": 0, "release": 0.02},
+      {"name": "sole", "part": "envelope", "attack": 0.05, "decay": 0.09, "sustain": 0, "release": 0.04},
+      {"name": "stones", "part": "random", "hz": 900},
+      {"name": "thump", "part": "filter", "shape": "low", "input": "hiss", "hz": "180 + luck * 40", "resonance": 0},
+      {"name": "gravel", "part": "filter", "shape": "band", "input": "hiss * max(0, stones)", "hz": "2600 * up(luck * 0.3) * hz / note(60)", "resonance": 0.3}
+    ],
+    "out": "((thump * heel * 1.4 + gravel * (heel * 0.5 + sole)) * velocity) * 7.49"
+  },
+  {
+    "name": "Water drop",
+    "about": "A drop falls into a cave lake",
+    "tags": ["unpitched", "effect", "cave", "nature", "calm"],
+    "voices": 4,
+    "knobs": [],
+    "parts": [
+      {"name": "rise", "part": "envelope", "attack": 0.07, "decay": 0.01, "sustain": 1, "release": 0.02},
+      {"name": "drop", "part": "envelope", "attack": 0.001, "decay": 0.11, "sustain": 0, "release": 0.05},
+      {"name": "bubble", "part": "wave", "shape": "sine", "hz": "hz * 3 * up(rise * 1.3)", "turn": 0},
+      {"name": "left_wall", "part": "delay", "input": "bubble * drop", "seconds": 0.21, "feedback": 0.55, "damping": 0.35, "longest": 0.325},
+      {"name": "right_wall", "part": "delay", "input": "bubble * drop", "seconds": 0.29, "feedback": 0.55, "damping": 0.35, "longest": 0.445}
+    ],
+    "out": "((bubble * drop + left_wall * 0.45) * velocity) * 1.96",
+    "right": "((bubble * drop + right_wall * 0.45) * velocity) * 1.96"
+  }
+]

@@ -1,0 +1,98 @@
+[
+  {
+    "name": "Choir, open",
+    "about": "Many voices singing \"aah\"",
+    "tags": ["sacred", "grand", "orchestra", "chords"],
+    "voices": 8,
+    "knobs": [
+      {"name": "mouth", "value": 0.0, "low": 0, "high": 4},
+      {"name": "breath", "value": 0.08, "low": 0, "high": 1}
+    ],
+    "parts": [
+      {"name": "singer", "part": "random", "hz": 0},
+      {"name": "sway", "part": "wave", "shape": "sine", "hz": "5 + singer * 0.4", "turn": 0},
+      {"name": "later", "part": "envelope", "attack": 0.9, "decay": 0.1, "sustain": 1, "release": 0.3},
+      {"name": "swell", "part": "envelope", "attack": 0.25, "decay": 0.4, "sustain": 0.9, "release": 0.5},
+      {"name": "hiss", "part": "noise"},
+      {"name": "throats", "part": "stack", "shape": "saw", "hz": "hz * up(sway * later * 0.011)", "voices": 7, "spread": 17, "width": 1},
+      {"name": "left_mouth", "part": "vowel", "input": "(throats.left + hiss * breath) * swell", "place": "mouth", "size": 1.05},
+      {"name": "right_mouth", "part": "vowel", "input": "(throats.right + hiss * breath) * swell", "place": "mouth + 0.1", "size": 1.05},
+      {"name": "left_soft", "part": "filter", "shape": "low", "input": "left_mouth + throats.left * swell * 0.14", "hz": "1800 + 5000 * velocity", "resonance": 0},
+      {"name": "right_soft", "part": "filter", "shape": "low", "input": "right_mouth + throats.right * swell * 0.14", "hz": "1800 + 5000 * velocity", "resonance": 0}
+    ],
+    "out": "(left_soft * (0.4 + 0.6 * velocity)) * 0.406",
+    "right": "(right_soft * (0.4 + 0.6 * velocity)) * 0.406"
+  },
+  {
+    "name": "Choir, closed",
+    "about": "Many voices humming \"ooh\", far away",
+    "tags": ["sacred", "calm", "night", "chords"],
+    "voices": 8,
+    "knobs": [
+      {"name": "mouth", "value": 3.7, "low": 0, "high": 4},
+      {"name": "breath", "value": 0.06, "low": 0, "high": 1}
+    ],
+    "parts": [
+      {"name": "singer", "part": "random", "hz": 0},
+      {"name": "sway", "part": "wave", "shape": "sine", "hz": "5 + singer * 0.4", "turn": 0},
+      {"name": "later", "part": "envelope", "attack": 0.9, "decay": 0.1, "sustain": 1, "release": 0.3},
+      {"name": "swell", "part": "envelope", "attack": 0.6, "decay": 0.4, "sustain": 0.9, "release": 0.5},
+      {"name": "hiss", "part": "noise"},
+      {"name": "throats", "part": "stack", "shape": "saw", "hz": "hz * up(sway * later * 0.011)", "voices": 7, "spread": 17, "width": 1},
+      {"name": "left_mouth", "part": "vowel", "input": "(throats.left + hiss * breath) * swell", "place": "mouth", "size": 1.0},
+      {"name": "right_mouth", "part": "vowel", "input": "(throats.right + hiss * breath) * swell", "place": "mouth + 0.1", "size": 1.0},
+      {"name": "left_soft", "part": "filter", "shape": "low", "input": "left_mouth + throats.left * swell * 0.14", "hz": "1800 + 5000 * velocity", "resonance": 0},
+      {"name": "right_soft", "part": "filter", "shape": "low", "input": "right_mouth + throats.right * swell * 0.14", "hz": "1800 + 5000 * velocity", "resonance": 0}
+    ],
+    "out": "(left_soft * (0.4 + 0.6 * velocity)) * 0.803",
+    "right": "(right_soft * (0.4 + 0.6 * velocity)) * 0.803"
+  },
+  {
+    "name": "Dark choir",
+    "about": "Deep men's voices, slow and threatening",
+    "tags": ["dark", "monster", "temple", "chords"],
+    "voices": 8,
+    "knobs": [
+      {"name": "mouth", "value": 2.9, "low": 0, "high": 4},
+      {"name": "breath", "value": 0.14, "low": 0, "high": 1}
+    ],
+    "parts": [
+      {"name": "singer", "part": "random", "hz": 0},
+      {"name": "sway", "part": "wave", "shape": "sine", "hz": "5 + singer * 0.4", "turn": 0},
+      {"name": "later", "part": "envelope", "attack": 0.9, "decay": 0.1, "sustain": 1, "release": 0.3},
+      {"name": "swell", "part": "envelope", "attack": 0.4, "decay": 0.4, "sustain": 0.9, "release": 0.5},
+      {"name": "hiss", "part": "noise"},
+      {"name": "throats", "part": "stack", "shape": "saw", "hz": "hz * up(sway * later * 0.011)", "voices": 7, "spread": 17, "width": 1},
+      {"name": "left_mouth", "part": "vowel", "input": "(throats.left + hiss * breath) * swell", "place": "mouth", "size": 0.82},
+      {"name": "right_mouth", "part": "vowel", "input": "(throats.right + hiss * breath) * swell", "place": "mouth + 0.1", "size": 0.82},
+      {"name": "left_soft", "part": "filter", "shape": "low", "input": "left_mouth + throats.left * swell * 0.14", "hz": "1800 + 5000 * velocity", "resonance": 0},
+      {"name": "right_soft", "part": "filter", "shape": "low", "input": "right_mouth + throats.right * swell * 0.14", "hz": "1800 + 5000 * velocity", "resonance": 0}
+    ],
+    "out": "(left_soft * (0.4 + 0.6 * velocity)) * 0.604",
+    "right": "(right_soft * (0.4 + 0.6 * velocity)) * 0.604"
+  },
+  {
+    "name": "Lonely voice",
+    "about": "One singer without words; turn \"mouth\" while a note is held",
+    "tags": ["sad", "melody", "desert"],
+    "voices": 4,
+    "knobs": [
+      {"name": "mouth", "value": 0.2, "low": 0, "high": 4},
+      {"name": "vibrato", "value": 32, "low": 0, "high": 90}
+    ],
+    "parts": [
+      {"name": "sway", "part": "wave", "shape": "sine", "hz": 5.3, "turn": 0},
+      {"name": "later", "part": "envelope", "attack": 0.8, "decay": 0.1, "sustain": 1, "release": 0.3},
+      {"name": "swell", "part": "envelope", "attack": 0.12, "decay": 0.3, "sustain": 0.9, "release": 0.25},
+      {"name": "rise", "part": "envelope", "attack": 0.001, "decay": 0.1, "sustain": 0, "release": 0.05},
+      {"name": "throat", "part": "wave", "shape": "saw", "hz": "hz * up(sway * later * vibrato / 1200 - rise / 16)"},
+      {"name": "hiss", "part": "noise"},
+      {"name": "mouth_shape", "part": "vowel", "input": "(throat + hiss * 0.05) * swell", "place": "mouth", "size": 1.1},
+      {"name": "soft", "part": "filter", "shape": "low", "input": "mouth_shape", "hz": "2500 + 4500 * velocity", "resonance": 0},
+      {"name": "left_wall", "part": "delay", "input": "soft", "seconds": 0.083, "feedback": 0.45, "damping": 0.5, "longest": 0.135},
+      {"name": "right_wall", "part": "delay", "input": "soft", "seconds": 0.107, "feedback": 0.45, "damping": 0.5, "longest": 0.171}
+    ],
+    "out": "(soft * 0.8 + left_wall * 0.35) * 0.474",
+    "right": "(soft * 0.8 + right_wall * 0.35) * 0.474"
+  }
+]

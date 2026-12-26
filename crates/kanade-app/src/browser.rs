@@ -27,12 +27,20 @@ pub struct Browser {
     wanted: Vec<PathBuf>,
     library: Option<Arc<Vec<Found>>>,
     /// Open groups of plugins.
-    groups: HashSet<&'static str>,
+    groups: HashSet<String>,
+    /// A sound that is about to be kept, with its name, what it is good for, and whether it is an effect.
+    keeping: Option<(kanade_core::Patch, String, bool)>,
 }
 
 impl Browser {
     pub fn look_again(&mut self) {
         self.library = None;
+    }
+    pub fn keep_sound(&mut self, x: &kanade_core::Patch, effect: bool) {
+        self.keeping = Some((x.clone(), x.tags.join(", "), effect));
+    }
+    pub fn open_groups(&mut self, names: &[&str]) {
+        self.groups.extend(names.iter().map(|n| (*n).to_owned()));
     }
     pub fn show_recordings(&mut self, f: &Path) {
         self.lists.remove(f);
@@ -112,6 +120,11 @@ pub fn show(app: &mut App, ui: &mut Ui, r: Rect, s: Option<&Shown>) {
             let gift = Gift::New("Synth".into(), Instrument::Synth(Synth::default()));
             offer(app, ui, 0, "Kanade synth", t.accent, gift, s);
         }
+        if hit("New sound boxes editor") && line(ui, 0, "New sound from boxes...", Some(t.accent), None, false).on_hover_text("Opens the sound editor with a small sound to begin with, on a track of its own").clicked() {
+            sound::add(app, s, "New sound", crate::nodes::new_sound());
+            app.view(s).tab = Some(crate::app::Tab::Nodes);
+        }
+        library(app, ui, false, &words, s);
         plugins(app, ui, &all, |x| x.instrument == Some(true), &hit, searching, s);
         ui.add_space(12.0);
         head(ui, "EFFECTS");
@@ -120,6 +133,7 @@ pub fn show(app: &mut App, ui: &mut Ui, r: Rect, s: Option<&Shown>) {
                 if let (true, Some(k)) = (hit(name), EffectKind::preset(kind)) { offer(app, ui, 1, name, t.accent, Gift::Effect(name.into(), k), s) }
             }
         }
+        library(app, ui, true, &words, s);
         plugins(app, ui, &all, |x| x.instrument != Some(true), &hit, searching, s);
         let more = line(ui, 0, "+ Add plugins...", None, None, false);
         Popup::menu(&more).width(300.0).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
@@ -161,18 +175,70 @@ pub fn show(app: &mut App, ui: &mut Ui, r: Rect, s: Option<&Shown>) {
     });
 }
 
+/// The sounds that are ready to use, in their groups.
+fn library(app: &mut App, ui: &mut Ui, effect: bool, words: &[String], s: &Shown) {
+    let t = th();
+    let all = app.studio.ready();
+    let mut groups: Vec<&str> = all.iter().filter(|r| r.effect == effect).map(|r| r.group.as_str()).collect();
+    groups.dedup();
+    for g in groups {
+        let inside: Vec<&kanade_studio::ready::Ready> = all.iter().filter(|r| r.effect == effect && r.group == g && r.fits(words)).collect();
+        // Both lists may have such a group.
+        let title = if g == kanade_studio::ready::OWN { if effect { "Effects you kept" } else { "Sounds you kept" } } else { g };
+        if inside.is_empty() || !group(app, ui, title, inside.len(), !words.is_empty()) { continue }
+        for r in inside {
+            let gift = match (r.instrument(), r.kind()) { (Some(i), _) => Gift::New(r.patch.name.clone(), i), (_, Some(k)) => Gift::Effect(r.patch.name.clone(), k), _ => continue };
+            offer_with(app, ui, 1, &r.patch.name, t.accent, gift, s, &[r.patch.about.as_str(), &r.patch.tags.join(", ")].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("\n"), r.own.is_some());
+        }
+    }
+}
+
+/// Asks for a name before a sound is kept.
+pub fn keeping(app: &mut App, ctx: &Context) {
+    let Some((mut x, mut tags, effect)) = app.browser.keeping.take() else { return };
+    let (mut open, mut done, mut yes) = (true, false, false);
+    Window::new("Keep this sound").open(&mut open).collapsible(false).resizable(false).anchor(Align2::CENTER_CENTER, Vec2::ZERO).show(ctx, |ui| {
+        ui.set_width(340.0);
+        ui.label(RichText::new("It is then in the browser for all your songs, and assistants find it too.").color(th().dim));
+        Grid::new("keep").num_columns(2).spacing([10.0, 8.0]).show(ui, |ui| {
+            for (name, text, hint) in [("Name", &mut x.name, "Morning bell"), ("What it is", &mut x.about, "A soft bell with a long echo"), ("Good for", &mut tags, "calm, melody")] {
+                ui.label(name);
+                ui.add(TextEdit::singleline(text).hint_text(hint).desired_width(240.0));
+                ui.end_row();
+            }
+        });
+        ui.horizontal(|ui| {
+            yes = ui.add_enabled(!x.name.trim().is_empty(), Button::new("Keep it")).clicked();
+            done = ui.button("Cancel").clicked();
+        });
+    });
+    if yes {
+        x.tags = tags.split(',').map(|t| t.trim().to_lowercase()).filter(|t| !t.is_empty()).collect();
+        match app.studio.keep_ready(&x, effect) { Ok(_) => app.toast(format!("{} is now in the browser", x.name), false), Err(e) => app.toast(e.0, true) }
+    } else if open && !done { app.browser.keeping = Some((x, tags, effect)) }
+}
+
+/// Lets the user choose a WebAssembly file to install.
+pub fn ask_extension(app: &mut App) {
+    let studio = app.studio.clone();
+    app.work("Installing an extension", move || {
+        let f = FileDialog::new().add_filter("Extension", &["wasm", "wat"]).pick_file().ok_or(kanade_core::Error(String::new()))?;
+        studio.install(&std::fs::read(f)?)
+    }, |app, e| app.toast(format!("Installed {}: {}", e.about.name, e.about.about), false));
+}
+
 fn head(ui: &mut Ui, text: &str) {
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::hover());
     label(ui.painter(), text, r.left_center() + vec2(16.0, 0.0), Align2::LEFT_CENTER, 10.0, true, th().faint, r.width() - 40.0);
 }
 
 /// The line of a group. Says whether what is inside should be shown.
-fn group(app: &mut App, ui: &mut Ui, name: &'static str, count: usize, searching: bool) -> bool {
+fn group(app: &mut App, ui: &mut Ui, name: &str, count: usize, searching: bool) -> bool {
     if searching { return true }
     let open = app.browser.groups.contains(name);
     let x = line(ui, 0, name, None, Some(open), false);
     label(ui.painter(), count.to_string(), x.rect.right_center() - vec2(18.0, 0.0), Align2::RIGHT_CENTER, 11.0, false, th().faint, 30.0);
-    if x.clicked() && !app.browser.groups.remove(name) { app.browser.groups.insert(name); }
+    if x.clicked() && !app.browser.groups.remove(name) { app.browser.groups.insert(name.to_owned()); }
     open
 }
 
@@ -233,9 +299,14 @@ fn ready(app: &mut App, ui: &mut Ui, depth: usize, x: &Found, n: &(String, PathB
 
 /// A line that can be dragged into the song, or double-clicked.
 fn offer(app: &mut App, ui: &mut Ui, depth: usize, name: &str, mark: Color32, gift: Gift, s: &Shown) {
+    offer_with(app, ui, depth, name, mark, gift, s, "", false)
+}
+#[expect(clippy::too_many_arguments)]
+fn offer_with(app: &mut App, ui: &mut Ui, depth: usize, name: &str, mark: Color32, gift: Gift, s: &Shown, about: &str, own: bool) {
     let strip = app.view(s).track;
     let on = s.p.track(strip).map_or("Master", |m| m.name.as_str());
     let x = line(ui, depth, name, Some(mark), None, false);
+    let x = if about.is_empty() { x } else { x.on_hover_text(about) };
     let x = x.on_hover_text(match &gift {
         Gift::Effect(..) => format!("Changes a sound. Drag it onto a track or onto one recording, or double-click to put it on {on}"),
         _ => "Plays notes. Double-click to add a track with it. Dropped on a track, it takes the place of that track's sound".into(),
@@ -246,6 +317,10 @@ fn offer(app: &mut App, ui: &mut Ui, depth: usize, name: &str, mark: Color32, gi
     x.context_menu(|ui| {
         let (yes, no) = match &gift { Gift::Effect(..) => (format!("Put it on {on}"), "Use it as an instrument"), _ => ("Add a track with it".into(), "Use it as an effect") };
         if ui.button(yes).clicked() { add = true; ui.close(); }
+        if own && ui.button("Take it out of your sounds").on_hover_text("Songs that use it keep it").clicked() {
+            if let Err(e) = app.studio.drop_sound(name) { app.toast(e.0, true) }
+            ui.close();
+        }
         // In case it was sorted wrongly.
         if let Gift::Effect(n, EffectKind::Plugin(r)) | Gift::New(n, Instrument::Plugin(r)) = &gift
             && ui.button(no).clicked() {

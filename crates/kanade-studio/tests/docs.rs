@@ -36,6 +36,17 @@ fn the_examples_run() {
 }
 
 #[test]
+fn every_part_is_explained_and_the_extension_works() {
+    let text = include_str!("../../../docs/scripts.md");
+    for s in kanade_core::patch::SORTS { assert!(text.contains(&format!("`{}`", s.key)), "{} is missing in docs/scripts.md", s.key) }
+    for t in kanade_core::patch::TABLES { assert!(text.contains(&format!("`{t}`")), "{t}") }
+    let (_, _, studio) = setup("extension");
+    let programs = blocks(include_str!("../../../docs/extensions.md"), "wat");
+    assert_eq!(studio.install(programs[0].as_bytes()).unwrap().about.name, "twice");
+    assert_eq!(programs[0].trim(), include_str!("twice.wat").replace('\r', "").trim());
+}
+
+#[test]
 fn every_tool_is_listed() {
     let text = include_str!("../../../docs/assistants.md");
     for tool in Server::NAMES { assert!(text.contains(&format!("`{tool}`")), "{tool} is missing in docs/assistants.md") }

@@ -12,6 +12,7 @@ use crate::instruments::{FontUnit, SamplerData, SamplerUnit, SynthUnit};
 use crate::sample::{Library, Sample};
 use crate::stage::Stage;
 use crate::patch::PatchUnit;
+use crate::scope::Scope;
 use crate::unit::{Context, Spec, Unit};
 
 /// How many instruments and effects a song may have.
@@ -196,13 +197,15 @@ pub struct Builder {
     free: Vec<usize>,
     meters: HashMap<Id, usize>,
     free_meters: Vec<usize>,
+    /// What the boxes of patches give, by the track or effect they belong to.
+    pub scopes: HashMap<Id, Arc<Scope>>,
     /// What went wrong while preparing the last plan, for the user.
     pub problems: Vec<String>,
 }
 
 impl Builder {
     pub fn new(rate: u32, host: Box<dyn Host>, offline: bool) -> Self {
-        Self { library: Library::new(rate), host, offline, known: HashMap::new(), free: (0..SLOTS).rev().collect(), meters: HashMap::new(), free_meters: (0..SLOTS).rev().collect(), problems: vec![] }
+        Self { library: Library::new(rate), host, offline, known: HashMap::new(), free: (0..SLOTS).rev().collect(), meters: HashMap::new(), free_meters: (0..SLOTS).rev().collect(), scopes: HashMap::new(), problems: vec![] }
     }
 
     pub fn host(&mut self) -> &mut dyn Host {
@@ -300,29 +303,43 @@ impl Builder {
         Arc::new(SamplerData { zones: out, envelope: *envelope })
     }
 
+    /// Builds a patch. What it lacks is noted, and stays silent.
+    fn patch(&mut self, id: Id, x: &kanade_core::Patch, effect: bool) -> Option<PatchUnit> {
+        let scope = if self.offline { Scope::none() } else { Scope::new(x.parts.len() + 1, false) };
+        match PatchUnit::new(x, self.library.rate as f32, effect, scope.clone(), |f| self.library.sample(f)) {
+            Ok(mut u) => {
+                self.problems.append(&mut u.problems);
+                if !self.offline { self.scopes.insert(id, scope); }
+                Some(u)
+            }
+            Err(e) => { self.problems.push(e.0); None }
+        }
+    }
+
     fn unit(&mut self, id: Id, settings: Settings, plan: &mut Plan) -> (usize, usize) {
         let kind = match &settings {
             Settings::Instrument(i) => match &**i {
                 Instrument::Plugin(p) => format!("plugin {} {}", p.path.display(), p.class),
                 // The player keeps a hold of its font, so another font needs another player.
                 Instrument::SoundFont { path, .. } => format!("font {}", path.display()),
-                Instrument::Patch(x) => build_of(x),
+                Instrument::Patch(_) => "patch".into(),
                 i => i.kind().into(),
             },
             Settings::Effect(e) => match &**e {
                 EffectKind::Plugin(p) => format!("plugin {} {}", p.path.display(), p.class),
-                EffectKind::Patch(x) => build_of(x),
+                EffectKind::Patch(_) => "patch".into(),
                 e => format!("effect {}", e.name()),
             },
         };
-        if let Some(k) = self.known.get(&id).filter(|k| k.kind == kind) {
+        if self.known.get(&id).is_some_and(|k| k.kind == kind) && let Some(k) = self.known.remove(&id) {
             let (slot, latency) = (k.slot, k.latency);
             let spec = match (&settings, &k.settings) {
                 (Settings::Instrument(new), Settings::Instrument(old)) if !Arc::ptr_eq(new, old) && new != old => match &**new {
                     Instrument::Synth(s) => Some(Spec::Synth(s.clone())),
                     Instrument::Sampler { zones, envelope } => Some(Spec::Sampler(self.sampler(zones, envelope))),
                     Instrument::SoundFont { bank, program, .. } => Some(Spec::SoundFont { bank: *bank, program: *program }),
-                    Instrument::Patch(_) => Some(Spec::Patch(new.clone())),
+                    Instrument::Patch(x) if matches!(&**old, Instrument::Patch(o) if x.same_build(o)) => Some(Spec::Patch(new.clone())),
+                    Instrument::Patch(x) => self.patch(id, x, false).map(|u| Spec::Rebuilt(Box::new(u))),
                     Instrument::Plugin(p) => {
                         self.host.restore(id, p);
                         None
@@ -333,6 +350,7 @@ impl Builder {
                         self.host.restore(id, p);
                         None
                     }
+                    EffectKind::Patch(x) if !matches!(&**old, EffectKind::Patch(o) if x.same_build(o)) => self.patch(id, x, true).map(|u| Spec::Rebuilt(Box::new(u))),
                     _ => Some(Spec::Effect(new.clone())),
                 },
                 _ => None,
@@ -340,9 +358,7 @@ impl Builder {
             if let Some(spec) = spec {
                 plan.specs.push((slot, spec));
             }
-            if let Some(k) = self.known.get_mut(&id) {
-                k.settings = settings;
-            }
+            self.known.insert(id, Known { settings, ..k });
             return (slot, latency);
         }
         self.forget(id, plan);
@@ -354,11 +370,11 @@ impl Builder {
                 Instrument::Sampler { zones, envelope } => Ok(Box::new(SamplerUnit::new(self.sampler(zones, envelope), rate as f32))),
                 Instrument::SoundFont { path, bank, program } => self.library.font(path).and_then(|f| Ok(Box::new(FontUnit::new(&f, *bank, *program, rate)?) as Box<dyn Unit>)),
                 Instrument::Plugin(p) => self.host.open(id, p, rate, self.offline),
-                Instrument::Patch(x) => PatchUnit::new(x, rate as f32, false).map(|u| Box::new(u) as Box<dyn Unit>),
+                Instrument::Patch(x) => Ok(self.patch(id, x, false).map_or_else(|| Box::new(Missing { instrument }) as Box<dyn Unit>, |u| Box::new(u))),
             },
             Settings::Effect(e) => match &**e {
                 EffectKind::Plugin(p) => self.host.open(id, p, rate, self.offline),
-                EffectKind::Patch(x) => PatchUnit::new(x, rate as f32, true).map(|u| Box::new(u) as Box<dyn Unit>),
+                EffectKind::Patch(x) => Ok(self.patch(id, x, true).map_or_else(|| Box::new(Missing { instrument }) as Box<dyn Unit>, |u| Box::new(u))),
                 _ => Ok(effects::build(e, rate as f32).unwrap_or(Box::new(Missing { instrument }))),
             },
         };
@@ -377,6 +393,7 @@ impl Builder {
     }
 
     fn forget(&mut self, id: Id, plan: &mut Plan) {
+        self.scopes.remove(&id);
         if let Some(k) = self.known.remove(&id) {
             plan.gone.push(k.slot);
             self.free.push(k.slot);
@@ -640,11 +657,4 @@ fn audible(p: &Project) -> (Set<(Id, Id)>, Option<Set<Id>>) {
     let (into, onward) = (grow(solo.clone(), false), grow(solo, true));
     let open = edges.iter().copied().filter(|(a, b)| onward.contains(a) || into.contains(b)).collect();
     (open, Some(into.into_iter().collect()))
-}
-
-/// How a patch is built, apart from where its knobs stand: with the same build, a running one can go on.
-fn build_of(x: &kanade_core::Patch) -> String {
-    let mut x = x.clone();
-    for k in &mut x.knobs { k.value = 0.0 }
-    format!("patch {x:?}")
 }

@@ -145,7 +145,7 @@ impl Mixer {
         for (slot, unit) in &mut new.fresh {
             self.units[*slot] = unit.take();
         }
-        for (slot, spec) in &new.specs {
+        for (slot, spec) in &mut new.specs {
             if let Some(u) = &mut self.units[*slot] {
                 u.configure(spec);
             }

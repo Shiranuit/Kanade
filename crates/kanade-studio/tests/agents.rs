@@ -56,7 +56,7 @@ fn an_agent_gets_through_a_whole_song() {
     let list = tools["result"]["tools"].as_array().unwrap();
     for t in list {
         assert_eq!(t["inputSchema"]["type"], "object", "{t}");
-        let free = ["songs_list", "song_create", "song_open", "plugins_list", "sounds_find", "settings", "collection", "collection_change", "collection_export", "check", "jobs", "script", "sound_try"].contains(&t["name"].as_str().unwrap());
+        let free = ["songs_list", "song_create", "song_open", "plugins_list", "sounds_find", "settings", "collection", "collection_change", "collection_export", "check", "jobs", "script", "sound_try", "patch_look", "sound_keep", "extensions"].contains(&t["name"].as_str().unwrap());
         assert!(free || t["inputSchema"]["required"].as_array().unwrap().contains(&json!("song")), "{} names its song", t["name"]);
     }
     println!("{} tools, {} characters", list.len(), tools["result"].to_string().len());
@@ -320,4 +320,61 @@ fn scenes_change_the_layers() {
     assert!(a.ok("song_read", json!({"song": s})).contains("Calm for 12 beats, then Calm for 8 beats"));
     drop(a);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn an_agent_builds_sounds_from_boxes() {
+    let (channel, dir, studio) = setup("boxes");
+    serve::start(studio.clone(), channel.clone()).unwrap();
+    let mut a = Agent::new(&channel, "Tester");
+    let song = compose(&mut a, "Boxes", &dir);
+    let found = a.ok("sounds_find", json!({"search": "calm"}));
+    assert!(found.contains("KEYS") || found.contains("PADS"), "{found}");
+    let name = studio.ready().iter().find(|r| !r.effect && !r.patch.knobs.is_empty()).unwrap().patch.clone();
+    let made = a.ok("track_add", json!({"song": song, "name": "Ready", "kind": "ready", "ready": name.name, "settings": {name.knobs[0].name.clone(): name.knobs[0].high}}));
+    assert!(made.contains("Knobs:"), "{made}");
+    assert!(a.no("track_add", json!({"song": song, "name": "None", "kind": "ready", "ready": "No such sound"})).contains("no ready-made"));
+
+    // From nothing to a sound, with what each box gives.
+    let t = a.ok("patch_change", json!({"song": song, "track": "Ready", "begin": "empty", "steps": [
+        {"do": "describe", "name": "Bell", "values": {"about": "A small bell", "tags": ["calm"], "voices": 6}},
+        {"do": "add", "kind": "noise"},
+        {"do": "add", "kind": "envelope", "name": "tick", "values": {"attack": 0.001, "decay": 0.01, "sustain": 0}},
+        {"do": "add", "kind": "metal", "name": "bell", "values": {"shape": "bell", "input": "noise * tick", "ring": 2}},
+        {"do": "add", "kind": "knob", "name": "bright", "values": {"value": 1500, "low": 200, "high": 9000}},
+        {"do": "add", "kind": "filter", "values": {"hz": "bright"}},
+        {"do": "connect", "from": "bell", "box": "filter", "socket": "input"},
+        {"do": "connect", "from": "filter", "box": "out", "socket": "left"},
+        {"do": "connect", "from": "velocity", "box": "out", "socket": "left", "how": "multiply"}]}));
+    assert!(t.contains("bright: knob, 1500 (200 to 9000)") && t.contains("out: filter * velocity sounds") && !t.contains("NOT") && !t.contains("NOTHING"), "{t}");
+    // What does not fit changes nothing at all.
+    let wrong = a.no("patch_change", json!({"song": song, "track": "Ready", "steps": [{"do": "remove", "box": "bright"}, {"do": "connect", "from": "nowhere", "box": "filter", "socket": "hz"}]}));
+    assert!(wrong.contains("Step 2") && wrong.contains("nowhere"), "{wrong}");
+    let ring = a.no("patch_change", json!({"song": song, "track": "Ready", "steps": [{"do": "set", "box": "bell", "values": {"rings": 2}}]}));
+    assert!(ring.contains("rings"), "{ring}");
+    let look = a.ok("patch_look", json!({"song": song, "track": "Ready"}));
+    assert!(t.ends_with(&look) && look.contains("resonance = 0.2,"), "{look}");
+    a.ok("sound_try", json!({"song": song, "track": "Ready", "notes": ["A4"]}));
+
+    // Kept, found and used again, and taken away.
+    a.ok("sound_keep", json!({"song": song, "track": "Ready", "name": "Tea bell"}));
+    assert!(a.ok("sounds_find", json!({"search": "small bell"})).contains("Tea bell: A small bell [calm]"));
+    a.ok("track_add", json!({"song": song, "name": "Again", "kind": "ready", "ready": "tea bell"}));
+    a.ok("sound_keep", json!({"name": "Tea bell", "remove": true}));
+    assert!(!a.ok("sounds_find", json!({})).contains("Tea bell"));
+
+    // An effect with an extension, which goes with the song.
+    let twice = include_str!("twice.wat");
+    assert!(a.ok("extensions", json!({"text": twice})).contains("by 0 to 4, 2 unless given"));
+    let e = a.ok("effect_add", json!({"song": song, "track": "Again", "effect": "patch", "patch": {"name": "Louder", "parts": [{"name": "twice", "part": "extension", "extension": "twice", "inputs": {"input": "input"}}], "out": "twice"}}));
+    let e: u64 = e.split(['[', ']']).nth(1).unwrap().parse().unwrap();
+    let t = a.ok("patch_change", json!({"song": song, "effect": e, "steps": [{"do": "set", "box": "twice", "values": {"by": 3}}]}));
+    assert!(t.contains("twice: twice {by = 3") && t.contains("sounds"), "{t}");
+    let path = dir.join("boxes.kanade");
+    a.ok("song_save", json!({"song": song, "path": path}));
+    assert!(a.no("extensions", json!({"remove": "twice"})).contains("used in"));
+    a.ok("song_close", json!({"song": song}));
+    a.ok("extensions", json!({"remove": "twice"}));
+    a.ok("song_open", json!({"path": path}));
+    assert!(a.ok("extensions", json!({})).contains("twice (came with a song)"));
 }

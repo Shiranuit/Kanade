@@ -4,13 +4,14 @@ The **Browser** holds everything that can make or change sound. Double-click an 
 
 ## Without buying anything
 
+- **Ready-made sounds**: over 70 instruments and a dozen effects come with Kanade, from koto and choir to taiko and footsteps. Search by name, mood or use: `calm`, `battle`, `japanese`, `loop`. They are calculated, not recorded, so there is nothing to download and no licence to think about.
+- **[The sound editor](sound-editor.md)**: change any of them, or build your own from boxes and wires.
 - **Kanade synth**: ready at once, with a panel that explains itself.
 - **SoundFonts** (`.sf2`): one file with many instruments. Free ones are easy to find.
 - **Folders of recordings.** Give Kanade a folder with one file per note, and it becomes an instrument. The notes are read from the file names, such as `Koto_D4.wav`. Marks for strength are understood too: `pp`, `mf`, `ff`, or `v1`, `v2`.
 - **A single recording.** Kanade recognizes its note and spreads it over the keyboard.
 - **Drum kits**: several files, one for each key.
 - **Your own recordings**, from a microphone or from what the computer plays.
-- **Sounds built from small parts**: see [Scripts](scripts.md#sounds-of-your-own).
 
 Recordings can be WAV, AIFF, FLAC, OGG, MP3, M4A or AAC.
 

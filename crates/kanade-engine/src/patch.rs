@@ -1,15 +1,23 @@
 //! Plays patches: small parts and formulas, worked out in short stretches rather than sample by sample.
 
-use kanade_core::patch::{KNOBS, MOST_KNOBS, One, PartKind, Pass, Patch, Program, Step, Two};
-use kanade_core::{EffectKind, Instrument, Result};
+use std::f32::consts::{FRAC_PI_4, TAU};
+use std::sync::Arc;
 
-use crate::dsp::{Env, EnvelopeRates, Glide, Svf, SvfRates, cubic, pace};
+use kanade_core::patch::{KNOBS, MOST_KNOBS, One, PartKind, Pass, Patch, Pipe, Program, Step, Two};
+use kanade_core::{EffectKind, Instrument, Result, extension};
+
+use crate::bodies::{BowBody, MetalBody, PipeBody, StringBody, VowelBody};
+use crate::dsp::{Env, EnvelopeRates, Glide, Svf, SvfRates, cubic, exp2, pace};
+use crate::extension::Runner;
 use crate::instruments::{loudness, wave};
+use crate::sample::Sample;
+use crate::scope::Scope;
+use crate::tables::{Waves, waves};
 use crate::unit::{Context, Event, Queue, Spec, Unit};
 
 /// Samples worked out at once.
-const PIECE: usize = 32;
-type Row = [f32; PIECE];
+pub(crate) const PIECE: usize = 32;
+pub(crate) type Row = [f32; PIECE];
 
 /// What a part remembers.
 #[derive(Clone)]
@@ -22,14 +30,47 @@ enum State {
     Filter { svf: Svf, rates: SvfRates, at: (f32, f32) },
     Line { data: Vec<f32>, at: usize, low: f32 },
     One(f32),
+    Stack([f32; 16]),
+    /// Where in the recording it is.
+    Recording(f64),
+    Grains(Box<Cloud>),
+    String(Box<StringBody>),
+    Bow(Box<BowBody>, u32),
+    Pipe(Box<PipeBody>, u32),
+    Metal(Box<MetalBody>),
+    Vowel(VowelBody),
+}
+
+/// Pieces of a recording that sound at once.
+const CLOUD: usize = 48;
+#[derive(Clone)]
+struct Cloud {
+    grains: [Grain; CLOUD],
+    /// Until the next one, as a part of the time between two.
+    next: f32,
+    seed: u32,
+}
+#[derive(Clone, Copy, Default)]
+struct Grain {
+    at: f64,
+    speed: f32,
+    /// How far it is, from 0 to 1, and how much with each sample. 0 for one that rests.
+    done: f32,
+    step: f32,
+    side: [f32; 2],
 }
 
 /// What of a part does not change, worked out for the sample rate.
-#[derive(Clone, Copy)]
 enum Fixed {
     Nothing,
     Envelope(EnvelopeRates),
     Level(f32, f32),
+    Sample(Arc<Sample>),
+    Waves(Arc<Waves>),
+    /// How far each voice of a stack lies from the pitch (-1 to 1), and how loud it is on both sides at full width.
+    Stack(Box<[(f32, [f32; 2]); 16]>),
+    /// Its place among the runners.
+    Runner(usize),
 }
 
 struct Voice {
@@ -56,31 +97,51 @@ pub struct PatchUnit {
     rows: Vec<Row>,
     /// Where the knobs stand, and where they are going.
     knobs: [(f32, f32); MOST_KNOBS],
+    /// Numbers that are on their way to another one: where they are, and where they go.
+    moving: Vec<(usize, f32, f32)>,
+    runners: Vec<Runner>,
     voices: Vec<Voice>,
     queue: Queue,
     clock: u64,
     rate: f32,
     effect: bool,
     shaped: bool,
+    pub scope: Arc<Scope>,
+    /// What could not be found.
+    pub problems: Vec<String>,
 }
 
-fn noise(seed: &mut u32) -> f32 {
+#[inline]
+pub(crate) fn noise(seed: &mut u32) -> f32 {
     *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
     *seed as i32 as f32 / i32::MAX as f32
 }
 
 impl PatchUnit {
-    pub fn new(patch: &Patch, rate: f32, effect: bool) -> Result<Self> {
+    /// `sample` brings recordings, at the same rate.
+    pub fn new(patch: &Patch, rate: f32, effect: bool, scope: Arc<Scope>, mut sample: impl FnMut(&std::path::Path) -> Result<Arc<Sample>>) -> Result<Self> {
         let program = patch.program(effect)?;
-        let fixed = patch.parts.iter().map(|p| match &p.kind {
-            PartKind::Envelope(e) => Fixed::Envelope(EnvelopeRates::new(e, rate)),
-            PartKind::Level { attack, release, .. } => Fixed::Level(pace(*attack, rate), pace(*release, rate)),
-            _ => Fixed::Nothing,
+        let (mut problems, mut runners) = (vec![], vec![]);
+        let many = if effect { 1 } else { patch.voices.clamp(1, 32) as usize };
+        let fixed = patch.parts.iter().map(|p| {
+            let made = match &p.kind {
+                PartKind::Envelope(e) => Ok(Fixed::Envelope(EnvelopeRates::new(e, rate))),
+                PartKind::Level { attack, release, .. } => Ok(Fixed::Level(pace(*attack, rate), pace(*release, rate))),
+                PartKind::Recording { file, .. } | PartKind::Grains { file, .. } => if file.as_os_str().is_empty() { kanade_core::fail(format!("{}: choose a recording for \"{}\"", patch.name, p.name)) } else { sample(file).map(Fixed::Sample) },
+                PartKind::Table { table, file, .. } => waves(table, file.as_ref()).map(Fixed::Waves),
+                PartKind::Stack { voices, .. } => Ok(Fixed::Stack(Box::new(spread(*voices as usize)))),
+                PartKind::Extension { extension: name, .. } => match extension::find(name) {
+                    Some(e) => Runner::new(&e, rate, 32).map(|r| { runners.push(r); Fixed::Runner(runners.len() - 1) }),
+                    None => kanade_core::fail(format!("{} needs the extension \"{name}\", which is not installed", patch.name)),
+                },
+                _ => Ok(Fixed::Nothing),
+            };
+            made.unwrap_or_else(|e| { problems.push(e.0); Fixed::Nothing })
         }).collect();
         let state = |voice: usize| patch.parts.iter().enumerate().map(|(i, p)| {
             let seed = 0x1234_5678u32.wrapping_add((voice * 977 + i * 7919) as u32);
             match &p.kind {
-                PartKind::Wave { .. } => State::Phase(0.0),
+                PartKind::Wave { .. } | PartKind::Table { .. } => State::Phase(0.0),
                 PartKind::Noise => State::Noise(seed),
                 PartKind::Random { .. } => State::Random { phase: 1.0, now: 0.0, seed },
                 PartKind::Envelope(_) => State::Envelope(Env::default()),
@@ -88,16 +149,59 @@ impl PatchUnit {
                 PartKind::Delay { longest, .. } => State::Line { data: vec![0.0; (longest * rate) as usize + 8], at: 0, low: 0.0 },
                 PartKind::Slow { .. } => State::One(f32::NAN),
                 PartKind::Level { .. } => State::One(0.0),
-                PartKind::Value { .. } => State::Nothing,
+                PartKind::Value { .. } | PartKind::Extension { .. } => State::Nothing,
+                PartKind::Stack { .. } => State::Stack(std::array::from_fn(|k| (seed.wrapping_mul(2_654_435_761).wrapping_add((k as u32).wrapping_mul(1_640_531_527)) >> 8) as f32 / (1 << 24) as f32)),
+                PartKind::Recording { .. } => State::Recording(0.0),
+                PartKind::Grains { .. } => State::Grains(Box::new(Cloud { grains: [Grain::default(); CLOUD], next: 0.0, seed })),
+                PartKind::String { .. } => State::String(Box::new(StringBody::new(rate))),
+                PartKind::Bow { .. } => State::Bow(Box::new(BowBody::new(rate)), seed),
+                PartKind::Pipe { .. } => State::Pipe(Box::new(PipeBody::new(rate)), seed),
+                PartKind::Metal { .. } => State::Metal(Box::new(MetalBody::new())),
+                PartKind::Vowel { .. } => State::Vowel(VowelBody::default()),
             }
         }).collect::<Vec<_>>();
-        let many = if effect { 1 } else { patch.voices.clamp(1, 32) as usize };
         let voices = (0..many).map(|i| Voice { state: state(i), id: 0, pitch: 60, velocity: 0.0, bend: Glide::default(), held: effect, active: effect, age: 0, free: 0, quiet: 0, time: 0.0, fade: 1.0 }).collect();
         let mut rows = vec![[0.0; PIECE]; program.registers];
         for (r, x) in &program.fixed { rows[*r] = [*x; PIECE] }
         let mut knobs = [(0.0, 0.0); MOST_KNOBS];
         for (k, n) in knobs.iter_mut().zip(&patch.knobs) { *k = (n.value, n.value) }
-        Ok(Self { shaped: patch.has_envelope(), patch: patch.clone(), program, fixed, rows, knobs, voices, queue: Queue::default(), clock: 0, rate, effect })
+        Ok(Self { shaped: patch.has_envelope(), patch: patch.clone(), moving: Vec::with_capacity(program.fixed.len()), program, fixed, rows, knobs, runners, voices, queue: Queue::default(), clock: 0, rate, effect, scope, problems })
+    }
+
+    /// Goes on where another one is, so that notes sound through a change. What the other one had is left with it.
+    fn adopt(&mut self, old: &mut Self) {
+        if old.rate != self.rate || old.effect != self.effect { return }
+        std::mem::swap(&mut self.queue, &mut old.queue);
+        self.clock = old.clock;
+        for (i, k) in self.patch.knobs.iter().enumerate() {
+            if let Some(j) = old.patch.knobs.iter().position(|o| o.name == k.name) { self.knobs[i].0 = old.knobs[j].0 }
+        }
+        // The same calculation with other numbers: they glide. Any other one begins at once.
+        if self.program.steps == old.program.steps && self.program.registers == old.program.registers {
+            for &(r, x) in &self.program.fixed {
+                let from = old.rows[r][PIECE - 1];
+                if from != x { self.rows[r] = [from; PIECE]; self.moving.push((r, from, x)) }
+            }
+        }
+        for (i, p) in self.patch.parts.iter().enumerate() {
+            let Some(j) = old.patch.parts.iter().position(|o| o.name == p.name && std::mem::discriminant(&o.kind) == std::mem::discriminant(&p.kind)) else {
+                // An envelope that comes to a sounding note begins there.
+                for (v, o) in self.voices.iter_mut().zip(&old.voices) { if let (State::Envelope(e), true) = (&mut v.state[i], o.active && o.held) { e.start() } }
+                continue;
+            };
+            if let (Fixed::Runner(a), Fixed::Runner(b)) = (&self.fixed[i], &old.fixed[j])
+                && self.runners[*a].same(&old.runners[*b]) { std::mem::swap(&mut self.runners[*a], &mut old.runners[*b]) }
+            for (v, o) in self.voices.iter_mut().zip(&mut old.voices) {
+                let (a, b) = (&mut v.state[i], &mut o.state[j]);
+                let fits = match (&*a, &*b) { (State::Line { data: x, .. }, State::Line { data: y, .. }) => x.len() == y.len(), _ => true };
+                if fits { std::mem::swap(a, b) }
+                // A filter works out its new cut by itself, whatever stood there.
+                if let State::Filter { at, .. } = a { at.0 = f32::NAN }
+            }
+        }
+        for (v, o) in self.voices.iter_mut().zip(&old.voices) {
+            (v.id, v.pitch, v.velocity, v.bend, v.held, v.active, v.age, v.free, v.quiet, v.time, v.fade) = (o.id, o.pitch, o.velocity, o.bend, o.held, o.active, o.age, o.free, o.quiet, o.time, o.fade);
+        }
     }
 
     fn turn(&mut self, new: &Patch) {
@@ -109,8 +213,9 @@ impl PatchUnit {
             Event::On { pitch, velocity, id, .. } => {
                 self.clock += 1;
                 let Some(i) = self.voices.iter().position(|v| !v.active).or_else(|| (0..self.voices.len()).min_by_key(|i| (self.voices[*i].held, self.voices[*i].age))) else { return };
+                for r in &mut self.runners { r.start(i) }
                 let v = &mut self.voices[i];
-                for s in &mut v.state {
+                for (s, p) in v.state.iter_mut().zip(&self.patch.parts) {
                     match s {
                         State::Phase(p) => *p = 0.0,
                         State::Random { phase, .. } => *phase = 1.0,
@@ -118,7 +223,15 @@ impl PatchUnit {
                         State::Filter { svf, at, .. } => (*svf, at.0) = (Svf::default(), f32::NAN),
                         State::Line { data, low, .. } => { data.fill(0.0); *low = 0.0 }
                         State::One(x) => *x = f32::NAN,
-                        State::Nothing | State::Noise(_) => {}
+                        State::Recording(at) => *at = if let PartKind::Recording { begin, .. } = p.kind { (begin * self.rate) as f64 } else { 0.0 },
+                        State::Grains(c) => { c.grains = [Grain::default(); CLOUD]; c.next = 0.0 }
+                        State::String(b) => b.start(),
+                        State::Bow(b, _) => b.start(),
+                        State::Pipe(b, _) => b.start(),
+                        State::Metal(b) => b.start(),
+                        State::Vowel(b) => b.start(),
+                        // Waves of a stack go on from anywhere, so no two notes begin alike.
+                        State::Nothing | State::Noise(_) | State::Stack(_) => {}
                     }
                 }
                 (v.id, v.pitch, v.velocity, v.age) = (id, pitch, loudness(velocity), self.clock);
@@ -196,9 +309,96 @@ impl PatchUnit {
                     }
                 }
                 Step::Part(p, input, o) => {
-                    let [a, b, c, d] = input.map(|r| rows[r]);
+                    let kind = &self.patch.parts[p].kind;
+                    if let Fixed::Runner(k) = self.fixed[p] {
+                        let mut out = [[0.0; PIECE]; 3];
+                        self.runners[k].run(v, &std::array::from_fn(|i| &rows[input[i]]), &mut out, n);
+                        rows[o] = out[0];
+                        if kind.stereo() { (rows[o + 1], rows[o + 2]) = (out[1], out[2]) }
+                        continue;
+                    }
+                    let [a, b, c, d, e, f, ..] = input.map(|r| rows[r]);
+                    if let State::Stack(_) | State::Recording(_) | State::Grains(_) = voice.state[p] {
+                        let mut out = [[0.0; PIECE]; 2];
+                        let [left, right] = &mut out;
+                        match (&mut voice.state[p], kind, &self.fixed[p]) {
+                            (State::Stack(at), PartKind::Stack { shape, .. }, Fixed::Stack(places)) => for (at, (off, side)) in at.iter_mut().zip(&**places) {
+                                if side[0] + side[1] == 0.0 { continue }
+                                let apart = exp2(b[0].clamp(0.0, 1200.0) * off / 1200.0) / rate;
+                                let wide = c[0].clamp(0.0, 1.0);
+                                let middle = ((side[0] * side[0] + side[1] * side[1]) * 0.5).sqrt();
+                                let (gl, gr) = (middle + (side[0] - middle) * wide, middle + (side[1] - middle) * wide);
+                                for i in 0..n {
+                                    let step = a[i] * apart;
+                                    let y = wave(*shape, *at, step.abs().max(1e-7));
+                                    left[i] += y * gl;
+                                    right[i] += y * gr;
+                                    *at += step;
+                                    *at -= at.floor();
+                                }
+                            },
+                            (State::Recording(at), PartKind::Recording { again, .. }, Fixed::Sample(s)) => {
+                                let len = s.len();
+                                for i in 0..n {
+                                    if *at >= len as f64 { if *again && len > 64 { *at %= len as f64 } else { break } }
+                                    [left[i], right[i]] = read(s, *at);
+                                    *at = (*at + a[i].clamp(0.0, 32.0) as f64).max(0.0);
+                                }
+                            }
+                            (State::Grains(cloud), _, Fixed::Sample(s)) => {
+                                let len = s.len() as f64;
+                                let (size, many) = (c[0].clamp(0.003, 4.0) * rate, d[0].clamp(0.0, 400.0));
+                                // So many of them would otherwise only be louder.
+                                let loud = 1.0 / (size / rate * many * 0.375).max(1.0).sqrt();
+                                let mut at = 0;
+                                while at < n {
+                                    if cloud.next <= 0.0 {
+                                        let mut r = || noise(&mut cloud.seed);
+                                        let (off, side, late) = (r(), r() * f[0].clamp(0.0, 1.0), r());
+                                        cloud.next += (1.0 + late * 0.45 * e[0].clamp(0.0, 1.0)).max(0.1);
+                                        if let Some(g) = cloud.grains.iter_mut().find(|g| g.step == 0.0) {
+                                            let speed = b[at].clamp(0.0, 32.0);
+                                            let from = (a[at].clamp(0.0, 1.0) as f64 + off as f64 * e[0].clamp(0.0, 1.0) as f64 * 0.25).clamp(0.0, 1.0) * (len - (size * speed) as f64).max(0.0);
+                                            let angle = (side + 1.0) * FRAC_PI_4;
+                                            *g = Grain { at: from, speed, done: 0.0, step: 1.0 / size, side: [angle.cos() * loud * 1.41, angle.sin() * loud * 1.41] };
+                                        }
+                                    }
+                                    let pace = many / rate;
+                                    let stretch = if pace > 0.0 { ((cloud.next / pace).ceil().max(1.0) as usize).min(n - at) } else { n - at };
+                                    for g in cloud.grains.iter_mut().filter(|g| g.step > 0.0) {
+                                        for i in at..at + stretch {
+                                            if g.done >= 1.0 || g.at >= len { g.step = 0.0; break }
+                                            let shape = 0.5 - 0.5 * (g.done * TAU).cos();
+                                            let [x, y] = read(s, g.at);
+                                            left[i] += x * shape * g.side[0];
+                                            right[i] += y * shape * g.side[1];
+                                            g.at += g.speed as f64;
+                                            g.done += g.step;
+                                        }
+                                    }
+                                    cloud.next -= pace * stretch as f32;
+                                    at += stretch;
+                                }
+                            }
+                            _ => {}
+                        }
+                        for i in 0..n { rows[o][i] = (left[i] + right[i]) * 0.5 }
+                        (rows[o + 1], rows[o + 2]) = (*left, *right);
+                        continue;
+                    }
                     let o = &mut rows[o][..n];
-                    match (&mut voice.state[p], &self.patch.parts[p].kind, &self.fixed[p]) {
+                    match (&mut voice.state[p], kind, &self.fixed[p]) {
+                        (State::Phase(at), _, Fixed::Waves(w)) => for i in 0..n {
+                            let step = a[i] / rate;
+                            o[i] = w.at(b[i], *at, step.abs());
+                            *at += step;
+                            *at -= at.floor();
+                        },
+                        (State::String(s), ..) => s.run([&a, &b, &c, &d, &e], o, rate),
+                        (State::Bow(s, seed), ..) => s.run([&a, &b, &c, &d], o, rate, seed),
+                        (State::Pipe(s, seed), PartKind::Pipe { shape, .. }, _) => s.run(*shape == Pipe::Closed, [&a, &b, &c, &d], o, rate, seed),
+                        (State::Metal(s), PartKind::Metal { shape, .. }, _) => s.run(*shape, [&a, &b, &c, &d], o, rate),
+                        (State::Vowel(s), ..) => s.run([&a, &b, &c], o, rate),
                         (State::Phase(at), PartKind::Wave { shape, .. }, _) => for i in 0..n {
                             let step = a[i] / rate;
                             let x = *at + b[i];
@@ -258,6 +458,11 @@ impl PatchUnit {
         }
 
         let [a, b] = self.program.out.map(|r| rows[r]);
+        if self.scope.wanted() && (self.effect || voice.age == self.clock) {
+            for (i, r) in self.program.parts.iter().enumerate() { self.scope.write(i, &rows[*r][..n], None) }
+            self.scope.write(self.program.parts.len(), &a[..n], Some(&b[..n]));
+            self.scope.step(n);
+        }
         let good = |x: f32| if x.is_finite() { x.clamp(-8.0, 8.0) } else { 0.0 };
         if self.effect {
             for i in 0..n { (l[i], r[i]) = (good(a[i]), good(b[i])) }
@@ -291,6 +496,13 @@ impl PatchUnit {
                 for (j, x) in self.rows[KNOBS + i].iter_mut().enumerate() { *x = k.0 + (new - k.0) * j as f32 / PIECE as f32 }
                 k.0 = new;
             }
+            self.moving.retain_mut(|(r, now, goal)| {
+                let new = if (*goal - *now).abs() <= goal.abs() * 1e-4 + 1e-7 { *goal } else { *now + (*goal - *now) * slow };
+                for (j, x) in self.rows[*r].iter_mut().enumerate() { *x = *now + (new - *now) * (j + 1) as f32 / PIECE as f32 }
+                let there = *now == new;
+                *now = new;
+                !there
+            });
             for v in 0..self.voices.len() {
                 if self.voices[v].active { self.piece(v, &mut l[at..at + n], &mut r[at..at + n], from + at, context) }
             }
@@ -324,11 +536,70 @@ impl Unit for PatchUnit {
         });
         self.queue = queue;
     }
-    fn configure(&mut self, spec: &Spec) {
+    fn configure(&mut self, spec: &mut Spec) {
         match spec {
             Spec::Patch(i) => if let Instrument::Patch(p) = &**i { self.turn(p) },
             Spec::Effect(k) => if let EffectKind::Patch(p) = &**k { self.turn(p) },
+            Spec::Rebuilt(new) => {
+                new.adopt(self);
+                // What was there goes back with the plan, to be cleared away elsewhere.
+                std::mem::swap(self, new);
+            }
             _ => {}
         }
     }
+}
+
+/// Where the voices of a stack stand: evenly from side to side, but not quite, so that they never fall into step.
+fn spread(n: usize) -> [(f32, [f32; 2]); 16] {
+    let n = n.clamp(1, 16);
+    let loud = 1.0 / (n as f32).sqrt();
+    std::array::from_fn(|i| {
+        if i >= n { return (0.0, [0.0; 2]) }
+        if n == 1 { return (0.0, [1.0; 2]) }
+        let even = i as f32 / (n - 1) as f32 * 2.0 - 1.0;
+        let off = even + if i == 0 || i == n - 1 { 0.0 } else { 0.35 / n as f32 * (i as f32 * 2.4).sin() };
+        // Neighbours in pitch stand on opposite sides.
+        let side = even.abs() * if i % 2 == 0 { 1.0 } else { -1.0 } * if even < 0.0 { 1.0 } else { -1.0 };
+        let angle = (side + 1.0) * FRAC_PI_4;
+        (off, [angle.cos() * loud * 1.41, angle.sin() * loud * 1.41])
+    })
+}
+
+#[inline]
+fn read(s: &Sample, at: f64) -> [f32; 2] {
+    let (len, i) = (s.len(), at as usize);
+    if i >= len { return [0.0; 2] }
+    let t = (at - i as f64) as f32;
+    let g = |x: &[f32], j: usize| x.get(j).copied().unwrap_or(0.0);
+    let one = |x: &[f32]| cubic(x[i.saturating_sub(1)], x[i], g(x, i + 1), g(x, i + 2), t);
+    [one(&s.left), one(&s.right)]
+}
+
+/// What the boxes of a patch give while a note is held for a while: how each looks, unheard.
+/// For an effect, a short row of tones goes through it.
+pub fn look(patch: &Patch, effect: bool, key: u8, held: f32, sample: impl FnMut(&std::path::Path) -> Result<Arc<Sample>>) -> Result<Arc<Scope>> {
+    const RATE: f32 = 48000.0;
+    crate::fast_floats();
+    let scope = Scope::new(patch.parts.len() + 1, true);
+    scope.want();
+    let mut patch = patch.clone();
+    patch.voices = 1;
+    let mut u = PatchUnit::new(&patch, RATE, effect, scope.clone(), sample)?;
+    let context = Context { rate: RATE, playing: true, bpm: 100.0, beat: 0.0, sample: 0, beats_per_bar: 4 };
+    let (mut l, mut r) = ([0.0; 256], [0.0; 256]);
+    if !effect { u.event(0, Event::On { pitch: key, velocity: 0.8, id: 1, bends: false }) }
+    let hz = 440.0 * exp2((key as f32 - 69.0) / 12.0);
+    let blocks = (held.clamp(0.05, 4.0) * RATE / 256.0) as usize;
+    for b in 0..blocks {
+        if effect {
+            for i in 0..256 {
+                let t = (b * 256 + i) as f32 / RATE;
+                let x = wave(kanade_core::Wave::Saw, (t * hz).fract(), hz / RATE) * (-(t % 0.5) * 7.0).exp() * 0.5;
+                (l[i], r[i]) = (x, x);
+            }
+        }
+        u.process(&mut l, &mut r, &Context { beat: b as f64 * 256.0 / RATE as f64 * 100.0 / 60.0, ..context });
+    }
+    Ok(scope)
 }

@@ -22,7 +22,7 @@ pub fn build(kind: &Arc<EffectKind>, rate: f32) -> Option<Box<dyn Unit>> {
         EffectKind::Stereo { .. } => Box::new(Stereo { rate, width: 1.0, low: None, state: [0.0; 2] }),
         EffectKind::Plugin(_) | EffectKind::Patch(_) => return None,
     };
-    unit.configure(&Spec::Effect(kind.clone()));
+    unit.configure(&mut Spec::Effect(kind.clone()));
     Some(unit)
 }
 
@@ -43,7 +43,7 @@ impl Unit for Eq {
             }
         }
     }
-    fn configure(&mut self, spec: &Spec) {
+    fn configure(&mut self, spec: &mut Spec) {
         if let Spec::Effect(k) = spec
             && let EffectKind::Eq { bands } = &**k {
                 for i in 0..MAX_BANDS {
@@ -82,7 +82,7 @@ impl Unit for Compressor {
             *r *= g;
         }
     }
-    fn configure(&mut self, spec: &Spec) {
+    fn configure(&mut self, spec: &mut Spec) {
         if let Spec::Effect(k) = spec
             && let EffectKind::Compressor { threshold_db, ratio, attack_ms, release_ms, knee_db, makeup_db } = **k {
                 self.set = [threshold_db, 1.0 - 1.0 / ratio.max(1.0), knee_db.max(0.01), pace(attack_ms * 2e-3, self.rate), pace(release_ms * 2e-3, self.rate), makeup_db];
@@ -198,7 +198,7 @@ impl Unit for Limiter {
         }
         self.reduction = self.reduction.max(-db(lowest));
     }
-    fn configure(&mut self, spec: &Spec) {
+    fn configure(&mut self, spec: &mut Spec) {
         if let Spec::Effect(k) = spec
             && let EffectKind::Limiter { gain_db, ceiling_db, release_ms } = **k {
                 self.boost = gain(gain_db);
@@ -321,7 +321,7 @@ impl Unit for Reverb {
             *r = (mid - side) * 0.6;
         }
     }
-    fn configure(&mut self, spec: &Spec) {
+    fn configure(&mut self, spec: &mut Spec) {
         if let Spec::Effect(k) = spec
             && let EffectKind::Reverb { size, damping, predelay_ms, low_cut_hz, width } = **k {
                 self.feedback = self.lengths.map(|n| 10f32.powf(-3.0 * n / (size.clamp(0.1, 30.0) * self.rate)));
@@ -377,7 +377,7 @@ impl Unit for Echo {
             *r = y[1];
         }
     }
-    fn configure(&mut self, spec: &Spec) {
+    fn configure(&mut self, spec: &mut Spec) {
         if let Spec::Effect(k) = spec
             && let EffectKind::Delay { beats, feedback, ping_pong, high_cut_hz } = **k {
                 self.beats = beats.max(0.01);
@@ -415,7 +415,7 @@ impl Unit for Saturator {
             }
         }
     }
-    fn configure(&mut self, spec: &Spec) {
+    fn configure(&mut self, spec: &mut Spec) {
         if let Spec::Effect(k) = spec
             && let EffectKind::Saturator { drive_db } = **k {
                 self.drive = gain(drive_db.clamp(0.0, 48.0));
@@ -451,7 +451,7 @@ impl Unit for Chorus {
             self.at = (self.at + 1) % n;
         }
     }
-    fn configure(&mut self, spec: &Spec) {
+    fn configure(&mut self, spec: &mut Spec) {
         if let Spec::Effect(k) = spec
             && let EffectKind::Chorus { rate_hz, depth } = **k {
                 self.hz = rate_hz.clamp(0.01, 10.0);
@@ -480,7 +480,7 @@ impl Unit for Stereo {
             *r = mid - side;
         }
     }
-    fn configure(&mut self, spec: &Spec) {
+    fn configure(&mut self, spec: &mut Spec) {
         if let Spec::Effect(k) = spec
             && let EffectKind::Stereo { width, mono_below_hz } = **k {
                 self.width = width.clamp(0.0, 4.0);

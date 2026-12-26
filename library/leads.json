@@ -1,0 +1,83 @@
+[
+  {
+    "name": "Soft lead",
+    "about": "A round tone for quiet melodies",
+    "tags": ["calm", "melody", "night"],
+    "voices": 4,
+    "knobs": [
+      {"name": "vibrato", "value": 16, "low": 0, "high": 80}
+    ],
+    "parts": [
+      {"name": "sway", "part": "wave", "shape": "sine", "hz": 5.2, "turn": 0},
+      {"name": "later", "part": "envelope", "attack": 0.9, "decay": 0.1, "sustain": 1, "release": 0.3},
+      {"name": "shape", "part": "envelope", "attack": 0.03, "decay": 0.5, "sustain": 0.75, "release": 0.25},
+      {"name": "one", "part": "wave", "shape": "triangle", "hz": "hz * up(sway * later * vibrato / 1200)"},
+      {"name": "two", "part": "wave", "shape": "saw", "hz": "hz * 1.003 * up(sway * later * vibrato / 1200)"},
+      {"name": "soft", "part": "filter", "shape": "low", "input": "one + two * 0.35", "hz": "900 + 2200 * velocity * shape + hz", "resonance": 0.1},
+      {"name": "left_echo", "part": "delay", "input": "soft * shape", "seconds": 0.23, "feedback": 0.35, "damping": 0.4, "longest": 0.355},
+      {"name": "right_echo", "part": "delay", "input": "soft * shape", "seconds": 0.31, "feedback": 0.35, "damping": 0.4, "longest": 0.475}
+    ],
+    "out": "(soft * shape + left_echo * 0.25) * 0.43",
+    "right": "(soft * shape + right_echo * 0.25) * 0.43"
+  },
+  {
+    "name": "Singing saw",
+    "about": "A strong lead through a warm old filter",
+    "tags": ["battle", "triumph", "melody", "electronic"],
+    "voices": 4,
+    "knobs": [
+      {"name": "bright", "value": 3800, "low": 300, "high": 12000},
+      {"name": "vibrato", "value": 18, "low": 0, "high": 80}
+    ],
+    "parts": [
+      {"name": "sway", "part": "wave", "shape": "sine", "hz": 5.2, "turn": 0},
+      {"name": "later", "part": "envelope", "attack": 0.9, "decay": 0.1, "sustain": 1, "release": 0.3},
+      {"name": "shape", "part": "envelope", "attack": 0.01, "decay": 0.4, "sustain": 0.85, "release": 0.18},
+      {"name": "waves", "part": "stack", "shape": "saw", "hz": "hz * up(sway * later * vibrato / 1200)", "voices": 5, "spread": 11, "width": 0.7},
+      {"name": "left_warm", "part": "extension", "extension": "ladder", "inputs": {"input": "waves.left", "cut": "bright * (0.4 + 0.6 * shape) + hz", "resonance": 0.25, "drive": 1.6}},
+      {"name": "right_warm", "part": "extension", "extension": "ladder", "inputs": {"input": "waves.right", "cut": "bright * (0.4 + 0.6 * shape) + hz", "resonance": 0.25, "drive": 1.6}}
+    ],
+    "out": "(left_warm * shape * (0.5 + 0.5 * velocity)) * 0.66",
+    "right": "(right_warm * shape * (0.5 + 0.5 * velocity)) * 0.66"
+  },
+  {
+    "name": "Old game console",
+    "about": "A narrow square wave, as in the first games",
+    "tags": ["retro", "happy", "melody"],
+    "voices": 4,
+    "knobs": [
+      {"name": "width", "value": 0.25, "low": 0.05, "high": 0.5},
+      {"name": "vibrato", "value": 20, "low": 0, "high": 80}
+    ],
+    "parts": [
+      {"name": "sway", "part": "wave", "shape": "sine", "hz": 6, "turn": 0},
+      {"name": "later", "part": "envelope", "attack": 0.4, "decay": 0.1, "sustain": 1, "release": 0.3},
+      {"name": "shape", "part": "envelope", "attack": 0.002, "decay": 0.25, "sustain": 0.6, "release": 0.04},
+      {"name": "up_wave", "part": "wave", "shape": "saw", "hz": "hz * up(sway * later * vibrato / 1200)"},
+      {"name": "down_wave", "part": "wave", "shape": "saw", "hz": "hz * up(sway * later * vibrato / 1200)", "turn": "width"}
+    ],
+    "out": "((up_wave - down_wave) * shape * velocity) * 0.541"
+  },
+  {
+    "name": "Whistle",
+    "about": "Somebody whistling on the way home",
+    "tags": ["happy", "funny", "lonely", "melody"],
+    "voices": 4,
+    "knobs": [
+      {"name": "vibrato", "value": 24, "low": 0, "high": 80}
+    ],
+    "parts": [
+      {"name": "sway", "part": "wave", "shape": "sine", "hz": 5.8, "turn": 0},
+      {"name": "later", "part": "envelope", "attack": 0.5, "decay": 0.1, "sustain": 1, "release": 0.3},
+      {"name": "lips", "part": "envelope", "attack": 0.04, "decay": 0.2, "sustain": 0.9, "release": 0.09},
+      {"name": "rise", "part": "envelope", "attack": 0.001, "decay": 0.07, "sustain": 0, "release": 0.03},
+      {"name": "hiss", "part": "noise"},
+      {"name": "tone", "part": "wave", "shape": "sine", "hz": "hz * up(sway * later * vibrato / 1200 - rise / 9)", "turn": 0},
+      {"name": "air", "part": "filter", "shape": "band", "input": "hiss", "hz": "min(hz, 9000)", "resonance": 0.85},
+      {"name": "left_wall", "part": "delay", "input": "tone * lips", "seconds": 0.061, "feedback": 0.4, "damping": 0.5, "longest": 0.101},
+      {"name": "right_wall", "part": "delay", "input": "tone * lips", "seconds": 0.079, "feedback": 0.4, "damping": 0.5, "longest": 0.129}
+    ],
+    "out": "((tone + air * 0.25) * lips * velocity + left_wall * 0.15) * 0.479",
+    "right": "((tone + air * 0.25) * lips * velocity + right_wall * 0.15) * 0.479"
+  }
+]

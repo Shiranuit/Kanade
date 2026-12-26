@@ -37,6 +37,8 @@ pub enum Spec {
     Effect(Arc<EffectKind>),
     /// The knobs of a patch.
     Patch(Arc<kanade_core::Instrument>),
+    /// A patch that was built differently, to go on with. Afterwards, the one that was there.
+    Rebuilt(Box<crate::patch::PatchUnit>),
 }
 
 /// An instrument or an effect. Everything here runs on the audio thread: no waiting, no allocation.
@@ -45,7 +47,7 @@ pub trait Unit: Send {
     fn event(&mut self, _offset: usize, _event: Event) {}
     /// Instruments overwrite the buffers, effects change them. At most [`BLOCK`] samples.
     fn process(&mut self, left: &mut [f32], right: &mut [f32], context: &Context);
-    fn configure(&mut self, _spec: &Spec) {}
+    fn configure(&mut self, _spec: &mut Spec) {}
     /// Samples by which the output is late.
     fn latency(&self) -> usize {
         0

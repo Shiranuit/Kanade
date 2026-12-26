@@ -1,0 +1,129 @@
+[
+  {
+    "name": "Felt piano",
+    "about": "A piano played softly through felt, close and warm",
+    "tags": ["calm", "sad", "melody", "chords"],
+    "voices": 24,
+    "knobs": [],
+    "parts": [
+      {"name": "hiss", "part": "noise"},
+      {"name": "hammer", "part": "envelope", "attack": 0.0005, "decay": 0.007, "sustain": 0, "release": 0.01},
+      {"name": "felt", "part": "filter", "shape": "low", "input": "hiss * hammer", "hz": "420 + 4500 * velocity * velocity", "resonance": 0},
+      {"name": "string", "part": "string", "input": "felt", "hz": "hz * up(-0.0009)", "ring": "7 * up((60 - pitch) / 24)", "bright": "0.42 * (0.6 + 0.4 * velocity)", "stiff": 0.16},
+      {"name": "second", "part": "string", "input": "felt", "hz": "hz * up(0.0009)", "ring": "7 * 0.8 * up((60 - pitch) / 24)", "bright": "0.42 * (0.6 + 0.4 * velocity)", "stiff": 0.16},
+      {"name": "damper", "part": "envelope", "attack": 0.001, "decay": 0.1, "sustain": 1, "release": 0.22},
+      {"name": "wood", "part": "filter", "shape": "low", "input": "felt", "hz": 190, "resonance": 0.4}
+    ],
+    "out": "((string + second * 0.55 + wood * 0.5) * damper * (0.35 + 0.65 * velocity)) * 2.08",
+    "right": "((string * 0.55 + second + wood * 0.5) * damper * (0.35 + 0.65 * velocity)) * 2.08"
+  },
+  {
+    "name": "Bright piano",
+    "about": "A clear piano that carries through other instruments",
+    "tags": ["happy", "melody", "chords"],
+    "voices": 24,
+    "knobs": [],
+    "parts": [
+      {"name": "hiss", "part": "noise"},
+      {"name": "hammer", "part": "envelope", "attack": 0.0005, "decay": 0.007, "sustain": 0, "release": 0.01},
+      {"name": "felt", "part": "filter", "shape": "low", "input": "hiss * hammer", "hz": "1500 + 4500 * velocity * velocity", "resonance": 0},
+      {"name": "string", "part": "string", "input": "felt", "hz": "hz * up(-0.0009)", "ring": "9 * up((60 - pitch) / 24)", "bright": "0.72 * (0.6 + 0.4 * velocity)", "stiff": 0.2},
+      {"name": "second", "part": "string", "input": "felt", "hz": "hz * up(0.0009)", "ring": "9 * 0.8 * up((60 - pitch) / 24)", "bright": "0.72 * (0.6 + 0.4 * velocity)", "stiff": 0.2},
+      {"name": "damper", "part": "envelope", "attack": 0.001, "decay": 0.1, "sustain": 1, "release": 0.22},
+      {"name": "wood", "part": "filter", "shape": "low", "input": "felt", "hz": 190, "resonance": 0.4}
+    ],
+    "out": "((string + second * 0.55 + wood * 0.5) * damper * (0.35 + 0.65 * velocity)) * 1.62",
+    "right": "((string * 0.55 + second + wood * 0.5) * damper * (0.35 + 0.65 * velocity)) * 1.62"
+  },
+  {
+    "name": "Electric piano",
+    "about": "Metal tines under soft hammers, with a slow sway from side to side",
+    "tags": ["calm", "night", "chords"],
+    "voices": 20,
+    "knobs": [
+      {"name": "bell", "value": 0.6, "low": 0, "high": 1},
+      {"name": "movement", "value": 0.4, "low": 0, "high": 1}
+    ],
+    "parts": [
+      {"name": "strike", "part": "envelope", "attack": 0.001, "decay": 0.35, "sustain": 0, "release": 0.1},
+      {"name": "body", "part": "envelope", "attack": 0.002, "decay": 3.2, "sustain": 0, "release": 0.3},
+      {"name": "tine", "part": "wave", "shape": "sine", "hz": "hz * 14", "turn": 0},
+      {"name": "bend", "part": "wave", "shape": "sine", "hz": "hz", "turn": "tine * strike * strike * velocity * bell * 0.12"},
+      {"name": "tone", "part": "wave", "shape": "sine", "hz": "hz", "turn": "bend * body * (0.1 + 0.18 * velocity)"},
+      {"name": "sway", "part": "wave", "shape": "sine", "hz": 4.4, "turn": 0}
+    ],
+    "out": "(tone * body * velocity * (1 + sway * movement * 0.5)) * 0.744",
+    "right": "(tone * body * velocity * (1 - sway * movement * 0.5)) * 0.744"
+  },
+  {
+    "name": "Church organ",
+    "about": "Pipes of three lengths in a stone hall",
+    "tags": ["sacred", "grand", "chords"],
+    "voices": 16,
+    "knobs": [
+      {"name": "full", "value": 0.6, "low": 0, "high": 1}
+    ],
+    "parts": [
+      {"name": "air", "part": "envelope", "attack": 0.05, "decay": 0.1, "sustain": 1, "release": 0.12},
+      {"name": "pipes", "part": "table", "table": "organ", "hz": "hz", "place": "0.15 + 0.6 * full"},
+      {"name": "small", "part": "table", "table": "organ", "hz": "hz * 2.002", "place": "0.3 + 0.5 * full"},
+      {"name": "great", "part": "table", "table": "organ", "hz": "hz * 0.5", "place": 0.1},
+      {"name": "all", "part": "value", "value": "(pipes + small * full * 0.6 + great * 0.7) * air"},
+      {"name": "wall", "part": "delay", "input": "all", "seconds": 0.043, "feedback": 0.5, "damping": 0.45, "longest": 0.074},
+      {"name": "far_wall", "part": "delay", "input": "all", "seconds": 0.057, "feedback": 0.5, "damping": 0.45, "longest": 0.096}
+    ],
+    "out": "(all * 0.7 + wall * 0.35) * 0.418",
+    "right": "(all * 0.7 + far_wall * 0.35) * 0.418"
+  },
+  {
+    "name": "Harpsichord",
+    "about": "Two rows of strings plucked by quills",
+    "tags": ["old", "lively", "chords", "castle"],
+    "voices": 20,
+    "knobs": [],
+    "parts": [
+      {"name": "hiss", "part": "noise"},
+      {"name": "quill", "part": "envelope", "attack": 0.0003, "decay": 0.003, "sustain": 0, "release": 0.005},
+      {"name": "pick", "part": "filter", "shape": "high", "input": "hiss * quill", "hz": 900, "resonance": 0},
+      {"name": "long", "part": "string", "input": "pick", "hz": "hz", "ring": "3.5 * up((60 - pitch) / 30)", "bright": 0.9, "stiff": 0.05},
+      {"name": "short", "part": "string", "input": "pick", "hz": "hz * 2.001", "ring": "2.4 * up((60 - pitch) / 30)", "bright": 0.92, "stiff": 0.05},
+      {"name": "damper", "part": "envelope", "attack": 0.001, "decay": 0.1, "sustain": 1, "release": 0.09}
+    ],
+    "out": "((long + short * 0.35) * damper) * 0.993",
+    "right": "((long * 0.8 + short * 0.6) * damper) * 0.993"
+  },
+  {
+    "name": "Music box",
+    "about": "Small steel teeth in a wooden box",
+    "tags": ["childhood", "calm", "strange", "melody"],
+    "voices": 20,
+    "knobs": [],
+    "parts": [
+      {"name": "hiss", "part": "noise"},
+      {"name": "pin", "part": "envelope", "attack": 0.0003, "decay": 0.002, "sustain": 0, "release": 0.005},
+      {"name": "tooth", "part": "metal", "shape": "bar", "input": "hiss * pin", "hz": "hz * 2", "ring": "2.2 * up((60 - pitch) / 30)", "bright": 0.5},
+      {"name": "pure", "part": "wave", "shape": "sine", "hz": "hz * 2", "turn": 0},
+      {"name": "fade", "part": "envelope", "attack": 0.001, "decay": 1.6, "sustain": 0, "release": 0.8},
+      {"name": "box", "part": "filter", "shape": "band", "input": "hiss * pin", "hz": 620, "resonance": 0.6},
+      {"name": "uneven", "part": "random", "hz": 0}
+    ],
+    "out": "(tooth + pure * fade * 0.16 * velocity + box * 0.4) * 1.83",
+    "right": "(tooth * (0.9 + uneven * 0.1) + pure * fade * 0.16 * velocity + box * 0.4) * 1.83"
+  },
+  {
+    "name": "Celesta",
+    "about": "Little steel plates struck by felt, like stars",
+    "tags": ["magic", "night", "melody"],
+    "voices": 20,
+    "knobs": [],
+    "parts": [
+      {"name": "strike", "part": "envelope", "attack": 0.001, "decay": 0.09, "sustain": 0, "release": 0.05},
+      {"name": "fade", "part": "envelope", "attack": 0.002, "decay": 2.4, "sustain": 0, "release": 0.9},
+      {"name": "upper", "part": "wave", "shape": "sine", "hz": "hz * 4.0", "turn": 0},
+      {"name": "tone", "part": "wave", "shape": "sine", "hz": "hz", "turn": "upper * strike * 0.13 * velocity"},
+      {"name": "octave", "part": "wave", "shape": "sine", "hz": "hz * 2.002", "turn": 0}
+    ],
+    "out": "((tone + octave * 0.22) * fade * velocity) * 0.612",
+    "right": "((tone + octave * 0.34) * fade * velocity) * 0.612"
+  }
+]

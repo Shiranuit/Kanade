@@ -36,7 +36,7 @@ pub struct Proposal {
 /// Tools that always mean the song itself, never a proposal for it.
 pub(crate) const ITSELF: [&str; 10] = ["comment_write", "comments_read", "song_save", "song_close", "show", "collection", "collection_export", "proposal", "jobs", "settings"];
 /// Tools that change nothing, though they do something.
-const HARMLESS: [&str; 6] = ["plugin_window", "export", "midi_export", "playback", "history", "listen"];
+const HARMLESS: [&str; 8] = ["sound_keep", "extensions", "plugin_window", "export", "midi_export", "playback", "history", "listen"];
 
 /// All of a song louder or quieter.
 pub fn louder(p: &Project, db: f64) -> Project {

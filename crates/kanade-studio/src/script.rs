@@ -21,7 +21,7 @@ const MEMORY: usize = 256 << 20;
 const MOST_TEXT: usize = 200_000;
 
 /// Tools that read or write files, or change what is outside the song.
-const FILES: [&str; 11] = ["song_open", "song_save", "export", "midi_import", "midi_export", "collection_change", "collection_export", "collection_place", "sounds_find", "record", "settings"];
+const FILES: [&str; 12] = ["song_open", "song_save", "export", "midi_import", "midi_export", "collection_change", "collection_export", "collection_place", "sound_keep", "extensions", "record", "settings"];
 /// Tools that mean the song itself and not the copy a script works on.
 const ITSELF: [&str; 11] = ["song_save", "song_close", "version", "playback", "history", "record", "proposal", "show", "plugin_window", "jobs", "comment_write"];
 
@@ -404,7 +404,7 @@ impl Work {
 
 /// Does any argument name a file or folder?
 fn names_files(args: &Map<String, Value>) -> bool {
-    args.iter().any(|(k, v)| (matches!(k.as_str(), "path" | "files" | "folder" | "everywhere") && !v.is_null()) || match v {
+    args.iter().any(|(k, v)| (matches!(k.as_str(), "path" | "files" | "file" | "folder" | "everywhere") && !v.is_null()) || match v {
         Value::Object(o) => names_files(o),
         Value::Array(l) => l.iter().any(|x| x.as_object().is_some_and(names_files)),
         _ => false,

@@ -1,13 +1,20 @@
 //! Instruments and effects put together from small parts, with formulas between them.
 
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
 use serde::{Deserialize, Serialize};
 
-use crate::{Envelope, Result, Wave, fail};
+pub use crate::formula::Formula;
+use crate::formula::Tree;
+use crate::{Envelope, Result, Wave, extension, fail};
 
 /// A sound of one's own. Each part has a name, and formulas use what it gives: `tone * env * velocity`.
 ///
 /// Formulas know, for instruments, `hz`, `pitch`, `velocity` (0 to 1) and `gate` (1 while the key is held);
 /// for effects `left`, `right` and `input` (both together); for all `beat`, `bpm`, `time` (seconds) and the names of knobs.
+/// Parts with two sides also give `name.left` and `name.right`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Patch {
@@ -20,11 +27,29 @@ pub struct Patch {
     pub out: Formula,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub right: Option<Formula>,
+    /// What it is good for.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub about: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// Where boxes stand in the editor, by their names. What is not listed finds a place by itself.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub places: BTreeMap<String, [f32; 2]>,
+}
+
+impl Patch {
+    /// The recordings it uses.
+    pub fn files(&self) -> impl Iterator<Item = &PathBuf> {
+        self.parts.iter().filter_map(|p| p.kind.file()).filter(|f| !f.as_os_str().is_empty())
+    }
+    pub fn files_mut(&mut self) -> impl Iterator<Item = &mut PathBuf> {
+        self.parts.iter_mut().filter_map(|p| p.kind.file_mut()).filter(|f| !f.as_os_str().is_empty())
+    }
 }
 
 impl Default for Patch {
     fn default() -> Self {
-        Self { name: "Patch".into(), voices: 12, knobs: vec![], parts: vec![], out: Formula::Number(0.0), right: None }
+        Self { name: "Patch".into(), voices: 12, knobs: vec![], parts: vec![], out: Formula::Number(0.0), right: None, about: String::new(), tags: vec![], places: BTreeMap::new() }
     }
 }
 
@@ -40,22 +65,16 @@ pub struct Knob {
 }
 
 fn one() -> f32 { 1.0 }
-fn second() -> f32 { 1.0 }
-fn bright() -> Formula { Formula::Number(0.0) }
-
-/// A number, or a calculation written as text.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum Formula {
-    Number(f32),
-    Text(String),
-}
-
-impl Default for Formula {
-    fn default() -> Self {
-        Self::Number(0.0)
-    }
-}
+fn many() -> u8 { 7 }
+fn n(x: f32) -> Formula { Formula::Number(x) }
+fn f_one() -> Formula { n(1.0) }
+fn f_half() -> Formula { n(0.5) }
+fn f_spread() -> Formula { n(18.0) }
+fn f_ring() -> Formula { n(3.0) }
+fn f_size() -> Formula { n(0.12) }
+fn f_many() -> Formula { n(24.0) }
+fn f_few() -> Formula { n(0.2) }
+fn f_strong() -> Formula { n(0.7) }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Part {
@@ -73,13 +92,48 @@ pub enum Pass {
     Band,
 }
 
+/// What a `table` moves through.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Table {
+    /// One of [`TABLES`].
+    Named(String),
+    /// Waves of one's own, each as the strengths of its overtones.
+    Waves(Vec<Vec<f32>>),
+}
+/// Ready-made rows of waves.
+pub const TABLES: [&str; 6] = ["bright", "organ", "voice", "glass", "reed", "hollow"];
+
+/// What rings in a `metal`.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Metal {
+    #[default]
+    Bar,
+    Bell,
+    Bowl,
+    Plate,
+    Gong,
+    Drum,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Pipe {
+    /// Open at both ends, blown across: flutes.
+    #[default]
+    Open,
+    /// Closed at one end, with a reed: clarinets. Only every second overtone.
+    Closed,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "part", rename_all = "snake_case")]
 pub enum PartKind {
     /// -1 to 1, `hz` times a second. `turn` moves its place, in whole turns.
     Wave { shape: Wave, hz: Formula, #[serde(default)] turn: Formula },
     Noise,
-    /// A new random value from -1 to 1, `hz` times a second.
+    /// A new random value from -1 to 1, `hz` times a second. With 0 it is another one for each note.
     Random { hz: Formula },
     /// 0 to 1, begins with each note. Times in seconds.
     Envelope(Envelope),
@@ -87,13 +141,214 @@ pub enum PartKind {
     Filter { #[serde(default)] shape: Pass, input: Formula, hz: Formula, #[serde(default)] resonance: Formula },
     /// `feedback` brings back what comes out, `damping` (0 to 1) makes that darker each time. `longest` is the most `seconds` can be.
     /// With `seconds` of `1 / hz` and much feedback it is a string.
-    Delay { input: Formula, seconds: Formula, #[serde(default)] feedback: Formula, #[serde(default = "bright")] damping: Formula, #[serde(default = "second")] longest: f32 },
+    Delay { input: Formula, seconds: Formula, #[serde(default)] feedback: Formula, #[serde(default)] damping: Formula, #[serde(default = "one")] longest: f32 },
     /// Follows `input` with a delay of about `seconds`.
     Slow { input: Formula, seconds: Formula },
     /// How loud `input` is. Times in seconds.
     Level { input: Formula, attack: f32, release: f32 },
     /// A name for a calculation.
     Value { value: Formula },
+    /// Many waves at once, up to `spread` hundredths of a semitone apart, from left to right by `width`.
+    Stack { shape: Wave, hz: Formula, #[serde(default = "many")] voices: u8, #[serde(default = "f_spread")] spread: Formula, #[serde(default = "f_one")] width: Formula },
+    /// A wave that changes its colour: `place` (0 to 1) moves through a row of waves, or through those in a recording
+    /// that holds one after the other, 2048 samples each.
+    Table { #[serde(default = "bright")] table: Table, #[serde(default, skip_serializing_if = "Option::is_none")] file: Option<PathBuf>, hz: Formula, #[serde(default)] place: Formula },
+    /// Plays a recording once. `speed` 1 is as recorded: with `hz / note(60)` it follows the keys if it was recorded at C4.
+    Recording { file: PathBuf, #[serde(default = "f_one")] speed: Formula, #[serde(default)] begin: f32, #[serde(default)] again: bool },
+    /// A cloud of tiny pieces from a recording, each `size` seconds long, `many` a second, cut out around `place` (0 to 1).
+    Grains { file: PathBuf, place: Formula, #[serde(default = "f_one")] speed: Formula, #[serde(default = "f_size")] size: Formula, #[serde(default = "f_many")] many: Formula, #[serde(default = "f_few")] scatter: Formula, #[serde(default = "f_one")] width: Formula },
+    /// A string that `input` sets in motion: a short noise plucks it. `ring` in seconds, `bright` and `stiff` from 0 to 1.
+    String { input: Formula, hz: Formula, #[serde(default = "f_ring")] ring: Formula, #[serde(default = "f_half")] bright: Formula, #[serde(default)] stiff: Formula },
+    /// A string under a bow. `speed` is how fast the bow moves, `force` how hard it presses, both 0 to 1.
+    Bow { hz: Formula, speed: Formula, #[serde(default = "f_half")] force: Formula, #[serde(default = "f_half")] bright: Formula },
+    /// A pipe with air blown into it. `breath` from 0 to 1, `air` is how much of the breath is heard.
+    Pipe { #[serde(default)] shape: Pipe, hz: Formula, breath: Formula, #[serde(default = "f_half")] bright: Formula, #[serde(default = "f_few")] air: Formula },
+    /// Metal, glass or skin that `input` strikes. `ring` in seconds.
+    Metal { #[serde(default)] shape: Metal, input: Formula, hz: Formula, #[serde(default = "f_ring")] ring: Formula, #[serde(default = "f_half")] bright: Formula },
+    /// Colours `input` like a mouth. `place` goes from a (0) over e, i and o to u (4), `size` 1 is a grown voice.
+    Vowel { input: Formula, #[serde(default)] place: Formula, #[serde(default = "f_one")] size: Formula },
+    /// Sound maths from an extension.
+    Extension { extension: String, #[serde(default)] inputs: BTreeMap<String, Formula> },
+}
+
+fn bright() -> Table { Table::Named("bright".into()) }
+
+/// What a value is, to show and turn it sensibly.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Unit { Sound, Hz, Seconds, Share, Plain }
+
+/// A place where something can be connected.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Socket {
+    pub name: Cow<'static, str>,
+    pub about: Cow<'static, str>,
+    pub unit: Unit,
+    /// What it is when nothing is connected.
+    pub empty: f32,
+    pub low: f32,
+    pub high: f32,
+}
+
+fn socket(name: &'static str, unit: Unit, empty: f32, low: f32, high: f32, about: &'static str) -> Socket {
+    Socket { name: name.into(), about: about.into(), unit, empty, low, high }
+}
+
+/// A kind of part, for menus and the documentation.
+pub struct Sort {
+    pub key: &'static str,
+    pub group: &'static str,
+    pub title: &'static str,
+    pub about: &'static str,
+}
+const fn sort(key: &'static str, group: &'static str, title: &'static str, about: &'static str) -> Sort { Sort { key, group, title, about } }
+
+/// Every kind of part but those of extensions.
+pub const SORTS: [Sort; 20] = [
+    sort("wave", "Tones", "Wave", "A plain tone: sine, triangle, saw or square"),
+    sort("stack", "Tones", "Stack of waves", "Many waves at once, slightly apart. Wide and rich"),
+    sort("table", "Tones", "Changing wave", "A tone whose colour moves through a row of waves"),
+    sort("noise", "Tones", "Noise", "Hiss, for breath, wind, drums and plucks"),
+    sort("string", "Things that sound", "String", "A string to pluck or strike, calculated as in nature"),
+    sort("bow", "Things that sound", "Bowed string", "A string under a bow"),
+    sort("pipe", "Things that sound", "Pipe", "A flute or a clarinet that is blown"),
+    sort("metal", "Things that sound", "Metal and skin", "Bars, bells, bowls, plates, gongs and drums to strike"),
+    sort("recording", "Recordings", "Recording", "Plays a sound file with each note"),
+    sort("grains", "Recordings", "Grains", "A cloud of tiny pieces cut from a sound file"),
+    sort("filter", "Change a sound", "Filter", "Keeps the low, high or middle part of a sound"),
+    sort("vowel", "Change a sound", "Vowel", "Colours a sound like a mouth: a, e, i, o, u"),
+    sort("delay", "Change a sound", "Echo", "Brings a sound back later, again and again"),
+    sort("envelope", "Movement", "Envelope", "How something begins, holds and ends with each note"),
+    sort("random", "Movement", "Random", "A new value now and then, or another one for each note"),
+    sort("slow", "Movement", "Slow", "Follows something smoothly, without jumps"),
+    sort("level", "Movement", "Loudness", "How loud something is, to steer something else"),
+    sort("value", "Calculate", "Formula", "Any calculation with what the other boxes give"),
+    sort("knob", "Calculate", "Knob", "A value to turn while it plays, by you, by curves or by an assistant"),
+    sort("extension", "Extensions", "Extension", "Sound maths from a WebAssembly file"),
+];
+
+impl PartKind {
+    /// A new part of this kind, ready to be heard. Not for knobs and extensions.
+    pub fn new(key: &str) -> Option<Self> {
+        use PartKind as K;
+        let hz = || Formula::Text("hz".into());
+        Some(match key {
+            "wave" => K::Wave { shape: Wave::Sine, hz: hz(), turn: n(0.0) },
+            "noise" => K::Noise,
+            "random" => K::Random { hz: n(4.0) },
+            "envelope" => K::Envelope(Envelope { attack: 0.01, decay: 0.4, sustain: 0.6, release: 0.3 }),
+            "filter" => K::Filter { shape: Pass::Low, input: n(0.0), hz: n(1200.0), resonance: n(0.2) },
+            "delay" => K::Delay { input: n(0.0), seconds: n(0.3), feedback: n(0.4), damping: n(0.2), longest: 1.0 },
+            "slow" => K::Slow { input: n(0.0), seconds: n(0.1) },
+            "level" => K::Level { input: n(0.0), attack: 0.01, release: 0.2 },
+            "value" => K::Value { value: n(0.0) },
+            "stack" => K::Stack { shape: Wave::Saw, hz: hz(), voices: many(), spread: f_spread(), width: n(1.0) },
+            "table" => K::Table { table: bright(), file: None, hz: hz(), place: n(0.3) },
+            "recording" => K::Recording { file: PathBuf::new(), speed: "hz / note(60)".into(), begin: 0.0, again: false },
+            "grains" => K::Grains { file: PathBuf::new(), place: n(0.3), speed: "hz / note(60)".into(), size: f_size(), many: f_many(), scatter: f_few(), width: n(1.0) },
+            "string" => K::String { input: n(0.0), hz: hz(), ring: f_ring(), bright: f_half(), stiff: n(0.0) },
+            "bow" => K::Bow { hz: hz(), speed: f_strong(), force: f_half(), bright: f_half() },
+            "pipe" => K::Pipe { shape: Pipe::Open, hz: hz(), breath: f_strong(), bright: f_half(), air: f_few() },
+            "metal" => K::Metal { shape: Metal::Bar, input: n(0.0), hz: hz(), ring: f_ring(), bright: f_half() },
+            "vowel" => K::Vowel { input: n(0.0), place: n(0.0), size: n(1.0) },
+            _ => return None,
+        })
+    }
+    /// Its name in [`SORTS`] and in files.
+    pub fn key(&self) -> &'static str {
+        use PartKind as K;
+        match self {
+            K::Wave { .. } => "wave", K::Noise => "noise", K::Random { .. } => "random", K::Envelope(_) => "envelope", K::Filter { .. } => "filter", K::Delay { .. } => "delay",
+            K::Slow { .. } => "slow", K::Level { .. } => "level", K::Value { .. } => "value", K::Stack { .. } => "stack", K::Table { .. } => "table", K::Recording { .. } => "recording",
+            K::Grains { .. } => "grains", K::String { .. } => "string", K::Bow { .. } => "bow", K::Pipe { .. } => "pipe", K::Metal { .. } => "metal", K::Vowel { .. } => "vowel", K::Extension { .. } => "extension",
+        }
+    }
+    /// Does it give a left and a right side?
+    pub fn stereo(&self) -> bool {
+        match self {
+            Self::Stack { .. } | Self::Recording { .. } | Self::Grains { .. } => true,
+            Self::Extension { extension, .. } => extension::find(extension).is_some_and(|e| e.about.stereo),
+            _ => false,
+        }
+    }
+    pub fn file(&self) -> Option<&PathBuf> {
+        match self { Self::Recording { file, .. } | Self::Grains { file, .. } => Some(file), Self::Table { file, .. } => file.as_ref(), _ => None }
+    }
+    pub fn file_mut(&mut self) -> Option<&mut PathBuf> {
+        match self { Self::Recording { file, .. } | Self::Grains { file, .. } => Some(file), Self::Table { file, .. } => file.as_mut(), _ => None }
+    }
+    /// What can be connected, in the order the engine takes it.
+    pub fn sockets(&self) -> Vec<Socket> {
+        use PartKind as K;
+        use Unit::*;
+        let sound = |about| socket("input", Sound, 0.0, -1.0, 1.0, about);
+        let hz = |about| socket("hz", Hz, 220.0, 0.05, 20000.0, about);
+        let bright = |about| socket("bright", Share, 0.5, 0.0, 1.0, about);
+        let ring = || socket("ring", Seconds, 3.0, 0.02, 20.0, "How long it sounds, in seconds");
+        match self {
+            K::Noise | K::Envelope(_) => vec![],
+            K::Wave { .. } => vec![hz("How often it swings in a second: its pitch, or its pace"), socket("turn", Plain, 0.0, -1.0, 1.0, "Moves its place, in whole turns. With another wave it gives bell-like sounds")],
+            K::Random { .. } => vec![hz("New values in a second. 0 gives each note its own")],
+            K::Filter { .. } => vec![sound("The sound to change"), hz("Where it cuts, in Hz"), socket("resonance", Share, 0.0, 0.0, 1.0, "How much it whistles at the cut")],
+            K::Delay { longest, .. } => vec![sound("The sound to bring back"), socket("seconds", Seconds, 0.3, 0.0001, *longest, "How much later"), socket("feedback", Share, 0.0, -1.0, 1.0, "How much of it goes round again"), socket("damping", Share, 0.0, 0.0, 1.0, "How much darker it gets with each round")],
+            K::Slow { .. } => vec![socket("input", Plain, 0.0, -1.0, 1.0, "What to follow"), socket("seconds", Seconds, 0.1, 0.001, 10.0, "How long it takes")],
+            K::Level { .. } => vec![sound("What to listen to")],
+            K::Value { .. } => vec![socket("value", Plain, 0.0, -1.0, 1.0, "The calculation")],
+            K::Stack { .. } => vec![hz("The pitch"), socket("spread", Plain, 18.0, 0.0, 100.0, "How far the waves lie apart, in hundredths of a semitone"), socket("width", Share, 1.0, 0.0, 1.0, "From the middle to far left and right")],
+            K::Table { .. } => vec![hz("The pitch"), socket("place", Share, 0.0, 0.0, 1.0, "Which wave: 0 is the first, 1 the last")],
+            K::Recording { .. } => vec![socket("speed", Plain, 1.0, 0.0, 4.0, "1 is as recorded, 2 an octave higher")],
+            K::Grains { .. } => vec![socket("place", Share, 0.0, 0.0, 1.0, "Where in the recording: 0 is its beginning, 1 its end"), socket("speed", Plain, 1.0, 0.0, 4.0, "The pitch: 1 is as recorded, 2 an octave higher"), socket("size", Seconds, 0.12, 0.005, 1.0, "How long a piece is"), socket("many", Plain, 24.0, 0.5, 200.0, "Pieces in a second"), socket("scatter", Share, 0.2, 0.0, 1.0, "How far from `place` they may be cut"), socket("width", Share, 1.0, 0.0, 1.0, "From the middle to far left and right")],
+            K::String { .. } => vec![sound("What sets it in motion, such as a short noise"), hz("The pitch"), ring(), bright("From dull to clear"), socket("stiff", Share, 0.0, 0.0, 1.0, "From a gut string to a piano wire")],
+            K::Bow { .. } => vec![hz("The pitch"), socket("speed", Share, 0.0, 0.0, 1.0, "How fast the bow moves: its loudness"), socket("force", Share, 0.5, 0.0, 1.0, "How hard it presses: from airy to rough"), bright("From dull to clear")],
+            K::Pipe { .. } => vec![hz("The pitch"), socket("breath", Share, 0.0, 0.0, 1.0, "How strongly it is blown"), bright("From dull to clear"), socket("air", Share, 0.2, 0.0, 1.0, "How much of the breath is heard")],
+            K::Metal { .. } => vec![sound("What strikes it, such as a short noise or a click"), hz("The pitch"), ring(), bright("From dull to clear")],
+            K::Vowel { .. } => vec![sound("The sound to colour. Rich ones suit best"), socket("place", Plain, 0.0, 0.0, 4.0, "a is 0, e 1, i 2, o 3, u 4, and everything between"), socket("size", Plain, 1.0, 0.5, 2.0, "Below 1 a giant, above 1 a child")],
+            K::Extension { extension, inputs } => match extension::find(extension) {
+                Some(e) => e.about.inputs.iter().map(|i| Socket { name: i.name.clone().into(), about: i.about.clone().into(), unit: match i.name.as_str() { "input" => Sound, "hz" => Hz, _ => Plain }, empty: i.value, low: i.low, high: i.high }).collect(),
+                None => inputs.keys().take(extension::INPUTS).map(|k| Socket { name: k.clone().into(), about: "".into(), unit: Plain, empty: 0.0, low: -1.0, high: 1.0 }).collect(),
+            },
+        }
+    }
+    /// Its formulas with their names, in the same order. Those of an extension may be missing.
+    fn all_mut(&mut self) -> Vec<(&'static str, &mut Formula)> {
+        use PartKind as K;
+        match self {
+            K::Noise | K::Envelope(_) | K::Extension { .. } => vec![],
+            K::Wave { hz, turn, .. } => vec![("hz", hz), ("turn", turn)],
+            K::Random { hz } => vec![("hz", hz)],
+            K::Filter { input, hz, resonance, .. } => vec![("input", input), ("hz", hz), ("resonance", resonance)],
+            K::Delay { input, seconds, feedback, damping, .. } => vec![("input", input), ("seconds", seconds), ("feedback", feedback), ("damping", damping)],
+            K::Slow { input, seconds } => vec![("input", input), ("seconds", seconds)],
+            K::Level { input, .. } => vec![("input", input)],
+            K::Value { value } => vec![("value", value)],
+            K::Stack { hz, spread, width, .. } => vec![("hz", hz), ("spread", spread), ("width", width)],
+            K::Table { hz, place, .. } => vec![("hz", hz), ("place", place)],
+            K::Recording { speed, .. } => vec![("speed", speed)],
+            K::Grains { place, speed, size, many, scatter, width, .. } => vec![("place", place), ("speed", speed), ("size", size), ("many", many), ("scatter", scatter), ("width", width)],
+            K::String { input, hz, ring, bright, stiff } => vec![("input", input), ("hz", hz), ("ring", ring), ("bright", bright), ("stiff", stiff)],
+            K::Bow { hz, speed, force, bright } => vec![("hz", hz), ("speed", speed), ("force", force), ("bright", bright)],
+            K::Pipe { hz, breath, bright, air, .. } => vec![("hz", hz), ("breath", breath), ("bright", bright), ("air", air)],
+            K::Metal { input, hz, ring, bright, .. } => vec![("input", input), ("hz", hz), ("ring", ring), ("bright", bright)],
+            K::Vowel { input, place, size } => vec![("input", input), ("place", place), ("size", size)],
+        }
+    }
+    pub fn input_mut(&mut self, name: &str) -> Option<&mut Formula> {
+        if let Self::Extension { extension, inputs } = self {
+            if !inputs.contains_key(name) {
+                let start = extension::find(extension)?.about.inputs.iter().find(|i| i.name == name)?.value;
+                inputs.insert(name.to_owned(), n(start));
+            }
+            return inputs.get_mut(name);
+        }
+        self.all_mut().into_iter().find(|x| x.0 == name).map(|x| x.1)
+    }
+    pub fn input(&self, name: &str) -> Option<Formula> {
+        self.clone().input_mut(name).cloned()
+    }
+    /// Runs `f` on every formula.
+    pub fn each(&mut self, mut f: impl FnMut(&str, &mut Formula)) {
+        if let Self::Extension { inputs, .. } = self { return inputs.iter_mut().for_each(|(k, v)| f(k, v)) }
+        self.all_mut().into_iter().for_each(|(k, v)| f(k, v))
+    }
 }
 
 /// What formulas know without being told, by place in the registers.
@@ -101,7 +356,7 @@ pub const KNOWN: [&str; 10] = ["hz", "pitch", "velocity", "gate", "left", "right
 /// Knobs come after them.
 pub const KNOBS: usize = KNOWN.len();
 pub const MOST_KNOBS: usize = 24;
-const MOST_PARTS: usize = 64;
+pub const MOST_PARTS: usize = 64;
 const MOST_STEPS: usize = 600;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -122,8 +377,8 @@ pub enum Two { Add, Sub, Mul, Div, Pow, Min, Max, Less, More }
 pub enum Step {
     One(One, usize, usize),
     Two(Two, usize, usize, usize),
-    /// Part number, what goes in, where it goes.
-    Part(usize, [usize; 4], usize),
+    /// Part number, what goes in, where it goes. Parts with two sides fill three registers: both together, left, right.
+    Part(usize, [usize; extension::INPUTS], usize),
 }
 
 /// A patch, ready to be calculated from top to bottom.
@@ -134,6 +389,8 @@ pub struct Program {
     /// Registers that never change.
     pub fixed: Vec<(usize, f32)>,
     pub out: [usize; 2],
+    /// Where each part puts what it gives.
+    pub parts: Vec<usize>,
 }
 
 struct Maker<'a> {
@@ -161,10 +418,10 @@ impl Patch {
         let left = m.formula(&self.out, "out")?;
         let right = self.right.as_ref().map(|r| m.formula(r, "right")).transpose()?.unwrap_or(left);
         // Parts that nothing uses are still looked at, so that mistakes in them show.
-        for i in 0..self.parts.len() { m.part(i)?; }
+        let parts = (0..self.parts.len()).map(|i| m.part(i)).collect::<Result<Vec<_>>>()?;
         let mut p = m.program;
         if p.steps.len() > MOST_STEPS { return fail("The patch is too large") }
-        p.out = [left, right];
+        (p.out, p.parts) = ([left, right], parts);
         Ok(p)
     }
     /// Sets knobs by their names.
@@ -178,9 +435,13 @@ impl Patch {
     pub fn has_envelope(&self) -> bool {
         self.parts.iter().any(|p| matches!(p.kind, PartKind::Envelope(_)))
     }
-    /// The same but for where its knobs stand, so a running one need not begin anew.
+    /// Sounds the same but for where its knobs stand, so a running one need not begin anew.
     pub fn same_build(&self, other: &Self) -> bool {
-        self.voices == other.voices && self.parts == other.parts && self.out == other.out && self.right == other.right && self.knobs.len() == other.knobs.len() && self.knobs.iter().zip(&other.knobs).all(|(a, b)| a.name == b.name)
+        self.voices == other.voices && self.parts == other.parts && self.out == other.out && self.right == other.right && self.knobs.len() == other.knobs.len() && self.knobs.iter().zip(&other.knobs).all(|(a, b)| a.name == b.name && a.low == b.low && a.high == b.high)
+    }
+    /// The extensions it needs.
+    pub fn extensions(&self) -> impl Iterator<Item = &str> {
+        self.parts.iter().filter_map(|p| if let PartKind::Extension { extension, .. } = &p.kind { Some(extension.as_str()) } else { None })
     }
 }
 
@@ -190,7 +451,7 @@ impl Maker<'_> {
         self.program.registers - 1
     }
     fn fixed(&mut self, x: f32) -> usize {
-        if let Some(f) = self.program.fixed.iter().find(|f| f.1.to_bits() == x.to_bits()) { return f.0 }
+        // Equal numbers are kept apart, so that each can glide to another value by itself.
         let r = self.new_register();
         self.program.fixed.push((r, x));
         r
@@ -203,207 +464,104 @@ impl Maker<'_> {
             (1, _) => return fail(format!("\"{}\" depends on itself. Only the `feedback` of a delay can bring sound back", p.name)),
             _ => self.state[i].0 = 1,
         }
-        let n = &p.name;
-        let effect = self.effect;
-        let mut f = |x: &Formula, what: &str| self.formula(x, &format!("{n}, {what}"));
-        let input = match &p.kind {
-            PartKind::Wave { hz, turn, .. } => [f(hz, "hz")?, f(turn, "turn")?, 0, 0],
-            PartKind::Noise => [0; 4],
-            PartKind::Random { hz } => [f(hz, "hz")?, 0, 0, 0],
+        let (n, effect) = (&p.name, self.effect);
+        let times = |all: &[f32]| if all.iter().all(|x| x.is_finite() && *x >= 0.0) { Ok(()) } else { fail(format!("\"{n}\" needs times of 0 or more")) };
+        match &p.kind {
             PartKind::Envelope(e) => {
                 if effect { return fail(format!("\"{n}\": envelopes belong to instruments. In an effect, `level` follows how loud the sound is")) }
-                if ![e.attack, e.decay, e.sustain, e.release].iter().all(|x| x.is_finite() && *x >= 0.0) { return fail(format!("\"{n}\" needs times of 0 or more")) }
-                [0; 4]
+                times(&[e.attack, e.decay, e.sustain, e.release])?;
             }
-            PartKind::Filter { input, hz, resonance, .. } => [f(input, "input")?, f(hz, "hz")?, f(resonance, "resonance")?, 0],
-            PartKind::Delay { input, seconds, feedback, damping, longest } => {
+            PartKind::Level { attack, release, .. } => times(&[*attack, *release])?,
+            PartKind::Recording { begin, .. } => times(&[*begin])?,
+            PartKind::Delay { longest, .. } => {
                 let most = if effect { 10.0 } else { 2.0 };
                 if !(0.001..=most).contains(longest) { return fail(format!("\"{n}\": `longest` can be up to {most} seconds")) }
-                [f(input, "input")?, f(seconds, "seconds")?, f(feedback, "feedback")?, f(damping, "damping")?]
             }
-            PartKind::Slow { input, seconds } => [f(input, "input")?, f(seconds, "seconds")?, 0, 0],
-            PartKind::Level { input, attack, release } => {
-                if ![attack, release].iter().all(|x| x.is_finite() && **x >= 0.0) { return fail(format!("\"{n}\" needs times of 0 or more")) }
-                [f(input, "input")?, 0, 0, 0]
-            }
-            PartKind::Value { value } => {
-                let r = f(value, "value")?;
-                self.state[i] = (2, r);
-                return Ok(r);
-            }
-        };
+            PartKind::Stack { voices, .. } if !(1..=16).contains(voices) => return fail(format!("\"{n}\" can have 1 to 16 voices")),
+            PartKind::Table { table: Table::Named(t), .. } if !TABLES.contains(&t.as_str()) => return fail(format!("\"{n}\": there is no table \"{t}\". There are {}", TABLES.join(", "))),
+            PartKind::Table { table: Table::Waves(w), .. } if w.is_empty() || w.len() > 64 || w.iter().any(|w| w.is_empty() || w.len() > 256 || w.iter().any(|x| !x.is_finite())) => return fail(format!("\"{n}\" needs 1 to 64 waves with 1 to 256 overtones each")),
+            _ => {}
+        }
+        if let PartKind::Value { value } = &p.kind {
+            let r = self.formula(value, &format!("{n}, value"))?;
+            self.state[i] = (2, r);
+            return Ok(r);
+        }
+        let mut input = [0; extension::INPUTS];
+        for (at, s) in input.iter_mut().zip(p.kind.sockets()) {
+            *at = self.formula(&p.kind.input(&s.name).unwrap_or(Formula::Number(s.empty)), &format!("{n}, {}", s.name))?;
+        }
         let r = self.new_register();
+        if p.kind.stereo() { self.new_register(); self.new_register(); }
         self.program.steps.push(Step::Part(i, input, r));
         self.state[i] = (2, r);
         Ok(r)
     }
 
     fn formula(&mut self, f: &Formula, place: &str) -> Result<usize> {
-        match f {
-            Formula::Number(x) if x.is_finite() => Ok(self.fixed(*x)),
-            Formula::Number(_) => fail(format!("In {place}: the number is not finite")),
-            Formula::Text(t) => {
-                let words = split(t).map_err(|e| crate::Error(format!("In {place}: {e}")))?;
-                let mut r = Reader { words: &words, at: 0, place, text: t, deep: 0 };
-                let x = r.sum(self)?;
-                if r.at < words.len() { return r.wrong() }
-                Ok(x)
-            }
-        }
+        let t = f.tree().map_err(|e| crate::Error(format!("In {place}: {e}")))?;
+        self.tree(&t, place)
     }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-enum Word {
-    Number(f32),
-    Name(String),
-    Sign(char),
-}
-
-fn split(t: &str) -> std::result::Result<Vec<Word>, String> {
-    let c: Vec<char> = t.chars().collect();
-    let (mut i, mut out) = (0, vec![]);
-    while i < c.len() {
-        let from = i;
-        match c[i] {
-            x if x.is_whitespace() => i += 1,
-            x if x.is_ascii_digit() || x == '.' => {
-                while i < c.len() && (c[i].is_ascii_digit() || c[i] == '.' || (matches!(c[i], 'e' | 'E') && c.get(i + 1).is_some_and(|n| n.is_ascii_digit() || *n == '-'))) {
-                    i += if matches!(c[i], 'e' | 'E') { 2 } else { 1 };
-                }
-                let s: String = c[from..i.min(c.len())].iter().collect();
-                out.push(Word::Number(s.parse::<f32>().ok().filter(|x| x.is_finite()).ok_or(format!("\"{s}\" is no number"))?));
-            }
-            x if x.is_ascii_alphabetic() || x == '_' => {
-                while i < c.len() && (c[i].is_ascii_alphanumeric() || c[i] == '_') { i += 1 }
-                out.push(Word::Name(c[from..i].iter().collect()));
-            }
-            x if "+-*/^(),<>".contains(x) => { out.push(Word::Sign(x)); i += 1 }
-            x => return Err(format!("\"{x}\" has no meaning in \"{t}\"")),
-        }
-    }
-    Ok(out)
-}
-
-struct Reader<'a> {
-    words: &'a [Word],
-    at: usize,
-    place: &'a str,
-    text: &'a str,
-    deep: usize,
-}
-
-impl Reader<'_> {
-    fn wrong<T>(&self) -> Result<T> {
-        let near = match self.words.get(self.at) { Some(Word::Name(n)) => format!("\"{n}\""), Some(Word::Sign(c)) => format!("\"{c}\""), Some(Word::Number(x)) => format!("\"{x}\""), None => "the end".into() };
-        fail(format!("In {}: \"{}\" makes no sense at {near}", self.place, self.text))
-    }
-    fn sign(&mut self, all: &str) -> Option<char> {
-        match self.words.get(self.at) { Some(Word::Sign(c)) if all.contains(*c) => { self.at += 1; Some(*c) } _ => None }
-    }
-    fn two(m: &mut Maker, t: Two, a: usize, b: usize) -> usize {
-        let r = m.new_register();
-        m.program.steps.push(Step::Two(t, a, b, r));
+    fn two(&mut self, t: Two, a: usize, b: usize) -> usize {
+        let r = self.new_register();
+        self.program.steps.push(Step::Two(t, a, b, r));
         r
     }
-
-    fn sum(&mut self, m: &mut Maker) -> Result<usize> {
-        self.deep += 1;
-        if self.deep > 60 { return fail(format!("In {}: too many brackets", self.place)) }
-        let mut a = self.added(m)?;
-        while let Some(c) = self.sign("<>") {
-            let b = self.added(m)?;
-            a = Self::two(m, if c == '<' { Two::Less } else { Two::More }, a, b);
-        }
-        self.deep -= 1;
-        Ok(a)
+    fn one(&mut self, t: One, a: usize) -> usize {
+        let r = self.new_register();
+        self.program.steps.push(Step::One(t, a, r));
+        r
     }
-    fn added(&mut self, m: &mut Maker) -> Result<usize> {
-        let mut a = self.product(m)?;
-        while let Some(c) = self.sign("+-") {
-            let b = self.product(m)?;
-            a = Self::two(m, if c == '+' { Two::Add } else { Two::Sub }, a, b);
-        }
-        Ok(a)
-    }
-    fn product(&mut self, m: &mut Maker) -> Result<usize> {
-        let mut a = self.signed(m)?;
-        while let Some(c) = self.sign("*/") {
-            let b = self.signed(m)?;
-            a = Self::two(m, if c == '*' { Two::Mul } else { Two::Div }, a, b);
-        }
-        Ok(a)
-    }
-    fn signed(&mut self, m: &mut Maker) -> Result<usize> {
-        let mut minus = false;
-        while self.sign("-").is_some() { minus = !minus }
-        let a = self.value(m)?;
-        let a = if self.sign("^").is_some() {
-            self.deep += 1;
-            if self.deep > 60 { return self.wrong() }
-            let b = self.signed(m)?;
-            self.deep -= 1;
-            Self::two(m, Two::Pow, a, b)
-        } else { a };
-        if !minus { return Ok(a) }
-        let r = m.new_register();
-        m.program.steps.push(Step::One(One::Minus, a, r));
-        Ok(r)
-    }
-    fn value(&mut self, m: &mut Maker) -> Result<usize> {
-        let Some(w) = self.words.get(self.at).cloned() else { return self.wrong() };
-        match w {
-            Word::Number(x) => { self.at += 1; Ok(m.fixed(x)) }
-            Word::Sign('(') => {
-                self.at += 1;
-                let a = self.sum(m)?;
-                if self.sign(")").is_none() { return self.wrong() }
-                Ok(a)
+    fn tree(&mut self, t: &Tree, place: &str) -> Result<usize> {
+        Ok(match t {
+            Tree::Number(x, _) => self.fixed(*x),
+            Tree::Name(n) => self.name(n, place)?,
+            Tree::Minus(a) => { let a = self.tree(a, place)?; self.one(One::Minus, a) }
+            Tree::Two(c, a, b) => {
+                let (a, b) = (self.tree(a, place)?, self.tree(b, place)?);
+                self.two(match c { '+' => Two::Add, '-' => Two::Sub, '*' => Two::Mul, '/' => Two::Div, '^' => Two::Pow, '<' => Two::Less, _ => Two::More }, a, b)
             }
-            Word::Sign(_) => self.wrong(),
-            Word::Name(n) => {
-                self.at += 1;
-                if self.sign("(").is_some() { return self.call(m, &n) }
-                if n == "pi" { return Ok(m.fixed(std::f32::consts::PI)) }
-                if let Some(i) = KNOWN.iter().position(|k| *k == n) {
-                    if m.effect == (i < 4) && i < 7 { return fail(format!("In {}: `{n}` is only known in {}", self.place, if m.effect { "instruments" } else { "effects" })) }
-                    return Ok(i);
-                }
-                if let Some(i) = m.patch.knobs.iter().position(|k| k.name == n) { return Ok(KNOBS + i) }
-                if let Some(i) = m.patch.parts.iter().position(|k| k.name == n) { return m.part(i) }
-                fail(format!("In {}: there is nothing named \"{n}\"", self.place))
+            Tree::Call(n, a) => {
+                let a = a.iter().map(|a| self.tree(a, place)).collect::<Result<Vec<_>>>()?;
+                self.call(n, &a, place)?
             }
+        })
+    }
+    fn name(&mut self, n: &str, place: &str) -> Result<usize> {
+        if n == "pi" { return Ok(self.fixed(std::f32::consts::PI)) }
+        if let Some(i) = KNOWN.iter().position(|k| *k == n) {
+            if self.effect == (i < 4) && i < 7 { return fail(format!("In {place}: `{n}` is only known in {}", if self.effect { "instruments" } else { "effects" })) }
+            return Ok(i);
+        }
+        if let Some(i) = self.patch.knobs.iter().position(|k| k.name == n) { return Ok(KNOBS + i) }
+        let (part, side) = n.split_once('.').map_or((n, None), |(p, s)| (p, Some(s)));
+        let Some(i) = self.patch.parts.iter().position(|k| k.name == part) else { return fail(format!("In {place}: there is nothing named \"{n}\"")) };
+        let r = self.part(i)?;
+        match (side, self.patch.parts[i].kind.stereo()) {
+            (None, _) => Ok(r),
+            (Some("left"), true) => Ok(r + 1),
+            (Some("right"), true) => Ok(r + 2),
+            // An extension that is missing, or gives one side only, gives the same on both.
+            (Some("left" | "right"), false) => Ok(r),
+            _ => fail(format!("In {place}: a part has the sides `{part}.left` and `{part}.right`")),
         }
     }
-    fn call(&mut self, m: &mut Maker, n: &str) -> Result<usize> {
-        let mut a = vec![];
-        if self.sign(")").is_none() {
-            loop {
-                a.push(self.sum(m)?);
-                if self.sign(",").is_some() { continue }
-                if self.sign(")").is_some() { break }
-                return self.wrong();
-            }
-        }
+    fn call(&mut self, n: &str, a: &[usize], place: &str) -> Result<usize> {
         let one = match n {
             "sin" => Some(One::Sin), "cos" => Some(One::Cos), "tanh" => Some(One::Tanh), "abs" => Some(One::Abs), "sqrt" => Some(One::Sqrt),
             "floor" => Some(One::Floor), "fract" => Some(One::Fract), "db" => Some(One::Db), "up" => Some(One::Up), "note" => Some(One::Note), _ => None,
         };
-        match (n, one, &a[..]) {
-            (_, Some(o), [x]) => {
-                let r = m.new_register();
-                m.program.steps.push(Step::One(o, *x, r));
-                Ok(r)
-            }
-            ("min", _, [x, y]) => Ok(Self::two(m, Two::Min, *x, *y)),
-            ("max", _, [x, y]) => Ok(Self::two(m, Two::Max, *x, *y)),
-            ("clamp", _, [x, low, high]) => { let r = Self::two(m, Two::Max, *x, *low); Ok(Self::two(m, Two::Min, r, *high)) }
-            ("mix", _, [x, y, t]) => { let d = Self::two(m, Two::Sub, *y, *x); let d = Self::two(m, Two::Mul, d, *t); Ok(Self::two(m, Two::Add, *x, d)) }
-            (_, Some(_), _) => fail(format!("In {}: {n} takes one value", self.place)),
-            ("min" | "max", ..) => fail(format!("In {}: {n} takes two values", self.place)),
-            ("clamp" | "mix", ..) => fail(format!("In {}: {n} takes three values", self.place)),
-            _ => fail(format!("In {}: there is no function \"{n}\". There are sin, cos, tanh, abs, sqrt, floor, fract, db, up, note, min, max, clamp and mix", self.place)),
-        }
+        Ok(match (n, one, a) {
+            (_, Some(o), [x]) => self.one(o, *x),
+            ("min", _, [x, y]) => self.two(Two::Min, *x, *y),
+            ("max", _, [x, y]) => self.two(Two::Max, *x, *y),
+            ("clamp", _, [x, low, high]) => { let r = self.two(Two::Max, *x, *low); self.two(Two::Min, r, *high) }
+            ("mix", _, [x, y, t]) => { let d = self.two(Two::Sub, *y, *x); let d = self.two(Two::Mul, d, *t); self.two(Two::Add, *x, d) }
+            (_, Some(_), _) => return fail(format!("In {place}: {n} takes one value")),
+            ("min" | "max", ..) => return fail(format!("In {place}: {n} takes two values")),
+            ("clamp" | "mix", ..) => return fail(format!("In {place}: {n} takes three values")),
+            _ => return fail(format!("In {place}: there is no function \"{n}\". There are sin, cos, tanh, abs, sqrt, floor, fract, db, up, note, min, max, clamp and mix")),
+        })
     }
 }
 
@@ -427,6 +585,6 @@ mod tests {
         assert!(no(serde_json::json!({ "out": "hz" }), true).contains("only known in instruments"));
         assert!(no(serde_json::json!({ "parts": [{ "name": "a", "part": "value", "value": "b" }, { "name": "b", "part": "value", "value": "a" }], "out": "a" }), true).contains("depends on itself"));
         assert!(no(serde_json::json!({ "out": "(".repeat(5000) }), true).contains("too many"));
-        assert!(no(serde_json::json!({ "out": format!("{}1", "2^".repeat(5000)) }), true).contains("makes no sense"));
+        assert!(no(serde_json::json!({ "out": format!("{}1", "2^".repeat(5000)) }), true).contains("too many"));
     }
 }

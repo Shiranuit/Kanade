@@ -21,6 +21,7 @@ pub enum Tab {
     Roll,
     Mixer,
     Sound,
+    Nodes,
     Browser,
     Helper,
     Comments,
@@ -35,6 +36,8 @@ pub enum Tab {
 pub enum Focus {
     Timeline,
     Roll,
+    /// The boxes of a sound.
+    Boxes,
 }
 
 /// How one song is being looked at.
@@ -167,6 +170,7 @@ pub struct App {
     pub shelf: crate::collection::Shelf,
     pub versions: crate::versions::Versions,
     pub scripts: crate::scripts::Scripts,
+    pub nodes: crate::nodes::Nodes,
     pub origins: crate::origins::Origins,
     pub beside: crate::beside::Beside,
     pub ear: crate::ear::Ear,
@@ -285,6 +289,7 @@ impl App {
             shelf: Default::default(),
             versions: Default::default(),
             scripts: Default::default(),
+            nodes: Default::default(),
             origins: Default::default(),
             beside: Default::default(),
             ear: Default::default(),
@@ -431,12 +436,18 @@ impl App {
             let on = w.track.or_else(|| s.p.clips.iter().find(|c| w.pattern.is_some() && c.pattern() == w.pattern).map(|c| c.track));
             if let Some(t) = on { self.choose(&s, t) }
             if let Some(c) = w.comment { comments::open(self, &s, c) }
+            if let Some(e) = w.effect {
+                if let Some(t) = s.p.tracks.iter().find(|t| t.effects.iter().any(|x| x.id == e)) { self.choose(&s, t.id) }
+                self.view(&s).effect = Some(e);
+                self.nodes.effect = Some(e);
+            } else if w.track.is_some() { self.nodes.effect = None }
             let v = self.view(&s);
             if let Some(q) = w.pattern { (v.pattern, v.roll.fitted) = (Some(q), false) }
             v.tab = w.panel.map(|p| match p {
                 Panel::PianoRoll => Tab::Roll,
                 Panel::Mixer => Tab::Mixer,
                 Panel::Sound => Tab::Sound,
+                Panel::SoundEditor => Tab::Nodes,
                 Panel::Helper => Tab::Helper,
                 Panel::Playlist => Tab::Playlist,
                 Panel::Browser => Tab::Browser,
@@ -631,7 +642,7 @@ impl App {
         let (play, start, redo, undo) = (hit(none, egui::Key::Space), hit(none, egui::Key::Home), hit(ctrl | shift, egui::Key::Z) || hit(ctrl, egui::Key::Y), hit(ctrl, egui::Key::Z));
         let (save_as, save, open, new, export, close) = (hit(ctrl | shift, egui::Key::S), hit(ctrl, egui::Key::S), hit(ctrl, egui::Key::O), hit(ctrl, egui::Key::N), hit(ctrl, egui::Key::E), hit(ctrl, egui::Key::W));
         let (settings, check) = (hit(ctrl, egui::Key::Comma), hit(none, egui::Key::F9));
-        let tab = [(egui::Key::F5, Tab::Roll), (egui::Key::F6, Tab::Mixer), (egui::Key::F7, Tab::Sound), (egui::Key::F8, Tab::Layers)].into_iter().find(|x| hit(none, x.0)).map(|x| x.1);
+        let tab = [(egui::Key::F4, Tab::Nodes), (egui::Key::F5, Tab::Roll), (egui::Key::F6, Tab::Mixer), (egui::Key::F7, Tab::Sound), (egui::Key::F8, Tab::Layers)].into_iter().find(|x| hit(none, x.0)).map(|x| x.1);
         if play { self.play_or_stop(s) }
         if start { s.live.seek(0.0) }
         if undo { self.undo(s) }
@@ -647,6 +658,7 @@ impl App {
         match self.focus {
             Focus::Timeline => timeline::keys(self, s),
             Focus::Roll => roll::keys(self, s),
+            Focus::Boxes => crate::nodes::keys(self, s),
         }
     }
 
@@ -1092,6 +1104,9 @@ impl App {
                     "out" => self.layout.take_out(Tab::Mixer),
                     w if w.starts_with("settings") => (self.dialogs.settings, self.dialogs.group) = (true, w[8..].parse().unwrap_or(0)),
                     "sound" => v.tab = Some(Tab::Sound),
+                    "nodes" => v.tab = Some(Tab::Nodes),
+                    "groups" => self.browser.open_groups(&["Bowed strings", "Winds", "Voices"]),
+                    w if w.starts_with("key") => { let (t, k) = (v.track, w[3..].parse().unwrap_or(57)); s.live.ready(); s.live.key(t, k, Some(0.8)) }
                     "play" => {
                         // The picture needs movement, not noise.
                         let _ = s.song.lock().edit(Author::User, "Quiet", |p| { p.track_mut(MASTER)?.gain_db = -100.0; Ok(()) });
@@ -1178,6 +1193,7 @@ impl App {
         if let Some(s) = &s { self.recording(ui, rest, s) }
         dialogs::show(self, ui, s.as_ref());
         self.footer(ui, full, s.as_ref());
+        crate::nodes::tick(self);
 
         // It would cover menus, dialogs and what is being dragged.
         let covered = self.dialogs.open() || Popup::is_any_open(ui.ctx()) || DragAndDrop::has_any_payload(ui.ctx()) || s.as_ref().is_none_or(|s| s.status.recording.is_some());

@@ -1,0 +1,6 @@
+[package]
+name = "kanade-extension"
+description = "Write new sound maths for Kanade"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"

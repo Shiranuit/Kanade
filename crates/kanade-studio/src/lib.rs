@@ -12,6 +12,7 @@ pub mod live;
 pub mod mapping;
 pub mod mix;
 pub mod origins;
+pub mod ready;
 pub mod script;
 pub mod shape;
 pub mod serve;
@@ -52,6 +53,12 @@ pub struct Studio {
     /// Where the user's scripts are.
     pub scripts: PathBuf,
     recovery: PathBuf,
+    /// Where the user keeps sounds and extensions for all songs.
+    pub own_sounds: PathBuf,
+    pub extensions: PathBuf,
+    sounds: Mutex<Option<Arc<Vec<ready::Ready>>>>,
+    /// Extensions that could not be read.
+    pub broken: Vec<String>,
     copied: Mutex<HashMap<SongId, u64>>,
     /// Proposals that wait for an answer.
     drafts: Mutex<Vec<drafts::Draft>>,
@@ -67,6 +74,8 @@ pub struct View {
     pub panel: Option<tools::Panel>,
     pub track: Option<kanade_core::Id>,
     pub pattern: Option<kanade_core::Id>,
+    /// An effect made of boxes, for the sound editor.
+    pub effect: Option<kanade_core::Id>,
     pub comment: Option<kanade_core::Id>,
 }
 
@@ -93,7 +102,7 @@ pub fn home() -> PathBuf {
 impl Studio {
     pub fn new(home: &Path) -> Arc<Self> {
         let settings = Arc::new(Shelf::open(home.join("settings.json")));
-        let studio = Arc::new(Self { workspace: Workspace::new(home.join("samples")), cores: cores::Cores::new(settings.clone()), jobs: Default::default(), kept: Arc::new(kept::Kept::new(home.join("kept"), settings.clone())), settings, view: Mutex::default(), recordings: home.join("recordings"), live: Mutex::default(), origins: home.join("origins.json"), scripts: home.join("scripts"), recovery: home.join("recovery"), copied: Mutex::default(), facts: Mutex::default(), drafts: Mutex::default(), measured: Mutex::default() });
+        let studio = Arc::new(Self { workspace: Workspace::new(home.join("samples")), cores: cores::Cores::new(settings.clone()), jobs: Default::default(), kept: Arc::new(kept::Kept::new(home.join("kept"), settings.clone())), settings, view: Mutex::default(), recordings: home.join("recordings"), live: Mutex::default(), origins: home.join("origins.json"), scripts: home.join("scripts"), recovery: home.join("recovery"), own_sounds: home.join("sounds"), extensions: home.join("extensions"), sounds: Mutex::default(), broken: ready::prepare(&home.join("extensions")), copied: Mutex::default(), facts: Mutex::default(), drafts: Mutex::default(), measured: Mutex::default() });
         let weak = Arc::downgrade(&studio);
         std::thread::spawn(move || {
             let (mut seen, mut failed) = Default::default();

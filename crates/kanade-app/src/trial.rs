@@ -266,6 +266,61 @@ fn a_person_can_make_a_song_and_a_random_one_breaks_nothing() {
         std::thread::sleep(std::time::Duration::from_millis(300));
     }
     h.key(egui::Key::Z, Modifiers::COMMAND);
+    // The sound editor: the synth becomes boxes...
+    let s = h.shown();
+    h.app.layout.take_out(Page::Mixer);
+    crate::nodes::open(&mut h.app, &s, clip.track);
+    h.rest();
+    let r = h.app.places[&Page::Nodes];
+    h.click(r.center() + vec2(-206.0, 34.0));
+    h.rest();
+    h.wait();
+    h.rest();
+    let patch = |h: &mut Hand| crate::nodes::patch_of(&h.song(), clip.track).map(|x| x.0);
+    let before = patch(&mut h).expect("the synth is made of boxes now");
+    // ...a double click on the canvas and a word add one...
+    let free = r.right_bottom() - vec2(420.0, 70.0);
+    h.click(free);
+    h.click(free);
+    h.frame(vec![]);
+    h.frame(vec![Event::Text("hiss".into())]);
+    h.key(egui::Key::Enter, Modifiers::NONE);
+    h.rest();
+    let x = patch(&mut h).unwrap();
+    assert_eq!(x.parts.len(), before.parts.len() + 1, "a box more");
+    let new = x.parts.last().unwrap().name.clone();
+    // ...a wire leads from it to what is heard, where something is already...
+    let s = h.shown();
+    let (from, to) = (crate::nodes::spot(&h.app, &s, &new, None), crate::nodes::spot(&h.app, &s, "@out", Some("left")));
+    h.drag(from, to);
+    h.frame(vec![]);
+    h.rest();
+    h.click(to + vec2(100.0, 30.0));
+    h.rest();
+    let x = patch(&mut h).unwrap();
+    assert!(x.out.text().contains(&new) && x.out.names().len() > 1, "both are heard: {}", x.out.text());
+    // ...pulled off its socket it is gone...
+    let s = h.shown();
+    let to = crate::nodes::spot(&h.app, &s, "@out", Some("left"));
+    h.drag(to, to - vec2(30.0, 90.0));
+    h.rest();
+    assert!(!patch(&mut h).unwrap().out.names().contains(&new), "{:?}", patch(&mut h).unwrap().out);
+    // ...a box moves with the mouse, takes no other along, and goes with Delete. All of it can be taken back.
+    let s = h.shown();
+    let at = crate::nodes::spot(&h.app, &s, &new, Some(""));
+    h.drag(at, at - vec2(60.0, 0.0));
+    h.rest();
+    let x = patch(&mut h).unwrap();
+    assert_eq!(x.places.len(), x.boxes().count() + 2);
+    let s = h.shown();
+    let now = crate::nodes::spot(&h.app, &s, &new, Some(""));
+    assert!((now - at + vec2(60.0, 0.0)).length() < 3.0, "{at} {now}");
+    h.key(egui::Key::Delete, Modifiers::NONE);
+    assert_eq!(patch(&mut h).unwrap().parts, before.parts);
+    h.key(egui::Key::Z, Modifiers::COMMAND);
+    assert_eq!(patch(&mut h).unwrap(), x);
+    h.app.layout = Default::default();
+    h.rest();
     // Parts of the window go to windows of their own and come back.
     for t in crate::dock::ALL {
         h.app.layout.take_out(t);

@@ -108,6 +108,7 @@ pub fn show(app: &mut App, ui: &mut Ui, s: Option<&Shown>) {
     let Some(s) = s else { return };
     crate::sections::window(app, ui.ctx(), s);
     crate::scripts::window(app, ui.ctx(), s);
+    crate::browser::keeping(app, ui.ctx());
     crate::origins::window(app, ui.ctx(), s);
     crate::beside::window(app, ui.ctx(), s);
     crate::ear::window(app, ui.ctx(), s);

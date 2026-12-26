@@ -1,0 +1,113 @@
+[
+  {
+    "name": "Warm pad",
+    "about": "Soft and wide, to lie under everything",
+    "tags": ["calm", "chords", "background"],
+    "voices": 10,
+    "knobs": [
+      {"name": "bright", "value": 900, "low": 150, "high": 8000}
+    ],
+    "parts": [
+      {"name": "swell", "part": "envelope", "attack": 0.7, "decay": 0.8, "sustain": 0.85, "release": 1.6},
+      {"name": "slowly", "part": "wave", "shape": "sine", "hz": 0.13, "turn": 0},
+      {"name": "waves", "part": "stack", "shape": "saw", "hz": "hz", "voices": 7, "spread": 14, "width": 1},
+      {"name": "low", "part": "wave", "shape": "triangle", "hz": "hz * 0.5"},
+      {"name": "cut", "part": "value", "value": "bright * (0.6 + 0.4 * swell) * up(slowly * 0.4 + (pitch - 60) / 40)"},
+      {"name": "left_soft", "part": "filter", "shape": "low", "input": "waves.left + low * 0.4", "hz": "cut", "resonance": 0.1},
+      {"name": "right_soft", "part": "filter", "shape": "low", "input": "waves.right + low * 0.4", "hz": "cut", "resonance": 0.1}
+    ],
+    "out": "(left_soft * swell * (0.4 + 0.6 * velocity)) * 0.46",
+    "right": "(right_soft * swell * (0.4 + 0.6 * velocity)) * 0.46"
+  },
+  {
+    "name": "Glass pad",
+    "about": "Clear and cold, with colours that wander",
+    "tags": ["winter", "magic", "space", "chords"],
+    "voices": 10,
+    "knobs": [],
+    "parts": [
+      {"name": "swell", "part": "envelope", "attack": 0.9, "decay": 0.8, "sustain": 0.9, "release": 2.2},
+      {"name": "slowly", "part": "wave", "shape": "sine", "hz": 0.09, "turn": 0},
+      {"name": "other", "part": "wave", "shape": "sine", "hz": 0.13, "turn": 0},
+      {"name": "ice", "part": "table", "table": "glass", "hz": "hz * 1.002", "place": "0.45 + slowly * 0.4"},
+      {"name": "light", "part": "table", "table": "glass", "hz": "hz * 0.998", "place": "0.45 + other * 0.4"},
+      {"name": "ground", "part": "wave", "shape": "sine", "hz": "hz", "turn": 0}
+    ],
+    "out": "((ice + ground * 0.4) * swell * velocity) * 0.595",
+    "right": "((light + ground * 0.4) * swell * velocity) * 0.595"
+  },
+  {
+    "name": "Wandering voices",
+    "about": "Something between a choir and a machine; it never stays the same",
+    "tags": ["space", "strange", "chords"],
+    "voices": 10,
+    "knobs": [],
+    "parts": [
+      {"name": "swell", "part": "envelope", "attack": 1.1, "decay": 0.8, "sustain": 0.9, "release": 2},
+      {"name": "slowly", "part": "wave", "shape": "sine", "hz": 0.07, "turn": 0},
+      {"name": "other", "part": "wave", "shape": "sine", "hz": 0.11, "turn": 0},
+      {"name": "waves", "part": "stack", "shape": "saw", "hz": "hz", "voices": 5, "spread": 12, "width": 1},
+      {"name": "left_mouth", "part": "vowel", "input": "waves.left", "place": "2 + slowly * 2", "size": "1 + other * 0.12"},
+      {"name": "right_mouth", "part": "vowel", "input": "waves.right", "place": "2 + other * 2", "size": "1 + slowly * 0.12"}
+    ],
+    "out": "((left_mouth + waves.left * 0.05) * swell * velocity) * 0.992",
+    "right": "((right_mouth + waves.right * 0.05) * swell * velocity) * 0.992"
+  },
+  {
+    "name": "Breath of ice",
+    "about": "Wind that has a pitch: noise ringing through long strings",
+    "tags": ["winter", "lonely", "nature", "chords"],
+    "voices": 10,
+    "knobs": [],
+    "parts": [
+      {"name": "swell", "part": "envelope", "attack": 1.3, "decay": 0.8, "sustain": 0.9, "release": 2.4},
+      {"name": "hiss", "part": "noise"},
+      {"name": "gusts", "part": "random", "hz": 1.7},
+      {"name": "wind", "part": "slow", "input": "gusts", "seconds": 0.6},
+      {"name": "air", "part": "filter", "shape": "low", "input": "hiss * swell * (0.6 + wind * 0.4)", "hz": 5000, "resonance": 0},
+      {"name": "string", "part": "string", "input": "air * 0.03", "hz": "hz", "ring": 2.5, "bright": 0.6},
+      {"name": "upper", "part": "string", "input": "air * 0.02", "hz": "hz * 2.003", "ring": 2, "bright": 0.6},
+      {"name": "fifth", "part": "string", "input": "air * 0.012", "hz": "hz * 1.4983", "ring": 2, "bright": 0.5}
+    ],
+    "out": "(string + upper * 0.6 + fifth * 0.3 + air * 0.004) * 4.75",
+    "right": "(string * 0.7 + upper + fifth * 0.5 + air * 0.004) * 4.75"
+  },
+  {
+    "name": "Dark clouds",
+    "about": "Low, rough and uneasy",
+    "tags": ["dark", "monster", "tension", "background"],
+    "voices": 10,
+    "knobs": [
+      {"name": "bright", "value": 420, "low": 80, "high": 4000}
+    ],
+    "parts": [
+      {"name": "swell", "part": "envelope", "attack": 1.4, "decay": 0.8, "sustain": 0.9, "release": 2.5},
+      {"name": "slowly", "part": "wave", "shape": "sine", "hz": 0.11, "turn": 0},
+      {"name": "waves", "part": "stack", "shape": "saw", "hz": "hz * 0.5", "voices": 9, "spread": 34, "width": 1},
+      {"name": "rough", "part": "wave", "shape": "square", "hz": "hz * 0.2502"},
+      {"name": "hiss", "part": "noise"},
+      {"name": "dust", "part": "filter", "shape": "band", "input": "hiss", "hz": "hz * 3", "resonance": 0.7},
+      {"name": "left_soft", "part": "filter", "shape": "low", "input": "waves.left + rough * 0.4 + dust * 0.3", "hz": "bright * up(slowly)", "resonance": 0.45},
+      {"name": "right_soft", "part": "filter", "shape": "low", "input": "waves.right + rough * 0.4 + dust * 0.3", "hz": "bright * up(-slowly)", "resonance": 0.45}
+    ],
+    "out": "(left_soft * swell * velocity) * 0.516",
+    "right": "(right_soft * swell * velocity) * 0.516"
+  },
+  {
+    "name": "Morning light",
+    "about": "Shimmering high strings of light that open slowly",
+    "tags": ["happy", "magic", "triumph", "chords"],
+    "voices": 10,
+    "knobs": [],
+    "parts": [
+      {"name": "swell", "part": "envelope", "attack": 0.8, "decay": 0.6, "sustain": 0.95, "release": 1.8},
+      {"name": "dawn", "part": "envelope", "attack": 3.5, "decay": 1, "sustain": 1, "release": 1.5},
+      {"name": "waves", "part": "stack", "shape": "saw", "hz": "hz", "voices": 9, "spread": 16, "width": 1},
+      {"name": "high_waves", "part": "stack", "shape": "triangle", "hz": "hz * 2", "voices": 7, "spread": 12, "width": 1},
+      {"name": "left_soft", "part": "filter", "shape": "low", "input": "waves.left * 0.7 + high_waves.left * 0.6", "hz": "500 + 5200 * dawn", "resonance": 0.08},
+      {"name": "right_soft", "part": "filter", "shape": "low", "input": "waves.right * 0.7 + high_waves.right * 0.6", "hz": "500 + 5200 * dawn", "resonance": 0.08}
+    ],
+    "out": "(left_soft * swell * (0.4 + 0.6 * velocity)) * 0.472",
+    "right": "(right_soft * swell * (0.4 + 0.6 * velocity)) * 0.472"
+  }
+]

@@ -1,0 +1,137 @@
+[
+  {
+    "name": "Small room",
+    "about": "Brings a dry sound into a wooden room",
+    "tags": ["near", "village"],
+    "voices": 1,
+    "knobs": [
+      {"name": "amount", "value": 0.4, "low": 0, "high": 1}
+    ],
+    "parts": [
+      {"name": "before", "part": "delay", "input": "input", "seconds": 0.004, "feedback": 0, "damping": 0, "longest": 0.02},
+      {"name": "soft", "part": "filter", "shape": "low", "input": "before", "hz": 7000, "resonance": 0},
+      {"name": "wall1", "part": "delay", "input": "soft", "seconds": 0.0047, "feedback": 0.45, "damping": 0.2, "longest": 0.017},
+      {"name": "wall2", "part": "delay", "input": "wall1", "seconds": 0.0067, "feedback": -0.45, "damping": 0.2, "longest": 0.02},
+      {"name": "left1", "part": "delay", "input": "wall2", "seconds": 0.0213, "feedback": 0.62, "damping": 0.45, "longest": 0.042},
+      {"name": "left2", "part": "delay", "input": "wall2", "seconds": 0.0257, "feedback": 0.62, "damping": 0.45, "longest": 0.049},
+      {"name": "left3", "part": "delay", "input": "wall2", "seconds": 0.0301, "feedback": 0.62, "damping": 0.45, "longest": 0.055},
+      {"name": "right1", "part": "delay", "input": "wall2", "seconds": 0.0229, "feedback": 0.62, "damping": 0.45, "longest": 0.044},
+      {"name": "right2", "part": "delay", "input": "wall2", "seconds": 0.0271, "feedback": 0.62, "damping": 0.45, "longest": 0.051},
+      {"name": "right3", "part": "delay", "input": "wall2", "seconds": 0.0317, "feedback": 0.62, "damping": 0.45, "longest": 0.058}
+    ],
+    "out": "left * (1 - amount * 0.5) + (left1 + left2 + left3) * amount * 0.25",
+    "right": "right * (1 - amount * 0.5) + (right1 + right2 + right3) * amount * 0.25"
+  },
+  {
+    "name": "Great hall",
+    "about": "The hall of an orchestra",
+    "tags": ["orchestra", "grand", "far"],
+    "voices": 1,
+    "knobs": [
+      {"name": "amount", "value": 0.4, "low": 0, "high": 1}
+    ],
+    "parts": [
+      {"name": "before", "part": "delay", "input": "input", "seconds": 0.022, "feedback": 0, "damping": 0, "longest": 0.033},
+      {"name": "soft", "part": "filter", "shape": "low", "input": "before", "hz": 9000, "resonance": 0},
+      {"name": "wall1", "part": "delay", "input": "soft", "seconds": 0.0077, "feedback": 0.45, "damping": 0.2, "longest": 0.022},
+      {"name": "wall2", "part": "delay", "input": "wall1", "seconds": 0.0113, "feedback": -0.45, "damping": 0.2, "longest": 0.027},
+      {"name": "wall3", "part": "delay", "input": "wall2", "seconds": 0.0171, "feedback": 0.45, "damping": 0.2, "longest": 0.036},
+      {"name": "left1", "part": "delay", "input": "wall3", "seconds": 0.0437, "feedback": 0.86, "damping": 0.35, "longest": 0.076},
+      {"name": "left2", "part": "delay", "input": "wall3", "seconds": 0.0533, "feedback": 0.86, "damping": 0.35, "longest": 0.09},
+      {"name": "left3", "part": "delay", "input": "wall3", "seconds": 0.0617, "feedback": 0.86, "damping": 0.35, "longest": 0.103},
+      {"name": "left4", "part": "delay", "input": "wall3", "seconds": 0.0719, "feedback": 0.86, "damping": 0.35, "longest": 0.118},
+      {"name": "right1", "part": "delay", "input": "wall3", "seconds": 0.0461, "feedback": 0.86, "damping": 0.35, "longest": 0.079},
+      {"name": "right2", "part": "delay", "input": "wall3", "seconds": 0.0557, "feedback": 0.86, "damping": 0.35, "longest": 0.094},
+      {"name": "right3", "part": "delay", "input": "wall3", "seconds": 0.0641, "feedback": 0.86, "damping": 0.35, "longest": 0.106},
+      {"name": "right4", "part": "delay", "input": "wall3", "seconds": 0.0743, "feedback": 0.86, "damping": 0.35, "longest": 0.121}
+    ],
+    "out": "left * (1 - amount * 0.5) + (left1 + left2 + left3 + left4) * amount * 0.2",
+    "right": "right * (1 - amount * 0.5) + (right1 + right2 + right3 + right4) * amount * 0.2"
+  },
+  {
+    "name": "Cave",
+    "about": "Wet stone, dark and long",
+    "tags": ["cave", "dark", "far"],
+    "voices": 1,
+    "knobs": [
+      {"name": "amount", "value": 0.4, "low": 0, "high": 1}
+    ],
+    "parts": [
+      {"name": "before", "part": "delay", "input": "input", "seconds": 0.05, "feedback": 0, "damping": 0, "longest": 0.07500000000000001},
+      {"name": "soft", "part": "filter", "shape": "low", "input": "before", "hz": 4200, "resonance": 0},
+      {"name": "wall1", "part": "delay", "input": "soft", "seconds": 0.0131, "feedback": 0.45, "damping": 0.2, "longest": 0.03},
+      {"name": "wall2", "part": "delay", "input": "wall1", "seconds": 0.0193, "feedback": -0.45, "damping": 0.2, "longest": 0.039},
+      {"name": "wall3", "part": "delay", "input": "wall2", "seconds": 0.0277, "feedback": 0.45, "damping": 0.2, "longest": 0.052},
+      {"name": "left1", "part": "delay", "input": "wall3", "seconds": 0.0713, "feedback": 0.84, "damping": 0.6, "longest": 0.117},
+      {"name": "left2", "part": "delay", "input": "wall3", "seconds": 0.0871, "feedback": 0.84, "damping": 0.6, "longest": 0.141},
+      {"name": "left3", "part": "delay", "input": "wall3", "seconds": 0.1033, "feedback": 0.84, "damping": 0.6, "longest": 0.165},
+      {"name": "right1", "part": "delay", "input": "wall3", "seconds": 0.0757, "feedback": 0.84, "damping": 0.6, "longest": 0.124},
+      {"name": "right2", "part": "delay", "input": "wall3", "seconds": 0.0919, "feedback": 0.84, "damping": 0.6, "longest": 0.148},
+      {"name": "right3", "part": "delay", "input": "wall3", "seconds": 0.1097, "feedback": 0.84, "damping": 0.6, "longest": 0.175}
+    ],
+    "out": "left * (1 - amount * 0.5) + (left1 + left2 + left3) * amount * 0.28",
+    "right": "right * (1 - amount * 0.5) + (right1 + right2 + right3) * amount * 0.28"
+  },
+  {
+    "name": "Tape echo",
+    "about": "Repeats that grow darker and sway like an old tape",
+    "tags": ["old", "calm", "rhythm"],
+    "voices": 1,
+    "knobs": [
+      {"name": "amount", "value": 0.35, "low": 0, "high": 1},
+      {"name": "seconds", "value": 0.36, "low": 0.05, "high": 1},
+      {"name": "again", "value": 0.45, "low": 0, "high": 0.92}
+    ],
+    "parts": [
+      {"name": "sway", "part": "wave", "shape": "sine", "hz": 0.7, "turn": 0},
+      {"name": "left_tape", "part": "filter", "shape": "low", "input": "left", "hz": 5200, "resonance": 0},
+      {"name": "right_tape", "part": "filter", "shape": "low", "input": "right", "hz": 5200, "resonance": 0},
+      {"name": "left_echo", "part": "delay", "input": "left_tape", "seconds": "seconds + sway * 0.0009", "feedback": "again", "damping": 0.45, "longest": 1.5},
+      {"name": "right_echo", "part": "delay", "input": "right_tape", "seconds": "seconds * 1.33 + sway * 0.0009", "feedback": "again", "damping": 0.45, "longest": 2.0}
+    ],
+    "out": "left + tanh(left_echo) * amount",
+    "right": "right + tanh(right_echo) * amount"
+  },
+  {
+    "name": "Frozen cloud",
+    "about": "Holds everything in a long shimmering cloud of strings",
+    "tags": ["magic", "space", "calm"],
+    "voices": 1,
+    "knobs": [
+      {"name": "amount", "value": 0.5, "low": 0, "high": 1},
+      {"name": "tune", "value": 0, "low": -12, "high": 12},
+      {"name": "long", "value": 4, "low": 0.3, "high": 12}
+    ],
+    "parts": [
+      {"name": "soft", "part": "filter", "shape": "low", "input": "input * 0.025", "hz": 6000, "resonance": 0},
+      {"name": "string1", "part": "string", "input": "soft", "hz": "note(50) * up(tune / 12)", "ring": "long", "bright": 0.55},
+      {"name": "string2", "part": "string", "input": "soft", "hz": "note(57) * up(tune / 12)", "ring": "long", "bright": 0.55},
+      {"name": "string3", "part": "string", "input": "soft", "hz": "note(62) * up(tune / 12)", "ring": "long", "bright": 0.55},
+      {"name": "string4", "part": "string", "input": "soft", "hz": "note(69) * up(tune / 12)", "ring": "long", "bright": 0.55},
+      {"name": "string5", "part": "string", "input": "soft", "hz": "note(74) * up(tune / 12)", "ring": "long", "bright": 0.55},
+      {"name": "string6", "part": "string", "input": "soft", "hz": "note(81) * up(tune / 12)", "ring": "long", "bright": 0.55}
+    ],
+    "out": "left * (1 - amount * 0.4) + (string1 + string3 * 0.8 + string5 * 0.6 + string2 * 0.4) * amount * 0.6",
+    "right": "right * (1 - amount * 0.4) + (string2 + string4 * 0.8 + string6 * 0.6 + string1 * 0.4) * amount * 0.6"
+  },
+  {
+    "name": "Far away",
+    "about": "Moves a sound behind the hills",
+    "tags": ["far", "mountains", "lonely"],
+    "voices": 1,
+    "knobs": [
+      {"name": "away", "value": 0.6, "low": 0, "high": 1}
+    ],
+    "parts": [
+      {"name": "distance", "part": "slow", "input": "away", "seconds": 0.2},
+      {"name": "left_air", "part": "filter", "shape": "low", "input": "left", "hz": "16000 * up(-distance * 4)", "resonance": 0},
+      {"name": "right_air", "part": "filter", "shape": "low", "input": "right", "hz": "16000 * up(-distance * 4)", "resonance": 0},
+      {"name": "left_thin", "part": "filter", "shape": "high", "input": "left_air", "hz": "20 + 220 * distance", "resonance": 0},
+      {"name": "right_thin", "part": "filter", "shape": "high", "input": "right_air", "hz": "20 + 220 * distance", "resonance": 0},
+      {"name": "hill", "part": "delay", "input": "left_thin + right_thin", "seconds": 0.113, "feedback": 0.5, "damping": 0.5, "longest": 0.18},
+      {"name": "other_hill", "part": "delay", "input": "left_thin + right_thin", "seconds": 0.151, "feedback": 0.5, "damping": 0.5, "longest": 0.236}
+    ],
+    "out": "left_thin * (1 - distance * 0.5) + hill * distance * 0.4",
+    "right": "right_thin * (1 - distance * 0.5) + other_hill * distance * 0.4"
+  }
+]

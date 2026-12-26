@@ -1,0 +1,161 @@
+[
+  {
+    "name": "Solo violin",
+    "about": "One violin that sings, with vibrato that comes when a note is held",
+    "tags": ["melody", "sad", "love", "orchestra"],
+    "voices": 8,
+    "knobs": [
+      {"name": "vibrato", "value": 22, "low": 0, "high": 80},
+      {"name": "pressure", "value": 0.45, "low": 0.1, "high": 0.95}
+    ],
+    "parts": [
+      {"name": "sway", "part": "wave", "shape": "sine", "hz": 5.4, "turn": 0},
+      {"name": "later", "part": "envelope", "attack": 0.9, "decay": 0.1, "sustain": 1, "release": 0.3},
+      {"name": "swell", "part": "envelope", "attack": 0.09, "decay": 0.4, "sustain": 0.85, "release": 0.22},
+      {"name": "string", "part": "bow", "hz": "hz * up(sway * later * vibrato / 1200)", "speed": "swell * (0.35 + 0.55 * velocity)", "force": "pressure", "bright": "0.35 + 0.35 * velocity"},
+      {"name": "wood1", "part": "filter", "shape": "band", "input": "string", "hz": 290, "resonance": 0.5},
+      {"name": "wood2", "part": "filter", "shape": "band", "input": "string", "hz": 460, "resonance": 0.5},
+      {"name": "wood3", "part": "filter", "shape": "band", "input": "string", "hz": 2600, "resonance": 0.35},
+      {"name": "soft", "part": "filter", "shape": "low", "input": "string * 0.55 + wood1 * 0.6 + wood2 * 0.5 + wood3 * 0.5", "hz": 7500, "resonance": 0},
+      {"name": "left_wall", "part": "delay", "input": "soft", "seconds": 0.019, "feedback": 0.3, "damping": 0.4, "longest": 0.038},
+      {"name": "right_wall", "part": "delay", "input": "soft", "seconds": 0.027, "feedback": 0.3, "damping": 0.4, "longest": 0.051}
+    ],
+    "out": "(soft * 0.8 + left_wall * 0.3) * 0.406",
+    "right": "(soft * 0.8 + right_wall * 0.3) * 0.406"
+  },
+  {
+    "name": "Solo cello",
+    "about": "One cello, dark and close",
+    "tags": ["melody", "sad", "calm", "orchestra"],
+    "voices": 8,
+    "knobs": [
+      {"name": "vibrato", "value": 18, "low": 0, "high": 80},
+      {"name": "pressure", "value": 0.45, "low": 0.1, "high": 0.95}
+    ],
+    "parts": [
+      {"name": "sway", "part": "wave", "shape": "sine", "hz": 4.9, "turn": 0},
+      {"name": "later", "part": "envelope", "attack": 0.9, "decay": 0.1, "sustain": 1, "release": 0.3},
+      {"name": "swell", "part": "envelope", "attack": 0.13, "decay": 0.4, "sustain": 0.85, "release": 0.22},
+      {"name": "string", "part": "bow", "hz": "hz * up(sway * later * vibrato / 1200)", "speed": "swell * (0.35 + 0.55 * velocity)", "force": "pressure", "bright": "0.35 + 0.35 * velocity"},
+      {"name": "wood1", "part": "filter", "shape": "band", "input": "string", "hz": 110, "resonance": 0.5},
+      {"name": "wood2", "part": "filter", "shape": "band", "input": "string", "hz": 220, "resonance": 0.5},
+      {"name": "wood3", "part": "filter", "shape": "band", "input": "string", "hz": 900, "resonance": 0.35},
+      {"name": "soft", "part": "filter", "shape": "low", "input": "string * 0.55 + wood1 * 0.6 + wood2 * 0.6 + wood3 * 0.4", "hz": 4200, "resonance": 0},
+      {"name": "left_wall", "part": "delay", "input": "soft", "seconds": 0.019, "feedback": 0.3, "damping": 0.4, "longest": 0.038},
+      {"name": "right_wall", "part": "delay", "input": "soft", "seconds": 0.027, "feedback": 0.3, "damping": 0.4, "longest": 0.051}
+    ],
+    "out": "(soft * 0.8 + left_wall * 0.3) * 0.313",
+    "right": "(soft * 0.8 + right_wall * 0.3) * 0.313"
+  },
+  {
+    "name": "Erhu",
+    "about": "Two strings and a small drum of snakeskin: thin, close to a voice",
+    "tags": ["chinese", "melody", "sad", "old"],
+    "voices": 8,
+    "knobs": [
+      {"name": "vibrato", "value": 34, "low": 0, "high": 80},
+      {"name": "pressure", "value": 0.55, "low": 0.1, "high": 0.95}
+    ],
+    "parts": [
+      {"name": "sway", "part": "wave", "shape": "sine", "hz": 5.8, "turn": 0},
+      {"name": "later", "part": "envelope", "attack": 0.9, "decay": 0.1, "sustain": 1, "release": 0.3},
+      {"name": "swell", "part": "envelope", "attack": 0.11, "decay": 0.4, "sustain": 0.85, "release": 0.22},
+      {"name": "string", "part": "bow", "hz": "hz * up(sway * later * vibrato / 1200)", "speed": "swell * (0.35 + 0.55 * velocity)", "force": "pressure", "bright": "0.35 + 0.35 * velocity"},
+      {"name": "wood1", "part": "filter", "shape": "band", "input": "string", "hz": 520, "resonance": 0.55},
+      {"name": "wood2", "part": "filter", "shape": "band", "input": "string", "hz": 1150, "resonance": 0.6},
+      {"name": "wood3", "part": "filter", "shape": "band", "input": "string", "hz": 2400, "resonance": 0.5},
+      {"name": "soft", "part": "filter", "shape": "low", "input": "string * 0.55 + wood1 * 0.6 + wood2 * 0.9 + wood3 * 0.5", "hz": 6500, "resonance": 0},
+      {"name": "left_wall", "part": "delay", "input": "soft", "seconds": 0.019, "feedback": 0.3, "damping": 0.4, "longest": 0.038},
+      {"name": "right_wall", "part": "delay", "input": "soft", "seconds": 0.027, "feedback": 0.3, "damping": 0.4, "longest": 0.051}
+    ],
+    "out": "(soft * 0.8 + left_wall * 0.3) * 0.239",
+    "right": "(soft * 0.8 + right_wall * 0.3) * 0.239"
+  },
+  {
+    "name": "String section",
+    "about": "Many violins and violas together, wide on the stage",
+    "tags": ["orchestra", "grand", "chords", "melody"],
+    "voices": 10,
+    "knobs": [],
+    "parts": [
+      {"name": "player1", "part": "random", "hz": 0},
+      {"name": "player2", "part": "random", "hz": 0},
+      {"name": "sway1", "part": "wave", "shape": "sine", "hz": "4.9 + player1 * 0.4", "turn": 0},
+      {"name": "sway2", "part": "wave", "shape": "sine", "hz": "5.5 + player2 * 0.4", "turn": 0},
+      {"name": "later", "part": "envelope", "attack": 0.7, "decay": 0.1, "sustain": 1, "release": 0.3},
+      {"name": "swell", "part": "envelope", "attack": 0.16, "decay": 0.5, "sustain": 0.9, "release": 0.35},
+      {"name": "front", "part": "bow", "hz": "hz * 1 * up((sway1 * later * 13 + player1 * 4) / 1200)", "speed": "swell * (0.35 + 0.5 * velocity)", "force": 0.4, "bright": "0.35 + 0.3 * velocity"},
+      {"name": "back", "part": "bow", "hz": "hz * 1 * up((sway2 * later * 11 + player2 * 4) / 1200)", "speed": "swell * (0.3 + 0.5 * velocity)", "force": 0.5, "bright": "0.3 + 0.3 * velocity"},
+      {"name": "others", "part": "stack", "shape": "saw", "hz": "hz * 1 * up(sway1 * later * 6 / 1200)", "voices": 7, "spread": 16, "width": 1},
+      {"name": "bright", "part": "value", "value": "(1500 + 4500 * velocity) * (0.5 + 0.5 * swell) * up((pitch - 60) / 40)"},
+      {"name": "left_hall", "part": "filter", "shape": "low", "input": "others.left * swell * swell * 0.35 + front * 0.75 + back * 0.25", "hz": "bright", "resonance": 0},
+      {"name": "right_hall", "part": "filter", "shape": "low", "input": "others.right * swell * swell * 0.35 + back * 0.75 + front * 0.25", "hz": "bright", "resonance": 0}
+    ],
+    "out": "(left_hall * (0.4 + 0.6 * velocity)) * 0.437",
+    "right": "(right_hall * (0.4 + 0.6 * velocity)) * 0.437"
+  },
+  {
+    "name": "Soft strings",
+    "about": "The same players very quietly, coming in slowly",
+    "tags": ["orchestra", "calm", "sad", "chords"],
+    "voices": 10,
+    "knobs": [],
+    "parts": [
+      {"name": "player1", "part": "random", "hz": 0},
+      {"name": "player2", "part": "random", "hz": 0},
+      {"name": "sway1", "part": "wave", "shape": "sine", "hz": "4.9 + player1 * 0.4", "turn": 0},
+      {"name": "sway2", "part": "wave", "shape": "sine", "hz": "5.5 + player2 * 0.4", "turn": 0},
+      {"name": "later", "part": "envelope", "attack": 0.7, "decay": 0.1, "sustain": 1, "release": 0.3},
+      {"name": "swell", "part": "envelope", "attack": 0.7, "decay": 0.5, "sustain": 0.9, "release": 0.9},
+      {"name": "front", "part": "bow", "hz": "hz * 1 * up((sway1 * later * 13 + player1 * 4) / 1200)", "speed": "swell * (0.35 + 0.5 * velocity)", "force": 0.4, "bright": "0.35 + 0.3 * velocity"},
+      {"name": "back", "part": "bow", "hz": "hz * 1 * up((sway2 * later * 11 + player2 * 4) / 1200)", "speed": "swell * (0.3 + 0.5 * velocity)", "force": 0.5, "bright": "0.3 + 0.3 * velocity"},
+      {"name": "others", "part": "stack", "shape": "saw", "hz": "hz * 1 * up(sway1 * later * 6 / 1200)", "voices": 7, "spread": 16, "width": 1},
+      {"name": "bright", "part": "value", "value": "(700 + 1800 * velocity) * (0.5 + 0.5 * swell) * up((pitch - 60) / 40)"},
+      {"name": "left_hall", "part": "filter", "shape": "low", "input": "others.left * swell * swell * 0.35 + front * 0.75 + back * 0.25", "hz": "bright", "resonance": 0},
+      {"name": "right_hall", "part": "filter", "shape": "low", "input": "others.right * swell * swell * 0.35 + back * 0.75 + front * 0.25", "hz": "bright", "resonance": 0}
+    ],
+    "out": "(left_hall * (0.4 + 0.6 * velocity)) * 0.507",
+    "right": "(right_hall * (0.4 + 0.6 * velocity)) * 0.507"
+  },
+  {
+    "name": "Low strings",
+    "about": "Cellos and basses an octave apart",
+    "tags": ["orchestra", "dark", "battle", "chords"],
+    "voices": 10,
+    "knobs": [],
+    "parts": [
+      {"name": "player1", "part": "random", "hz": 0},
+      {"name": "player2", "part": "random", "hz": 0},
+      {"name": "sway1", "part": "wave", "shape": "sine", "hz": "4.9 + player1 * 0.4", "turn": 0},
+      {"name": "sway2", "part": "wave", "shape": "sine", "hz": "5.5 + player2 * 0.4", "turn": 0},
+      {"name": "later", "part": "envelope", "attack": 0.7, "decay": 0.1, "sustain": 1, "release": 0.3},
+      {"name": "swell", "part": "envelope", "attack": 0.12, "decay": 0.5, "sustain": 0.9, "release": 0.3},
+      {"name": "front", "part": "bow", "hz": "hz * 0.5 * up((sway1 * later * 13 + player1 * 4) / 1200)", "speed": "swell * (0.35 + 0.5 * velocity)", "force": 0.4, "bright": "0.35 + 0.3 * velocity"},
+      {"name": "back", "part": "bow", "hz": "hz * 0.5 * up((sway2 * later * 11 + player2 * 4) / 1200)", "speed": "swell * (0.3 + 0.5 * velocity)", "force": 0.5, "bright": "0.3 + 0.3 * velocity"},
+      {"name": "others", "part": "stack", "shape": "saw", "hz": "hz * 0.5 * up(sway1 * later * 6 / 1200)", "voices": 7, "spread": 16, "width": 1},
+      {"name": "bright", "part": "value", "value": "(800 + 2400 * velocity) * (0.5 + 0.5 * swell) * up((pitch - 60) / 40)"},
+      {"name": "left_hall", "part": "filter", "shape": "low", "input": "others.left * swell * swell * 0.35 + front * 0.75 + back * 0.25", "hz": "bright", "resonance": 0},
+      {"name": "right_hall", "part": "filter", "shape": "low", "input": "others.right * swell * swell * 0.35 + back * 0.75 + front * 0.25", "hz": "bright", "resonance": 0}
+    ],
+    "out": "(left_hall * (0.4 + 0.6 * velocity)) * 0.626",
+    "right": "(right_hall * (0.4 + 0.6 * velocity)) * 0.626"
+  },
+  {
+    "name": "Short strings",
+    "about": "A section playing short, driving strokes",
+    "tags": ["orchestra", "battle", "rhythm"],
+    "voices": 14,
+    "knobs": [],
+    "parts": [
+      {"name": "stroke", "part": "envelope", "attack": 0.012, "decay": 0.16, "sustain": 0.25, "release": 0.09},
+      {"name": "players", "part": "stack", "shape": "saw", "hz": "hz", "voices": 7, "spread": 13, "width": 1},
+      {"name": "front", "part": "bow", "hz": "hz", "speed": "stroke * (0.5 + 0.5 * velocity)", "force": 0.75, "bright": 0.6},
+      {"name": "hiss", "part": "noise"},
+      {"name": "bite", "part": "envelope", "attack": 0.001, "decay": 0.03, "sustain": 0, "release": 0.02},
+      {"name": "left_hall", "part": "filter", "shape": "low", "input": "players.left * 0.45 + front * 0.6 + hiss * bite * 0.15", "hz": "900 + 5200 * velocity * stroke", "resonance": 0},
+      {"name": "right_hall", "part": "filter", "shape": "low", "input": "players.right * 0.45 + front * 0.6 + hiss * bite * 0.15", "hz": "900 + 5200 * velocity * stroke", "resonance": 0}
+    ],
+    "out": "(left_hall * stroke * velocity) * 2.77",
+    "right": "(right_hall * stroke * velocity) * 2.77"
+  }
+]

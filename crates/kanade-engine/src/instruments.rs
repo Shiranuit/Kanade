@@ -47,7 +47,7 @@ pub struct SynthUnit {
 impl SynthUnit {
     pub fn new(spec: &Synth, rate: f32) -> Self {
         let mut s = Self { spec: spec.clone(), rate, amp: Default::default(), filter: Default::default(), voices: vec![SynthVoice::default(); 32], queue: Queue::default(), clock: 0, last_hz: 0.0, noise: 0x1234_5678 };
-        s.configure(&Spec::Synth(spec.clone()));
+        s.configure(&mut Spec::Synth(spec.clone()));
         s
     }
 
@@ -172,7 +172,7 @@ impl Unit for SynthUnit {
         });
         self.queue = queue;
     }
-    fn configure(&mut self, spec: &Spec) {
+    fn configure(&mut self, spec: &mut Spec) {
         if let Spec::Synth(s) = spec {
             self.amp = EnvelopeRates::new(&s.amp, self.rate);
             self.filter = EnvelopeRates::new(&s.filter, self.rate);
@@ -295,7 +295,7 @@ impl Unit for SamplerUnit {
         });
         self.queue = queue;
     }
-    fn configure(&mut self, spec: &Spec) {
+    fn configure(&mut self, spec: &mut Spec) {
         if let Spec::Sampler(d) = spec {
             self.rates = EnvelopeRates::new(&d.envelope, self.rate);
             self.data = d.clone();
@@ -337,7 +337,7 @@ impl FontUnit {
         for c in LANES {
             for (control, value) in [(101, 0), (100, 0), (6, REACH as i32), (38, 0)] { s.synth.process_midi_message(c, 0xB0, control, value) }
         }
-        s.configure(&Spec::SoundFont { bank, program });
+        s.configure(&mut Spec::SoundFont { bank, program });
         Ok(s)
     }
 }
@@ -379,7 +379,7 @@ impl Unit for FontUnit {
             Err(part) => synth.render(&mut l[part.clone()], &mut r[part]),
         });
     }
-    fn configure(&mut self, spec: &Spec) {
+    fn configure(&mut self, spec: &mut Spec) {
         if let Spec::SoundFont { bank, program } = spec {
             for c in std::iter::once(0).chain(LANES) {
                 self.synth.process_midi_message(c, 0xB0, 0, *bank as i32);

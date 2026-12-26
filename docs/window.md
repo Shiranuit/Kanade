@@ -57,6 +57,7 @@ A `.kanade` file holds the whole song. You can also save a song as a folder of r
 | Ctrl+S, Ctrl+Shift+S | Save, save as |
 | Ctrl+E | Export |
 | Ctrl+, | Settings |
+| F4 | [Sound editor](sound-editor.md) |
 | F5, F6, F7, F8 | Piano roll, mixer, sound, layers |
 | F9 | Check the song |
 

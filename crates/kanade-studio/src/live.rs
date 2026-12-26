@@ -32,6 +32,8 @@ pub struct Status {
     /// Which level display belongs to which track, and which unit to which effect.
     pub meters: Vec<(Id, usize)>,
     pub units: Vec<(Id, usize)>,
+    /// What the boxes of each patch give, by track or effect.
+    pub scopes: Vec<(Id, Arc<kanade_engine::scope::Scope>)>,
     /// Frozen tracks whose kept sound is played now, so their instruments and effects are not loaded.
     pub resting: Vec<Id>,
     /// The scene that is on, or comes next.
@@ -472,6 +474,7 @@ fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status:
             s.problems = player.builder.problems.clone();
             s.resting = resting;
             s.meters = heard.tracks.iter().filter_map(|t| Some((t.id, player.builder.meter(t.id)?))).collect();
+            s.scopes = player.builder.scopes.iter().map(|(k, v)| (*k, v.clone())).collect();
             s.units = heard.effects().filter_map(|e| Some((e.id, player.builder.slot(e.id)?))).collect();
         }
         match next {

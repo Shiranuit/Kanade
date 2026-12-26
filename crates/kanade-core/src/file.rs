@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use zip::write::SimpleFileOptions;
 
-use crate::{Content, EffectKind, Error, FORMAT, Id, Instrument, PluginBlob, PluginRef, Project, Result, Source, fail, folder, old};
+use crate::{Content, EffectKind, Error, FORMAT, Id, Instrument, PluginBlob, PluginRef, Project, Result, Source, extension, fail, folder, old};
 
 fn problem(e: impl std::fmt::Display) -> Error {
     Error(format!("The song file could not be handled: {e}"))
@@ -50,8 +50,10 @@ pub fn set_plugin_state(p: &mut Project, owner: Id, state: Arc<PluginBlob>) -> b
 pub fn each_path(p: &mut Project, mut f: impl FnMut(&mut PathBuf)) {
     for t in &mut p.tracks {
         let Source::Instrument(i) = &mut t.source else { continue };
-        if matches!(&**i, Instrument::Sampler { .. } | Instrument::SoundFont { .. }) {
+        let files = match &**i { Instrument::Sampler { .. } | Instrument::SoundFont { .. } => true, Instrument::Patch(x) => x.parts.iter().any(|q| q.kind.file().is_some()), _ => false };
+        if files {
             match Arc::make_mut(i) {
+                Instrument::Patch(x) => x.files_mut().for_each(&mut f),
                 Instrument::Sampler { zones, .. } => zones.iter_mut().for_each(|z| f(&mut z.path)),
                 Instrument::SoundFont { path, .. } => f(path),
                 _ => {}
@@ -62,6 +64,22 @@ pub fn each_path(p: &mut Project, mut f: impl FnMut(&mut PathBuf)) {
         if let Content::Audio { path, .. } = &mut c.content {
             f(path);
         }
+        if let Some(l) = c.effects_mut() { effects(l, &mut f) }
+    }
+    p.tracks.iter_mut().for_each(|t| effects(&mut t.effects, &mut f));
+}
+
+/// The extensions that the patches of a song use, by name.
+pub fn extensions(p: &Project) -> std::collections::BTreeSet<String> {
+    let a = p.tracks.iter().filter_map(|t| if let Some(Instrument::Patch(x)) = t.instrument().map(|i| &**i) { Some(x) } else { None });
+    let hidden = p.choices.iter().flat_map(|c| &c.options).flat_map(|o| &o.clips).flat_map(|c| c.effects());
+    let b = p.effects().chain(hidden).filter_map(|e| if let EffectKind::Patch(x) = &*e.kind { Some(x) } else { None });
+    a.chain(b).flat_map(|x| &x.parts).filter_map(|q| if let crate::patch::PartKind::Extension { extension, .. } = &q.kind { Some(extension.clone()) } else { None }).collect()
+}
+
+fn effects(list: &mut Vec<crate::Effect>, f: &mut impl FnMut(&mut PathBuf)) {
+    for e in list {
+        if matches!(&*e.kind, EffectKind::Patch(x) if x.parts.iter().any(|q| q.kind.file().is_some())) && let EffectKind::Patch(x) = Arc::make_mut(&mut e.kind) { x.files_mut().for_each(&mut *f) }
     }
 }
 
@@ -145,6 +163,8 @@ pub fn save_as(project: &Project, path: &Path, collect: bool, text: bool) -> Res
                 }
         }) }
     }
+    // Extensions are small and always travel along, so that the song sounds the same everywhere.
+    let programs: Vec<(String, Arc<[u8]>)> = all.iter().flat_map(|(_, p)| extensions(p)).collect::<std::collections::BTreeSet<_>>().into_iter().filter_map(|n| Some((format!("extensions/{n}.wasm"), extension::find(&n)?.code.clone()))).collect();
     let list: Vec<Kept> = project.versions.iter().map(|v| Kept { id: v.id, name: v.name.clone(), at: v.at }).collect();
     if text {
         std::fs::create_dir_all(path)?;
@@ -154,6 +174,11 @@ pub fn save_as(project: &Project, path: &Path, collect: bool, text: bool) -> Res
             if to.exists() { continue }
             if let Some(d) = to.parent() { std::fs::create_dir_all(d)? }
             std::fs::copy(file, &to)?;
+        }
+        for (name, code) in &programs {
+            let to = path.join(name);
+            if let Some(d) = to.parent() { std::fs::create_dir_all(d)? }
+            if std::fs::read(&to).ok().as_deref() != Some(&**code) { std::fs::write(&to, code)? }
         }
         for (inside, p) in &all { folder::write(&path.join(inside), p)? }
         let known = path.join("versions.json");
@@ -183,6 +208,10 @@ pub fn save_as(project: &Project, path: &Path, collect: bool, text: bool) -> Res
             }
         }
     }
+    }
+    for (name, code) in &programs {
+        zip.start_file(name.as_str(), packed).map_err(problem)?;
+        zip.write_all(code)?;
     }
     for (file, name) in &samples {
         zip.start_file(name.as_str(), plain).map_err(problem)?;
@@ -218,6 +247,7 @@ fn join(mut p: Project, versions: Vec<(Project, Kept)>) -> Project {
 
 fn load_folder(path: &Path) -> Result<Project> {
     let base = path.parent().map(Path::to_owned).unwrap_or_default();
+    for e in std::fs::read_dir(path.join("extensions")).into_iter().flatten().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "wasm")) { if let Ok(code) = std::fs::read(e.path()) { let _ = extension::bring(&code); } }
     let one = |folder: &Path| -> Result<Project> {
         let mut p = folder::read(folder)?;
         each_path(&mut p, |f| if f.is_relative() { *f = if path.join(&*f).is_file() { path.join(&*f) } else { base.join(&*f) } });
@@ -255,6 +285,9 @@ pub fn load(path: &Path, cache: &Path) -> Result<Project> {
         }
         Ok(p)
     };
+    // One that does not work leaves its part silent, and that is said where the song is played.
+    let programs: Vec<String> = zip.file_names().filter(|n| n.starts_with("extensions/") && n.ends_with(".wasm")).map(str::to_owned).collect();
+    for n in programs { let _ = extension::bring(&read(&mut zip, &n)?); }
     let mut p = one(&mut zip, "")?;
     let list = read(&mut zip, "versions.json")?;
     let list: Vec<Kept> = if list.is_empty() { vec![] } else { serde_json::from_slice(&list).map_err(problem)? };

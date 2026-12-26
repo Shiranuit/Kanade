@@ -12,12 +12,16 @@ Kanade is written in Rust. The window uses [egui](https://github.com/emilk/egui)
 | `kanade-studio` | Everything Kanade can do, for several songs at once. Holds the tools for assistants, and scripts |
 | `kanade-app` | The window, and the program `kanade` |
 
+Beside them lie `library`, the ready-made sounds as text, and `extensions`, with a workspace of its own for WebAssembly.
+
 ## Rules worth keeping
 
 - **One way in.** The window, assistants and scripts all change songs through `kanade-studio`. Whatever one can do, the others can.
 - **The audio thread never waits.** It plays a finished plan, block by block. It takes no locks and no memory. Plans are worked out elsewhere and handed over.
 - **A plugin can crash.** Sound goes to its process through shared memory, everything else as lines of JSON. If it dies, the song goes on.
 - **Every change is a step.** `Song::edit` works on a copy, which takes the song's place only if all went well.
+- **Sounds can change while they play.** A changed patch is built beside the old one, takes over its notes, and numbers glide to their new values.
+- **Extensions are closed in.** Wasmtime runs them with a limit on time and memory, and without any way out.
 - **Kanade is polite.** Heavy work uses a limited number of processor cores, at low priority.
 
 ## Working on it
@@ -27,6 +31,8 @@ cargo build --workspace     # builds the program that holds plugins too
 cargo run -p kanade-app
 cargo test --workspace
 ```
+
+`cargo test -p kanade-studio --test library -- --nocapture` measures every ready-made sound: tuning, loudness, and whether it ends.
 
 Set `KANADE_SILENT=1` for tests, so that nothing opens your speakers or microphone. The VST2 tests build a small plugin of their own.
 

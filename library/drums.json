@@ -1,0 +1,135 @@
+[
+  {
+    "name": "Great taiko",
+    "about": "A drum as large as a person. Lower keys are larger drums",
+    "tags": ["unpitched", "japanese", "battle", "grand", "temple"],
+    "voices": 8,
+    "knobs": [],
+    "parts": [
+      {"name": "hiss", "part": "noise"},
+      {"name": "stick", "part": "envelope", "attack": 0.0005, "decay": 0.014, "sustain": 0, "release": 0.02},
+      {"name": "drop", "part": "envelope", "attack": 0.0005, "decay": 0.07, "sustain": 0, "release": 0.05},
+      {"name": "hit", "part": "filter", "shape": "low", "input": "hiss * stick", "hz": "350 + 2600 * velocity * velocity", "resonance": 0},
+      {"name": "size", "part": "value", "value": "62 * up((pitch - 48) / 24)"},
+      {"name": "skin", "part": "metal", "shape": "drum", "input": "hit", "hz": "size * up(drop * velocity * 0.35)", "ring": 0.9, "bright": 0.35},
+      {"name": "belly", "part": "wave", "shape": "sine", "hz": "size * up(drop * 0.8)", "turn": 0},
+      {"name": "fade", "part": "envelope", "attack": 0.002, "decay": 0.75, "sustain": 0, "release": 0.5},
+      {"name": "crack", "part": "filter", "shape": "high", "input": "hiss * stick", "hz": 1800, "resonance": 0},
+      {"name": "left_wall", "part": "delay", "input": "skin", "seconds": 0.037, "feedback": 0.45, "damping": 0.5, "longest": 0.065},
+      {"name": "right_wall", "part": "delay", "input": "skin", "seconds": 0.049, "feedback": 0.45, "damping": 0.5, "longest": 0.084}
+    ],
+    "out": "((skin + belly * fade * 0.5 + crack * velocity * velocity * 0.25 + left_wall * 0.3) * (0.2 + 0.8 * velocity)) * 2.29",
+    "right": "((skin + belly * fade * 0.5 + crack * velocity * velocity * 0.25 + right_wall * 0.3) * (0.2 + 0.8 * velocity)) * 2.29"
+  },
+  {
+    "name": "Small taiko",
+    "about": "A tight, high drum that cuts through",
+    "tags": ["unpitched", "japanese", "lively", "rhythm"],
+    "voices": 8,
+    "knobs": [],
+    "parts": [
+      {"name": "hiss", "part": "noise"},
+      {"name": "stick", "part": "envelope", "attack": 0.0003, "decay": 0.004, "sustain": 0, "release": 0.01},
+      {"name": "hit", "part": "filter", "shape": "low", "input": "hiss * stick", "hz": "3000 + 8000 * velocity", "resonance": 0},
+      {"name": "skin", "part": "metal", "shape": "drum", "input": "hit", "hz": "330 * up((pitch - 48) / 24)", "ring": 0.16, "bright": 0.65},
+      {"name": "shell", "part": "metal", "shape": "bar", "input": "hit", "hz": "910 * up((pitch - 48) / 24)", "ring": 0.06, "bright": 0.5}
+    ],
+    "out": "((skin + shell * 0.4 + hit * 0.15) * (0.2 + 0.8 * velocity)) * 3.3",
+    "right": "((skin * 0.9 + shell * 0.5 + hit * 0.15) * (0.2 + 0.8 * velocity)) * 3.3"
+  },
+  {
+    "name": "Frame drum",
+    "about": "A flat drum stroked with the hand",
+    "tags": ["unpitched", "desert", "old", "calm", "rhythm"],
+    "voices": 8,
+    "knobs": [],
+    "parts": [
+      {"name": "hiss", "part": "noise"},
+      {"name": "hand", "part": "envelope", "attack": 0.001, "decay": 0.018, "sustain": 0, "release": 0.02},
+      {"name": "hit", "part": "filter", "shape": "low", "input": "hiss * hand", "hz": "500 + 2200 * velocity", "resonance": 0},
+      {"name": "skin", "part": "metal", "shape": "drum", "input": "hit", "hz": "92 * up((pitch - 48) / 24)", "ring": 0.7, "bright": 0.3},
+      {"name": "drop", "part": "envelope", "attack": 0.001, "decay": 0.05, "sustain": 0, "release": 0.03},
+      {"name": "belly", "part": "wave", "shape": "sine", "hz": "92 * up((pitch - 48) / 24 + drop * 0.5)", "turn": 0},
+      {"name": "fade", "part": "envelope", "attack": 0.002, "decay": 0.45, "sustain": 0, "release": 0.3}
+    ],
+    "out": "((skin + belly * fade * 0.5 + hit * 0.25) * (0.2 + 0.8 * velocity)) * 2.1"
+  },
+  {
+    "name": "Drum kit",
+    "about": "Bass drum, snare, hats, toms, cymbals and a woodblock on their usual keys, for drum patterns",
+    "tags": ["unpitched", "rhythm", "lively", "battle"],
+    "voices": 12,
+    "knobs": [],
+    "parts": [
+      {"name": "hiss", "part": "noise"},
+      {"name": "tap", "part": "envelope", "attack": 0.0003, "decay": 0.004, "sustain": 0, "release": 0.01},
+      {"name": "drop", "part": "envelope", "attack": 0.0005, "decay": 0.035, "sustain": 0, "release": 0.03},
+      {"name": "deep", "part": "envelope", "attack": 0.001, "decay": 0.26, "sustain": 0, "release": 0.15},
+      {"name": "short", "part": "envelope", "attack": 0.0005, "decay": 0.045, "sustain": 0, "release": 0.03},
+      {"name": "middle", "part": "envelope", "attack": 0.0005, "decay": 0.17, "sustain": 0, "release": 0.1},
+      {"name": "long", "part": "envelope", "attack": 0.001, "decay": 1.6, "sustain": 0, "release": 1.2},
+      {"name": "is_kick", "part": "value", "value": "max(0, max(1 - abs(pitch - 35), 1 - abs(pitch - 36)))"},
+      {"name": "is_snare", "part": "value", "value": "max(0, max(1 - abs(pitch - 38), 1 - abs(pitch - 40)))"},
+      {"name": "is_hat", "part": "value", "value": "max(0, max(1 - abs(pitch - 42), 1 - abs(pitch - 44)))"},
+      {"name": "is_open", "part": "value", "value": "max(0, 1 - abs(pitch - 46))"},
+      {"name": "is_cymbal", "part": "value", "value": "max(max(0, max(1 - abs(pitch - 49), 1 - abs(pitch - 57))), 0.6 * max(0, max(1 - abs(pitch - 51), 1 - abs(pitch - 59))))"},
+      {"name": "is_wood", "part": "value", "value": "max(0, max(1 - abs(pitch - 37), 1 - abs(pitch - 76)))"},
+      {"name": "is_tom", "part": "value", "value": "max(max(0, max(1 - abs(pitch - 41), 1 - abs(pitch - 43))), max(max(0, max(1 - abs(pitch - 45), 1 - abs(pitch - 47))), max(0, max(1 - abs(pitch - 48), 1 - abs(pitch - 50)))))"},
+      {"name": "kick", "part": "wave", "shape": "sine", "hz": "46 * up(drop * 2.4)", "turn": 0},
+      {"name": "skin", "part": "metal", "shape": "drum", "input": "hiss * tap * (is_snare + is_tom * 1.6)", "hz": "mix(hz * 1.15, 195, is_snare)", "ring": "0.14 + 0.4 * is_tom", "bright": 0.45},
+      {"name": "tom", "part": "wave", "shape": "sine", "hz": "hz * 1.15 * up(drop * 0.7)", "turn": 0},
+      {"name": "wires", "part": "filter", "shape": "band", "input": "hiss", "hz": 2900, "resonance": 0.15},
+      {"name": "tin", "part": "filter", "shape": "high", "input": "hiss", "hz": 7600, "resonance": 0.25},
+      {"name": "plates", "part": "metal", "shape": "plate", "input": "hiss * tap * is_cymbal", "hz": 430, "ring": 2.4, "bright": 0.9},
+      {"name": "block", "part": "metal", "shape": "bar", "input": "hiss * tap * is_wood", "hz": 860, "ring": 0.09, "bright": 0.6},
+      {"name": "strike", "part": "value", "value": "0.15 + 0.85 * velocity * velocity"}
+    ],
+    "out": "((kick * deep * is_kick * 1.1 + hiss * tap * is_kick * 0.25 + skin * 1.1 + wires * middle * is_snare * 2 + tom * deep * is_tom * 0.7 + tin * (short * is_hat + middle * is_open * 1.1 + long * is_cymbal * 0.4) * 1.1 + plates * 0.35 + block * 2) * strike) * 1.72",
+    "right": "((kick * deep * is_kick * 1.1 + hiss * tap * is_kick * 0.25 + skin + wires * middle * is_snare * 2 + tom * deep * is_tom * 0.65 + tin * (short * is_hat + middle * is_open * 1.1 + long * is_cymbal * 0.5) * 0.95 + plates * 0.45 + block * 1.6) * strike) * 1.72"
+  },
+  {
+    "name": "Woodblock",
+    "about": "A hollow piece of wood. Higher keys are smaller ones",
+    "tags": ["unpitched", "japanese", "rhythm", "temple", "funny"],
+    "voices": 8,
+    "knobs": [],
+    "parts": [
+      {"name": "hiss", "part": "noise"},
+      {"name": "stick", "part": "envelope", "attack": 0.0003, "decay": 0.002, "sustain": 0, "release": 0.005},
+      {"name": "wood", "part": "metal", "shape": "bar", "input": "hiss * stick", "hz": "720 * up((pitch - 60) / 24)", "ring": 0.1, "bright": 0.45},
+      {"name": "hollow", "part": "filter", "shape": "band", "input": "hiss * stick", "hz": "1150 * up((pitch - 60) / 24)", "resonance": 0.85}
+    ],
+    "out": "((wood + hollow * 1.5) * (0.2 + 0.8 * velocity)) * 3.96"
+  },
+  {
+    "name": "Shaker",
+    "about": "Seeds in a gourd",
+    "tags": ["unpitched", "rhythm", "jungle", "lively"],
+    "voices": 8,
+    "knobs": [],
+    "parts": [
+      {"name": "hiss", "part": "noise"},
+      {"name": "swing", "part": "envelope", "attack": 0.022, "decay": 0.05, "sustain": 0, "release": 0.03},
+      {"name": "seeds", "part": "random", "hz": 2600},
+      {"name": "gourd", "part": "filter", "shape": "band", "input": "hiss * 0.7 + seeds * 0.6", "hz": "6200 * up((pitch - 60) / 24)", "resonance": 0.35}
+    ],
+    "out": "(gourd * swing * velocity) * 4.3"
+  },
+  {
+    "name": "Gong",
+    "about": "A wide gong that blooms after it is struck",
+    "tags": ["unpitched", "temple", "grand", "battle", "chinese"],
+    "voices": 4,
+    "knobs": [],
+    "parts": [
+      {"name": "hiss", "part": "noise"},
+      {"name": "mallet", "part": "envelope", "attack": 0.002, "decay": 0.03, "sustain": 0, "release": 0.03},
+      {"name": "hit", "part": "filter", "shape": "low", "input": "hiss * mallet", "hz": "400 + 1200 * velocity", "resonance": 0},
+      {"name": "disc", "part": "metal", "shape": "gong", "input": "hit", "hz": "88 * up((pitch - 48) / 24)", "ring": 9, "bright": 0.6},
+      {"name": "bloom", "part": "envelope", "attack": 0.45, "decay": 3.5, "sustain": 0, "release": 3},
+      {"name": "shine", "part": "filter", "shape": "band", "input": "hiss", "hz": "1900 * up(bloom * 0.6)", "resonance": 0.4}
+    ],
+    "out": "((disc + shine * bloom * velocity * 0.07) * (0.2 + 0.8 * velocity)) * 0.317",
+    "right": "((disc * 0.9 + shine * bloom * velocity * 0.09) * (0.2 + 0.8 * velocity)) * 0.317"
+  }
+]

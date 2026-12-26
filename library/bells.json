@@ -1,0 +1,145 @@
+[
+  {
+    "name": "Temple bell",
+    "about": "A great bronze bell that is struck once and fills the valley",
+    "tags": ["temple", "japanese", "old", "calm"],
+    "voices": 12,
+    "knobs": [],
+    "parts": [
+      {"name": "hiss", "part": "noise"},
+      {"name": "mallet", "part": "envelope", "attack": 0.0005, "decay": 0.012, "sustain": 0, "release": 0.02},
+      {"name": "touch", "part": "filter", "shape": "low", "input": "hiss * mallet", "hz": "700 + 1500 * velocity", "resonance": 0},
+      {"name": "metal", "part": "metal", "shape": "bowl", "input": "touch", "hz": "hz * 0.5", "ring": 14, "bright": 0.4},
+      {"name": "twin", "part": "metal", "shape": "bowl", "input": "touch", "hz": "hz * 0.5 * 1.0016", "ring": 14, "bright": 0.4},
+      {"name": "deep", "part": "wave", "shape": "sine", "hz": "hz * 0.5", "turn": 0},
+      {"name": "fade", "part": "envelope", "attack": 0.02, "decay": 7, "sustain": 0, "release": 4}
+    ],
+    "out": "((metal + twin * 0.35 + deep * fade * 0.07) * (0.3 + 0.7 * velocity)) * 0.667",
+    "right": "((twin + metal * 0.35 + deep * fade * 0.07) * (0.3 + 0.7 * velocity)) * 0.667"
+  },
+  {
+    "name": "Small bells",
+    "about": "Little bells on a ribbon",
+    "tags": ["magic", "winter", "melody"],
+    "voices": 12,
+    "knobs": [],
+    "parts": [
+      {"name": "hiss", "part": "noise"},
+      {"name": "mallet", "part": "envelope", "attack": 0.0005, "decay": 0.002, "sustain": 0, "release": 0.02},
+      {"name": "touch", "part": "filter", "shape": "low", "input": "hiss * mallet", "hz": 9000, "resonance": 0},
+      {"name": "metal", "part": "metal", "shape": "bell", "input": "touch", "hz": "hz * 2", "ring": "2.5 * up((72 - pitch) / 30)", "bright": 0.75},
+      {"name": "twin", "part": "metal", "shape": "bell", "input": "touch", "hz": "hz * 2 * 1.0016", "ring": "2.5 * up((72 - pitch) / 30)", "bright": 0.75}
+    ],
+    "out": "((metal + twin * 0.35) * (0.3 + 0.7 * velocity)) * 1.02",
+    "right": "((twin + metal * 0.35) * (0.3 + 0.7 * velocity)) * 1.02"
+  },
+  {
+    "name": "Church bell",
+    "about": "A heavy bell with its low hum",
+    "tags": ["village", "sacred", "grand"],
+    "voices": 12,
+    "knobs": [],
+    "parts": [
+      {"name": "hiss", "part": "noise"},
+      {"name": "mallet", "part": "envelope", "attack": 0.0005, "decay": 0.006, "sustain": 0, "release": 0.02},
+      {"name": "touch", "part": "filter", "shape": "low", "input": "hiss * mallet", "hz": "2500 + 4000 * velocity", "resonance": 0},
+      {"name": "metal", "part": "metal", "shape": "bell", "input": "touch", "hz": "hz", "ring": 9, "bright": 0.6},
+      {"name": "twin", "part": "metal", "shape": "bell", "input": "touch", "hz": "hz * 1.0016", "ring": 9, "bright": 0.6}
+    ],
+    "out": "((metal + twin * 0.35) * (0.3 + 0.7 * velocity)) * 0.786",
+    "right": "((twin + metal * 0.35) * (0.3 + 0.7 * velocity)) * 0.786"
+  },
+  {
+    "name": "Singing bowl",
+    "about": "A bowl rubbed with a wooden stick: it swells slowly and beats against itself",
+    "tags": ["calm", "temple", "meditation"],
+    "voices": 8,
+    "knobs": [],
+    "parts": [
+      {"name": "rub", "part": "envelope", "attack": 1.2, "decay": 0.5, "sustain": 0.9, "release": 2.5},
+      {"name": "one", "part": "wave", "shape": "sine", "hz": "hz", "turn": 0},
+      {"name": "two", "part": "wave", "shape": "sine", "hz": "hz * 1.004", "turn": 0},
+      {"name": "three", "part": "wave", "shape": "sine", "hz": "hz * 2.71", "turn": 0},
+      {"name": "four", "part": "wave", "shape": "sine", "hz": "hz * 2.722", "turn": 0},
+      {"name": "five", "part": "wave", "shape": "sine", "hz": "hz * 5.2", "turn": 0},
+      {"name": "hiss", "part": "noise"},
+      {"name": "stick", "part": "filter", "shape": "band", "input": "hiss * rub", "hz": "hz * 2.71", "resonance": 0.9}
+    ],
+    "out": "((one + two * 0.6 + three * 0.3 + four * 0.2 + five * 0.05 + stick * 0.1) * rub * velocity) * 0.35",
+    "right": "((two + one * 0.6 + four * 0.3 + three * 0.2 + five * 0.05 + stick * 0.1) * rub * velocity) * 0.35"
+  },
+  {
+    "name": "Glass",
+    "about": "Wine glasses touched by a wet finger",
+    "tags": ["magic", "strange", "calm", "melody"],
+    "voices": 12,
+    "knobs": [],
+    "parts": [
+      {"name": "touch", "part": "envelope", "attack": 0.18, "decay": 0.4, "sustain": 0.8, "release": 1.1},
+      {"name": "sway", "part": "wave", "shape": "sine", "hz": 5.1, "turn": 0},
+      {"name": "rim", "part": "wave", "shape": "sine", "hz": "hz * 2.32", "turn": 0},
+      {"name": "tone", "part": "wave", "shape": "sine", "hz": "hz * up(sway * 0.0018)", "turn": "rim * touch * 0.05"},
+      {"name": "upper", "part": "wave", "shape": "sine", "hz": "hz * 3.98", "turn": 0},
+      {"name": "hiss", "part": "noise"},
+      {"name": "finger", "part": "filter", "shape": "band", "input": "hiss * touch", "hz": "min(hz * 4, 12000)", "resonance": 0.8}
+    ],
+    "out": "((tone + upper * 0.05 * (1 + sway * 0.4) + finger * 0.05) * touch * velocity) * 0.551",
+    "right": "((tone + upper * 0.05 * (1 - sway * 0.4) + finger * 0.05) * touch * velocity) * 0.551"
+  },
+  {
+    "name": "Vibraphone",
+    "about": "Metal bars with turning lids below them, which make the sound sway",
+    "tags": ["night", "jazz", "calm", "chords"],
+    "voices": 12,
+    "knobs": [
+      {"name": "turning", "value": 4.6, "low": 0, "high": 9}
+    ],
+    "parts": [
+      {"name": "hiss", "part": "noise"},
+      {"name": "mallet", "part": "envelope", "attack": 0.0005, "decay": 0.006, "sustain": 0, "release": 0.02},
+      {"name": "touch", "part": "filter", "shape": "low", "input": "hiss * mallet", "hz": "1100 + 2600 * velocity", "resonance": 0},
+      {"name": "metal", "part": "metal", "shape": "bar", "input": "touch", "hz": "hz", "ring": "4 * up((60 - pitch) / 40)", "bright": 0.22},
+      {"name": "twin", "part": "metal", "shape": "bar", "input": "touch", "hz": "hz * 1.0016", "ring": "4 * up((60 - pitch) / 40)", "bright": 0.22},
+      {"name": "lids", "part": "wave", "shape": "sine", "hz": "turning", "turn": 0},
+      {"name": "pure", "part": "wave", "shape": "sine", "hz": "hz", "turn": 0},
+      {"name": "fade", "part": "envelope", "attack": 0.002, "decay": 3, "sustain": 0, "release": 0.5},
+      {"name": "hand", "part": "envelope", "attack": 0.001, "decay": 0.1, "sustain": 1, "release": 0.5}
+    ],
+    "out": "((metal + twin * 0.35 + pure * fade * 0.12) * (0.8 + lids * 0.2) * hand * (0.3 + 0.7 * velocity)) * 1.51",
+    "right": "((twin + metal * 0.35 + pure * fade * 0.12) * (0.8 + lids * 0.2) * hand * (0.3 + 0.7 * velocity)) * 1.51"
+  },
+  {
+    "name": "Marimba",
+    "about": "Bars of rosewood over hollow tubes",
+    "tags": ["jungle", "lively", "rhythm", "melody"],
+    "voices": 12,
+    "knobs": [],
+    "parts": [
+      {"name": "hiss", "part": "noise"},
+      {"name": "mallet", "part": "envelope", "attack": 0.0005, "decay": 0.005, "sustain": 0, "release": 0.02},
+      {"name": "touch", "part": "filter", "shape": "low", "input": "hiss * mallet", "hz": "900 + 2600 * velocity", "resonance": 0},
+      {"name": "metal", "part": "metal", "shape": "bar", "input": "touch", "hz": "hz", "ring": "0.55 * up((60 - pitch) / 24)", "bright": 0.18},
+      {"name": "twin", "part": "metal", "shape": "bar", "input": "touch", "hz": "hz * 1.0016", "ring": "0.55 * up((60 - pitch) / 24)", "bright": 0.18},
+      {"name": "tube", "part": "wave", "shape": "sine", "hz": "hz", "turn": 0},
+      {"name": "fade", "part": "envelope", "attack": 0.002, "decay": 0.35, "sustain": 0, "release": 0.2}
+    ],
+    "out": "((metal + twin * 0.35 + tube * fade * 0.18) * (0.3 + 0.7 * velocity)) * 3.04",
+    "right": "((twin + metal * 0.35 + tube * fade * 0.18) * (0.3 + 0.7 * velocity)) * 3.04"
+  },
+  {
+    "name": "Xylophone",
+    "about": "Short dry wooden bars",
+    "tags": ["funny", "bones", "rhythm"],
+    "voices": 12,
+    "knobs": [],
+    "parts": [
+      {"name": "hiss", "part": "noise"},
+      {"name": "mallet", "part": "envelope", "attack": 0.0005, "decay": 0.0015, "sustain": 0, "release": 0.02},
+      {"name": "touch", "part": "filter", "shape": "low", "input": "hiss * mallet", "hz": 9000, "resonance": 0},
+      {"name": "metal", "part": "metal", "shape": "bar", "input": "touch", "hz": "hz", "ring": "0.22 * up((72 - pitch) / 30)", "bright": 0.7},
+      {"name": "twin", "part": "metal", "shape": "bar", "input": "touch", "hz": "hz * 1.0016", "ring": "0.22 * up((72 - pitch) / 30)", "bright": 0.7}
+    ],
+    "out": "((metal + twin * 0.35) * (0.3 + 0.7 * velocity)) * 4.51",
+    "right": "((twin + metal * 0.35) * (0.3 + 0.7 * velocity)) * 4.51"
+  }
+]

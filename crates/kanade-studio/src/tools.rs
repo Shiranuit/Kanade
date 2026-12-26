@@ -39,7 +39,7 @@ Chord rows: `chords`, such as Am F C G, with a `style`; `compose` suggests some 
 Drum text: `X..x o...`, one character per step: X accent, x normal, o soft, `.` nothing.
 
 GOOD HABITS
-Read the song with song_read before changing it. Check harmony with `harmony`, and find faults with `check`. Try every new sound with `sound_try`: it says whether it is in tune and what a listener would notice, such as a wobble. Set how loud and how near tracks are with `balance` instead of guessing faders, and see with `sections_listen` how sections differ. Look closer with `listen`: it measures loudness and tone balance and returns a picture of the sound. Every change is one undoable step. Before larger changes keep a `version`; offer several ideas for a part as `alternatives`. For many similar changes or calculated notes and curves write a `script`; a `patch` makes a sound of your own. `compare` measures the song beside a piece the user likes; `origins` keeps the makers and licences of its sounds. Real instruments need varied strength, breathing space and small timing differences (pattern_shape humanize). Give each instrument its own register, and place it near or far with level, EQ and a send to a shared reverb. The user can leave comments on parts of the song: song_read lists the open ones, comments_read shows the notes they are about. Do what they ask, answer with comment_write what you changed, and leave closing them to the user. You can also leave comments yourself, to ask or to point something out. Save with song_save; unsaved work is only kept as a recovery copy.
+Read the song with song_read before changing it. Check harmony with `harmony`, and find faults with `check`. Try every new sound with `sound_try`: it says whether it is in tune and what a listener would notice, such as a wobble. Set how loud and how near tracks are with `balance` instead of guessing faders, and see with `sections_listen` how sections differ. Look closer with `listen`: it measures loudness and tone balance and returns a picture of the sound. Every change is one undoable step. Before larger changes keep a `version`; offer several ideas for a part as `alternatives`. For many similar changes or calculated notes and curves write a `script`; for a sound of your own begin with a ready-made one (sounds_find without a path, by mood or use) and change its boxes with patch_change, looking with patch_look at what each gives. `compare` measures the song beside a piece the user likes; `origins` keeps the makers and licences of its sounds. Real instruments need varied strength, breathing space and small timing differences (pattern_shape humanize). Give each instrument its own register, and place it near or far with level, EQ and a send to a shared reverb. The user can leave comments on parts of the song: song_read lists the open ones, comments_read shows the notes they are about. Do what they ask, answer with comment_write what you changed, and leave closing them to the user. You can also leave comments yourself, to ask or to point something out. Save with song_save; unsaved work is only kept as a recovery copy.
 Long work, such as an export: give any tool `background`: true and it answers at once with a job number for `jobs`, so other work can go on.
 Plugins may take a while to load. If one waits for the user, open its window with plugin_window and tell the user.";
 
@@ -128,7 +128,7 @@ fn patch_from(v: Option<Map<String, Value>>, effect: bool) -> Result<kanade_core
     /// The first name in `given` that was not understood.
     fn lost(given: &Value, read: &Value) -> Option<String> {
         match (given, read) {
-            (Value::Object(g), Value::Object(r)) => g.iter().find_map(|(k, v)| match r.get(k) { Some(x) => lost(v, x), None => (!v.is_null()).then(|| k.clone()) }),
+            (Value::Object(g), Value::Object(r)) => g.iter().find_map(|(k, v)| match r.get(k) { Some(x) => lost(v, x), None => (!v.is_null() && v != "" && v != &serde_json::json!([]) && v != &serde_json::json!({})).then(|| k.clone()) }),
             (Value::Array(g), Value::Array(r)) => g.iter().zip(r).find_map(|(a, b)| lost(a, b)),
             _ => None,
         }
@@ -590,6 +590,8 @@ pub enum Kind {
     Plugin,
     /// A sound of your own from small parts. Give `patch`.
     Patch,
+    /// One of the sounds that come with Kanade or that the user kept. Give `ready`; `settings` turn its knobs. List them with sounds_find.
+    Ready,
     /// No instrument: sound files are placed on it with clips_place.
     Recordings,
     /// Shared: only collects what other tracks send or play into it, for example a "Hall" with a reverb.
@@ -611,8 +613,12 @@ pub struct Sound {
     pub program: Option<u8>,
     /// Name of an installed plugin. Instruments of FL Studio may have one of their ready-made sounds: "Sytrus: Pads/Warm".
     pub plugin: Option<String>,
+    /// Name of a ready-made sound, for kind ready.
+    pub ready: Option<String>,
     /// For kind patch: {name, voices, knobs: [{name, value, low, high}], parts: [{name, part, ...}], out, right?}. Every input is a number or a formula over the names of parts and knobs and `hz`, `pitch`, `velocity` (0-1), `gate`, `beat`, `bpm`, `time`; functions sin cos tanh abs sqrt floor fract db up note min max clamp mix.
-    /// Parts: wave {shape, hz, turn}; noise; random {hz}; envelope {attack, decay, sustain, release}; filter {shape low|high|band, input, hz, resonance}; delay {input, seconds, feedback, damping, longest}; slow {input, seconds}; level {input, attack, release}; value {value}. The script "Plucked string" is an example.
+    /// Parts, with what each takes: wave {shape sine|triangle|saw|square, hz, turn}; stack {shape, hz, voices, spread, width}: many waves side by side; table {table bright|organ|voice|glass|reed|hollow, hz, place 0-1}; noise; random {hz}; envelope {attack, decay, sustain, release};
+    /// string {input, hz, ring, bright, stiff}: give `input` a short noise to pluck it; bow {hz, speed, force, bright}; pipe {shape open|closed, hz, breath, bright, air}; metal {shape bar|bell|bowl|plate|gong|drum, input, hz, ring, bright}; recording {file, speed, begin, again}; grains {file, place, speed, size, many, scatter, width};
+    /// filter {shape low|high|band, input, hz, resonance}; vowel {input, place 0-4, size}; delay {input, seconds, feedback, damping, longest}; slow {input, seconds}; level {input, attack, release}; value {value}; extension {extension, inputs}. stack, recording and grains also give `name.left` and `name.right`. Ready-made ones to learn from: sounds_find, then patch_look.
     pub patch: Option<Map<String, Value>>,
 }
 
@@ -906,7 +912,7 @@ pub struct EffectAdd {
     pub track: Option<Which>,
     /// Instead of a track, one recording placed on it (its number from song_read).
     pub clip: Option<Id>,
-    /// eq, compressor, limiter, reverb, delay, saturator, chorus, stereo, patch (your own, give `patch`), or the name of an installed plugin.
+    /// eq, compressor, limiter, reverb, delay, saturator, chorus, stereo, patch (your own, give `patch`), the name of a ready-made effect (see sounds_find), or the name of an installed plugin.
     pub effect: String,
     /// As for an instrument (see track_add), but formulas know `left`, `right` and `input` (both together) instead of the key, and there are no envelopes. Give `out` and `right`.
     pub patch: Option<Map<String, Value>>,
@@ -1213,6 +1219,8 @@ pub enum Panel {
     PianoRoll,
     Mixer,
     Sound,
+    /// The boxes and wires a sound is made of. Give `track`, and `effect` for an effect on it.
+    SoundEditor,
     Helper,
     Playlist,
     Browser,
@@ -1229,6 +1237,8 @@ pub struct Show {
     pub panel: Option<Panel>,
     pub track: Option<Which>,
     pub pattern: Option<Which>,
+    /// Number of an effect, for sound_editor.
+    pub effect: Option<Id>,
     /// Number of a comment to open.
     pub comment: Option<Id>,
 }
@@ -1453,12 +1463,170 @@ pub struct Midi {
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct SoundsFind {
-    /// Folder to look in, or a .sf2 file to list its sounds.
-    pub path: PathBuf,
-    /// Words the path or name must contain.
+    /// Folder to look in, or a .sf2 file to list its sounds. Without it: the ready-made instruments and effects of Kanade, and those the user kept.
+    pub path: Option<PathBuf>,
+    /// Words the path or name must contain. Ready-made sounds are also found by mood and use, such as "calm" or "game".
     pub search: Option<String>,
     /// 80 unless given.
     pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct PatchLook {
+    pub song: Option<SongId>,
+    /// Track whose instrument is looked at...
+    pub track: Option<Which>,
+    /// ...or the number of an effect...
+    pub effect: Option<Id>,
+    /// ...or the name of a ready-made sound.
+    pub ready: Option<String>,
+    /// The note that is held, such as "A3". C4 unless given.
+    pub note: Option<String>,
+    /// For how long, up to 4. 1.5 unless given.
+    pub seconds: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Begin {
+    /// With nothing, in place of the track's instrument.
+    Empty,
+    /// With the track's built-in synth, turned into boxes that sound the same.
+    Synth,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Do {
+    /// Give `kind`, and maybe `name`, `values`, `at`.
+    Add,
+    /// Give `box` and `values`.
+    Set,
+    /// From what a box gives to a socket: `from`, `box`, `socket`, and `how` if something is there already.
+    Connect,
+    /// Takes the wire away again. Give `from`, `box`, `socket`.
+    Cut,
+    /// Give `box`.
+    Remove,
+    /// Give `box` and `name`.
+    Rename,
+    /// Give `box` and `at`.
+    Move,
+    /// Gives every box a tidy place.
+    Arrange,
+    /// About the whole sound: `name`, or in `values` name, about, tags, voices (notes that sound at once).
+    Describe,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum How {
+    #[default]
+    Instead,
+    Add,
+    Multiply,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct Step {
+    pub r#do: Do,
+    /// The box that is meant. "out" is what is heard, with the sockets left and right (or left alone, for both).
+    pub r#box: Option<String>,
+    /// What to add: a part such as wave or filter (see track_add), knob, or the name of an extension.
+    pub kind: Option<String>,
+    pub name: Option<String>,
+    /// Inputs and settings by name: numbers, formulas, or words such as "saw". For a knob: value, low, high.
+    pub values: Option<Map<String, Value>>,
+    /// What is connected: the name of a box or knob, `pad.left`, or hz, velocity, input...
+    pub from: Option<String>,
+    pub socket: Option<String>,
+    pub how: Option<How>,
+    /// Place in the editor. Boxes find one by themselves.
+    pub at: Option<[f32; 2]>,
+}
+
+impl Step {
+    fn run(self, x: &mut kanade_core::Patch) -> Result<Option<String>> {
+        use kanade_core::graph::{Join, OUT};
+        let need = |v: Option<String>, what: &str| v.ok_or_else(|| Error(format!("Give `{what}`")));
+        let it = self.r#box.map(|b| if b == "out" && !x.boxes().any(|n| n == "out") { OUT.to_owned() } else { b });
+        let values = |x: &mut kanade_core::Patch, to: &str, v: Option<Map<String, Value>>| v.unwrap_or_default().iter().try_for_each(|(k, v)| x.set(to, k, v));
+        let mut said = None;
+        match self.r#do {
+            Do::Add => {
+                let n = x.add(&need(self.kind, "kind")?, self.name.as_deref())?;
+                // Limits first, or the value would not fit between the old ones.
+                let mut v = self.values.unwrap_or_default();
+                let later = if x.knobs.iter().any(|k| k.name == n) { v.remove("value") } else { None };
+                values(x, &n, Some(v))?;
+                if let Some(v) = later { x.set(&n, "value", &v)? }
+                if let Some(at) = self.at { x.places.insert(n.clone(), at); }
+                if self.name.as_deref() != Some(&n) { said = Some(format!("Added {n}")) }
+            }
+            Do::Set => { let n = need(it, "box")?; if self.values.is_none() { return fail("Give `values`") } values(x, &n, self.values)? }
+            Do::Connect => x.connect(&need(self.from, "from")?, &need(it, "box")?, &need(self.socket, "socket")?, match self.how.unwrap_or_default() { How::Instead => Join::Instead, How::Add => Join::Add, How::Multiply => Join::Multiply })?,
+            Do::Cut => x.cut(&need(self.from, "from")?, &need(it, "box")?, &need(self.socket, "socket")?)?,
+            Do::Remove => x.remove(&need(it, "box")?)?,
+            Do::Rename => x.rename(&need(it, "box")?, &need(self.name, "name")?)?,
+            Do::Move => { let n = need(it, "box")?; if n != OUT && !x.boxes().any(|b| b == n) { return fail(format!("There is no box \"{n}\"")) } let Some(at) = self.at.filter(|a| a.iter().all(|v| v.is_finite())) else { return fail("Give `at`") }; x.places.insert(n, at); }
+            Do::Arrange => x.places.clear(),
+            Do::Describe => {
+                if let Some(n) = self.name { x.name = n }
+                for (k, v) in self.values.unwrap_or_default() {
+                    let wrong = |_| Error(format!("{k} cannot be {v}"));
+                    match k.as_str() {
+                        "name" => x.name = serde_json::from_value(v.clone()).map_err(wrong)?,
+                        "about" => x.about = serde_json::from_value(v.clone()).map_err(wrong)?,
+                        "tags" => x.tags = serde_json::from_value(v.clone()).map_err(wrong)?,
+                        "voices" => x.voices = serde_json::from_value::<u8>(v.clone()).map_err(wrong)?.clamp(1, 32),
+                        _ => return fail(format!("There is no \"{k}\". There are name, about, tags and voices")),
+                    }
+                }
+            }
+        }
+        Ok(said)
+    }
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct PatchChange {
+    pub song: SongId,
+    /// Track whose instrument is changed...
+    pub track: Option<Which>,
+    /// ...or the number of an effect made of boxes.
+    pub effect: Option<Id>,
+    /// Begin anew first.
+    pub begin: Option<Begin>,
+    #[serde(default)]
+    pub steps: Vec<Step>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct SoundKeep {
+    pub song: Option<SongId>,
+    /// Track whose instrument is kept...
+    pub track: Option<Which>,
+    /// ...or the number of an effect made of boxes.
+    pub effect: Option<Id>,
+    /// Its own name unless given.
+    pub name: Option<String>,
+    /// What it sounds like, in a few words.
+    pub about: Option<String>,
+    /// Moods and uses, such as calm, melody, battle.
+    pub tags: Option<Vec<String>>,
+    /// Remove the kept sound called `name` instead.
+    #[serde(default)]
+    pub remove: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct Extensions {
+    /// File to install, as a full path.
+    pub install: Option<PathBuf>,
+    /// Or the program itself, in the WebAssembly text format.
+    pub text: Option<String>,
+    /// Name of one to remove.
+    pub remove: Option<String>,
 }
 
 #[derive(Clone)]
@@ -1508,7 +1676,7 @@ macro_rules! tools {
         }
     };
 }
-tools!(balance sections_listen songs_list song_create song_open song_save song_close song_read song_change track_add track_change pattern_write pattern_read pattern_shape clips_place clips_change effect_add effect_change layer_change collection collection_change collection_place collection_export version alternatives proposal origins scene_change scene_run section_order automation_set plugins_list plugin_params plugin_set plugin_window harmony playback record compose settings show comments_read comment_write listen sound_try compare check jobs export history midi_import midi_export sounds_find script);
+tools!(patch_look patch_change sound_keep extensions balance sections_listen songs_list song_create song_open song_save song_close song_read song_change track_add track_change pattern_write pattern_read pattern_shape clips_place clips_change effect_add effect_change layer_change collection collection_change collection_place collection_export version alternatives proposal origins scene_change scene_run section_order automation_set plugins_list plugin_params plugin_set plugin_window harmony playback record compose settings show comments_read comment_write listen sound_try compare check jobs export history midi_import midi_export sounds_find script);
 
 impl Server {
     /// Does the tool only look?
@@ -1757,6 +1925,12 @@ fn sound_from(s: &Studio, a: &Sound) -> Result<(Instrument, String)> {
             let p = patch_from(a.patch.clone(), false)?;
             about = format!("{} with {} parts", p.name, p.parts.len());
             Instrument::Patch(p)
+        }
+        Kind::Ready => {
+            let mut r = s.ready_named(a.ready.as_deref().ok_or_else(|| Error("Give `ready`, the name of the sound".into()))?, false)?.patch;
+            turn_knobs(&mut r, a.settings.clone().unwrap_or_default())?;
+            about = format!("{}. {}{}", r.name, r.about, if r.knobs.is_empty() { String::new() } else { format!(". Knobs: {}", r.knobs.iter().map(|k| format!("{} {} ({} to {})", k.name, k.value, k.low, k.high)).collect::<Vec<_>>().join(", ")) });
+            Instrument::Patch(r)
         }
         Kind::Recordings | Kind::Shared => return fail("This is no instrument"),
     }, about))
@@ -2326,7 +2500,11 @@ impl Server {
             let kind = match EffectKind::preset(&a.effect) {
                 None if a.effect.eq_ignore_ascii_case("patch") => EffectKind::Patch(patch_from(a.patch, true)?),
                 Some(k) => merge(&k, a.settings.unwrap_or_default(), &a.effect)?,
-                None => EffectKind::Plugin(plugin_named(s, &a.effect)?),
+                // A plugin of the same name can still be had by its path.
+                None => match s.ready_named(&a.effect, true) {
+                    Ok(r) => { let mut x = r.patch; turn_knobs(&mut x, a.settings.unwrap_or_default())?; EffectKind::Patch(x) }
+                    Err(_) => EffectKind::Plugin(plugin_named(s, &a.effect)?),
+                },
             };
             let is_plugin = matches!(kind, EffectKind::Plugin(_));
             let about = text::effect(&kind);
@@ -3142,6 +3320,7 @@ impl Server {
                 panel: a.panel,
                 track: a.track.map(|x| track(&p, &x)).transpose()?,
                 pattern: a.pattern.map(|x| pattern(&p, &x)).transpose()?,
+                effect: a.effect.map(|e| crate::ready::patch_of(&p, e).map(|_| e)).transpose()?,
                 comment: a.comment.map(|c| p.comment(c).map(|c| c.id)).transpose()?,
             };
             *crate::lock(&s.view) = Some(v);
@@ -3430,25 +3609,128 @@ impl Server {
         .await
     }
 
-    #[tool(description = "Find recordings and SoundFonts in a folder, or list the sounds of a SoundFont", annotations(read_only_hint = true))]
+    #[tool(description = "Find sounds: the ready-made instruments and effects that come with Kanade (without `path`), recordings and SoundFonts in a folder, or the sounds of a SoundFont", annotations(read_only_hint = true))]
     async fn sounds_find(&self, Parameters(a): Parameters<SoundsFind>, call: Call) -> Out {
-        self.run(call, move |_, _| {
+        self.run(call, move |s, _| {
             let (search, most) = (a.search.unwrap_or_default(), a.limit.unwrap_or(80));
-            if a.path.is_file() {
-                let words: Vec<String> = search.to_lowercase().split_whitespace().map(str::to_owned).collect();
-                let list = font_sounds(std::fs::File::open(&a.path)?)?;
+            let words: Vec<String> = search.to_lowercase().split_whitespace().map(str::to_owned).collect();
+            let Some(path) = a.path else {
+                let all = s.ready();
+                let hits: Vec<_> = all.iter().filter(|r| r.fits(&words)).collect();
+                let mut t = format!("{} ready-made sounds. Use instruments with track_add {{kind: \"ready\", ready: name}}, effects with effect_add {{effect: name}}.", hits.len());
+                let mut group = "";
+                for r in hits.iter().take(most) {
+                    if group != r.group { group = &r.group; let _ = write!(t, "\n\n{}{}", group.to_uppercase(), if r.effect { " (effects)" } else { "" }); }
+                    let _ = write!(t, "\n{}: {}{}", r.patch.name, r.patch.about, if r.patch.tags.is_empty() { String::new() } else { format!(" [{}]", r.patch.tags.join(", ")) });
+                }
+                return Ok(t.into());
+            };
+            if path.is_file() {
+                let list = font_sounds(std::fs::File::open(&path)?)?;
                 let hits: Vec<String> = list.iter().filter(|x| words.iter().all(|w| x.2.to_lowercase().contains(w))).map(|x| format!("{}:{} {}", x.0, x.1, x.2)).collect();
                 return Ok(format!("{} sounds (bank:program name): {}", hits.len(), hits.into_iter().take(most).collect::<Vec<_>>().join(", ")).into());
             }
-            let hits = mapping::find(&a.path, &search, most)?;
+            let hits = mapping::find(&path, &search, most)?;
             let mut t = format!("{} files{}\n", hits.len(), if hits.len() == most { ", maybe more" } else { "" });
             for f in hits {
-                let _ = writeln!(t, "{}", f.strip_prefix(&a.path).unwrap_or(&f).display());
+                let _ = writeln!(t, "{}", f.strip_prefix(&path).unwrap_or(&f).display());
             }
             Ok(t.into())
         })
         .await
     }
+
+    #[tool(description = "Look at how a sound or effect is made: its boxes, what is connected with what, and what each box gives while a note is held. Shows where a sound gets lost, too loud or never used", annotations(read_only_hint = true))]
+    async fn patch_look(&self, Parameters(a): Parameters<PatchLook>, call: Call) -> Out {
+        self.run(call, move |s, _| {
+            finite(&[a.seconds])?;
+            let ready;
+            let (x, effect) = match (&a.ready, a.song) {
+                (Some(n), _) => { ready = s.ready_named(n, false).or_else(|e| s.ready_named(n, true).map_err(|_| e))?; (ready.patch.clone(), ready.effect) }
+                (None, Some(song)) => { let p = s.song(song)?.project(); let (x, e) = crate::ready::patch_of(&p, boxes_of(&p, a.track.as_ref(), a.effect)?)?; (x.clone(), e) }
+                _ => return fail("Give `song` with `track` or `effect`, or `ready`"),
+            };
+            let key = a.note.as_deref().map(theory::parse_note).transpose()?.unwrap_or(60);
+            Ok(crate::ready::describe(&x, effect, key, a.seconds.unwrap_or(1.5) as f32)?.into())
+        })
+        .await
+    }
+
+    #[tool(description = "Build or change a sound or effect box by box, while it plays: add boxes, set values, connect and cut wires. All steps together are one undoable step, and nothing is changed when one fails. For a new sound, first track_add with kind ready or patch, or `begin`")]
+    async fn patch_change(&self, Parameters(a): Parameters<PatchChange>, call: Call) -> Out {
+        self.run(call, move |s, by| {
+            let p = s.song(a.song)?.project();
+            let owner = boxes_of(&p, a.track.as_ref(), a.effect)?;
+            let done = s.edit(a.song, by, "Change boxes", |p| {
+                if let Some(b) = a.begin {
+                    if a.effect.is_some() { return fail("`begin` is for the sound of a track") }
+                    let name = p.track(owner)?.name.clone();
+                    let i = p.sound_mut(owner)?;
+                    *i = Instrument::Patch(match (b, &*i) {
+                        (Begin::Empty, _) => kanade_core::Patch { name, ..Default::default() },
+                        (Begin::Synth, Instrument::Synth(x)) => x.boxes(&name),
+                        (Begin::Synth, _) => return fail(format!("{name} is not played by the built-in synth")),
+                    });
+                }
+                let (x, effect) = crate::ready::patch_mut(p, owner)?;
+                let mut said = vec![];
+                for (i, step) in a.steps.into_iter().enumerate() { if let Some(t) = step.run(x).map_err(|e| Error(format!("Step {}: {e}", i + 1)))? { said.push(t) } }
+                x.program(effect)?;
+                Ok(said)
+            })?;
+            let p = s.song(a.song)?.project();
+            let (x, effect) = crate::ready::patch_of(&p, owner)?;
+            let mut t = if done.is_empty() { String::new() } else { format!("{}\n", done.join("\n")) };
+            t += &crate::ready::describe(x, effect, 60, 1.5)?;
+            Ok(t.into())
+        })
+        .await
+    }
+
+    #[tool(description = "Keep a sound or effect made of boxes for all songs, under a name that sounds_find and track_add know. Or remove one that was kept")]
+    async fn sound_keep(&self, Parameters(a): Parameters<SoundKeep>, call: Call) -> Out {
+        self.run(call, move |s, _| {
+            if a.remove {
+                let Some(n) = a.name else { return fail("Give the `name` of the sound to remove") };
+                s.drop_sound(&n)?;
+                return Ok("Removed. Songs that use it keep it".into());
+            }
+            let Some(song) = a.song else { return fail("Give `song`, with `track` or `effect`") };
+            let p = s.song(song)?.project();
+            let (x, effect) = crate::ready::patch_of(&p, boxes_of(&p, a.track.as_ref(), a.effect)?)?;
+            let mut x = x.clone();
+            if let Some(n) = a.name { x.name = n }
+            if let Some(n) = a.about { x.about = n }
+            if let Some(n) = a.tags { x.tags = n }
+            let f = s.keep_ready(&x, effect)?;
+            Ok(format!("Kept {} in {}", x.name, f.display()).into())
+        })
+        .await
+    }
+
+    #[tool(description = "Extensions: sound maths as small WebAssembly programs, each a box for patches. Without anything, lists them with their inputs. `install` a .wasm or .wat file, or `text` in the WebAssembly text format. A program exports memory, about() -> address of JSON text ending in 0 {name, about, inputs: [{name, about, value, low, high}], stereo}, inputs() -> address of 8 rows of 32 f32, outputs() -> address of 1 row (2 when stereo), run(voice, samples), and if it likes setup(rate f32, voices) and start(voice). It can reach nothing but these numbers")]
+    async fn extensions(&self, Parameters(a): Parameters<Extensions>, call: Call) -> Out {
+        self.run(call, move |s, _| {
+            let mut t = String::new();
+            if let Some(n) = &a.remove { s.uninstall(n)?; t = format!("Removed {n}\n") }
+            for code in a.install.iter().map(|f| std::fs::read(f).map_err(|e| Error(format!("{}: {e}", f.display())))).chain(a.text.iter().map(|t| Ok(t.clone().into_bytes()))) { let e = s.install(&code?)?; let _ = writeln!(t, "Installed {}", e.about.name); }
+            for e in kanade_core::extension::all() {
+                let x = &e.about;
+                let from = if crate::ready::comes_with_kanade(&e) { "comes with Kanade" } else if e.file.is_some() { "installed" } else { "came with a song" };
+                let _ = writeln!(t, "{} ({from}{}{}{}): {}", x.name, if x.stereo { ", stereo" } else { "" }, if x.author.is_empty() { String::new() } else { format!(", by {}", x.author) }, if x.licence.is_empty() { String::new() } else { format!(", {}", x.licence) }, x.about);
+                for i in &x.inputs { let _ = writeln!(t, "  {} {} to {}, {} unless given. {}", i.name, i.low, i.high, i.value, i.about); }
+            }
+            for b in &s.broken { let _ = writeln!(t, "NOT USABLE {b}"); }
+            let _ = write!(t, "They lie in {}", s.extensions.display());
+            Ok(t.into())
+        })
+        .await
+    }
+}
+
+/// The track or effect whose boxes are meant.
+fn boxes_of(p: &Project, on: Option<&Which>, effect: Option<Id>) -> Result<Id> {
+    match (on, effect) { (Some(w), None) => track(p, w), (None, Some(e)) => Ok(e), _ => fail("Give either `track` or `effect`") }
 }
 
 fn tempo_of(list: &[Tempo]) -> Result<Vec<TempoPoint>> {
