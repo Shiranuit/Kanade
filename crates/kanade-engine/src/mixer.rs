@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicUsize, Ordering::Relaxed};
 
 use crate::gain;
-use crate::plan::{AutoTarget, Plan, SLOTS, balance};
+use crate::plan::{AutoTarget, Moving, NotePlan, Plan, SLOTS, balance};
 use crate::sample::Sample;
 use crate::unit::{BLOCK, Context, Event, Unit};
 
@@ -60,11 +60,39 @@ impl Shared {
 
 #[derive(Clone, Copy)]
 struct Active {
+    start: i64,
     end: i64,
     unit: u32,
     pitch: u8,
     id: u32,
+    curves: (u32, u32),
+    /// Where its pitch was last sent to.
+    bend: f32,
 }
+
+impl Active {
+    fn of(n: &NotePlan) -> Self {
+        Self { start: n.start, end: n.end, unit: n.unit, pitch: n.pitch, id: n.id, curves: n.curves, bend: 0.0 }
+    }
+    /// Says where the pitch is during the next `n` samples.
+    fn bend(&mut self, u: &mut dyn Unit, curves: &[Moving], now: i64, n: usize) {
+        let Some(own) = curves.get(self.curves.0 as usize..self.curves.1 as usize).filter(|c| !c.is_empty()) else { return };
+        let mut at = (self.start - now).max(0) as usize;
+        while at < n {
+            let t = now + at as i64;
+            let m = &own[own.partition_point(|m| m.start <= t).max(1) - 1];
+            let by = m.curve.at((t - m.start) as f32);
+            if (by - self.bend).abs() > 1e-3 {
+                self.bend = by;
+                u.event(at, Event::Bend { id: self.id, by });
+            }
+            at = (at / BEND + 1) * BEND;
+        }
+    }
+}
+
+/// Samples between two pitches of a note that moves.
+const BEND: usize = 64;
 
 pub struct Mixer {
     rate: f32,
@@ -158,6 +186,11 @@ impl Mixer {
                     }
                 }
             }
+        }
+        // Notes that sound go on moving, if the new plan still has them.
+        for a in &mut self.active {
+            let from = new.notes.partition_point(|n| n.start < a.start);
+            a.curves = new.notes[from..].iter().take_while(|n| n.start == a.start).find(|n| n.unit == a.unit && n.pitch == a.pitch).map_or((0, 0), |n| n.curves);
         }
         self.next = new.notes.partition_point(|n| n.start < self.position);
         self.plan = Some(new);
@@ -380,19 +413,22 @@ impl Mixer {
                     break;
                 }
                 let Some(Some(u)) = units.get_mut(n.unit as usize) else { continue };
-                u.event(0, Event::On { pitch: n.pitch, velocity: n.velocity, id: n.id });
-                self.active.push(Active { end: n.end, unit: n.unit, pitch: n.pitch, id: n.id });
+                u.event(0, Event::On { pitch: n.pitch, velocity: n.velocity, id: n.id, bends: n.curves.0 < n.curves.1 });
+                self.active.push(Active::of(n));
             }
         }
         while let Some(n) = plan.notes.get(self.next).filter(|n| n.start < end) {
             self.next += 1;
             let Some(Some(u)) = units.get_mut(n.unit as usize) else { continue };
-            u.event((n.start - start).max(0) as usize, Event::On { pitch: n.pitch, velocity: n.velocity, id: n.id });
+            u.event((n.start - start).max(0) as usize, Event::On { pitch: n.pitch, velocity: n.velocity, id: n.id, bends: n.curves.0 < n.curves.1 });
             if n.end < end || self.active.len() == ACTIVE {
                 u.event((n.end - start).clamp(0, BLOCK as i64 - 1) as usize, Event::Off { pitch: n.pitch, id: n.id });
             } else {
-                self.active.push(Active { end: n.end, unit: n.unit, pitch: n.pitch, id: n.id });
+                self.active.push(Active::of(n));
             }
+        }
+        for a in self.active.iter_mut().filter(|a| a.curves.0 < a.curves.1) {
+            if let Some(Some(u)) = units.get_mut(a.unit as usize) { a.bend(&mut **u, &plan.curves, start, (end - start) as usize) }
         }
     }
 

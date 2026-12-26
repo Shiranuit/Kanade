@@ -6,7 +6,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 
 use crate::theory::Key;
-use crate::{Choice, Error, Order, Recipe, Role, Run, Scene, Result, fail};
+use crate::{Bend, Choice, Error, Order, Recipe, Role, Run, Scene, Result, fail};
 
 pub type Id = u32;
 /// The mixer track everything ends up in.
@@ -54,9 +54,14 @@ pub struct Note {
     pub pitch: u8,
     /// 1 to 127.
     pub velocity: u8,
+    #[serde(default, skip_serializing_if = "Bend::none")]
+    pub bend: Bend,
 }
 
 impl Note {
+    pub fn new(start: f64, length: f64, pitch: u8, velocity: u8) -> Self {
+        Self { start, length, pitch, velocity, bend: Bend::default() }
+    }
     pub fn end(&self) -> f64 {
         self.start + self.length
     }
@@ -180,8 +185,24 @@ pub struct PluginRef {
     /// Which plugin inside the file, as hexadecimal.
     pub class: String,
     pub name: String,
+    /// Semitones its pitch wheel reaches up and down. Slides and vibrato turn that wheel.
+    #[serde(default = "two", skip_serializing_if = "is_two")]
+    pub wheel: f32,
     #[serde(skip)]
     pub state: Arc<PluginBlob>,
+}
+
+fn two() -> f32 {
+    2.0
+}
+fn is_two(x: &f32) -> bool {
+    *x == 2.0
+}
+
+impl PluginRef {
+    pub fn new(path: PathBuf, class: impl Into<String>, name: impl Into<String>) -> Self {
+        Self { path, class: class.into(), name: name.into(), wheel: two(), state: Arc::default() }
+    }
 }
 
 /// Saved plugin settings; stored next to the song rather than inside it.

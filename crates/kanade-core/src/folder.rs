@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::file::{plugins, set_plugin_state, valid};
 use crate::theory::{note_name, parse_note};
-use crate::{Automation, Clip, Error, FORMAT, Id, Note, Pattern, PluginBlob, Project, Result, Target, Track, fail};
+use crate::{Automation, Bend, Clip, Error, FORMAT, Id, Note, Pattern, PluginBlob, Project, Result, Target, Track, fail};
 
 pub const SONG: &str = "song.json";
 
@@ -94,10 +94,10 @@ pub(crate) fn write(root: &Path, p: &Project) -> Result<()> {
         put(root, format!("tracks/{}", file_name(t.id, &t.name, "json")), text(format!("{{\n  \"track\": {track},\n  \"clips\": {clips},\n  \"automation\": {curves}\n}}")).as_bytes(), &mut mine)?;
     }
     for q in &p.patterns {
-        let mut s = line(&Pattern { notes: vec![], ..(**q).clone() })? + "\n# begins, length, note, strength\n";
+        let mut s = line(&Pattern { notes: vec![], ..(**q).clone() })? + "\n# begins, length, note, strength, how it bends\n";
         let mut q = (**q).clone();
         q.sort();
-        for n in &q.notes { let _ = writeln!(s, "{} {} {} {}", n.start, n.length, note_name(n.pitch, false), n.velocity); }
+        for n in &q.notes { let _ = writeln!(s, "{}", format!("{} {} {} {} {}", n.start, n.length, note_name(n.pitch, false), n.velocity, n.bend.word()).trim_end()); }
         put(root, format!("patterns/{}", file_name(q.id, &q.name, "txt")), s.as_bytes(), &mut mine)?;
     }
     for (id, r) in plugins(p) {
@@ -144,9 +144,13 @@ pub(crate) fn read(root: &Path) -> Result<Project> {
         let mut q: Pattern = serde_json::from_str(lines.next().ok_or_else(|| problem(&f, "is empty"))?.1).map_err(|e| problem(&f, e))?;
         for (i, l) in lines {
             let wrong = |e: &str| problem(&f, format!("line {}: {e}", i + 1));
-            let [start, length, pitch, velocity] = l.split_whitespace().collect::<Vec<_>>()[..] else { return Err(wrong("write where the note begins, its length, the note and its strength, such as `0 1.5 D5 90`")) };
+            let words: Vec<&str> = l.split_whitespace().collect();
+            let ([start, length, pitch, velocity], bend) = match words[..] { [a, b, c, d] => ([a, b, c, d], ""), [a, b, c, d, e] => ([a, b, c, d], e), _ => ([""; 4], "") };
+            if start.is_empty() { return Err(wrong("write where the note begins, its length, the note and its strength, such as `0 1.5 D5 90`")) }
             let of = |t: &str| t.parse::<f64>().ok().filter(|x| x.is_finite()).ok_or_else(|| wrong(&format!("\"{t}\" is no number")));
-            q.notes.push(Note { start: of(start)?, length: of(length)?, pitch: parse_note(pitch).map_err(|e| wrong(&e.0))?, velocity: velocity.parse().map_err(|_| wrong(&format!("\"{velocity}\" is no strength from 1 to 127")))? });
+            let mut n = Note::new(of(start)?, of(length)?, parse_note(pitch).map_err(|e| wrong(&e.0))?, velocity.parse().map_err(|_| wrong(&format!("\"{velocity}\" is no strength from 1 to 127")))?);
+            n.bend = Bend::from_word(bend).map_err(|e| wrong(&e.0))?;
+            q.notes.push(n);
         }
         q.sort();
         p.patterns.push(Arc::new(q));

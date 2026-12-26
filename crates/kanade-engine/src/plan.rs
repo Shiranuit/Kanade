@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use kanade_core::{Clip, Clock, Content, EffectKind, Id, Instrument, PluginRef, Project, Result, Source, Target, Track, midi};
+use kanade_core::{Clip, Clock, Content, Curve, EffectKind, GAP, Id, Instrument, Note, PluginRef, Project, Result, Source, Target, Track, midi};
 
 use crate::dsp::DelayLine;
 use crate::effects;
@@ -104,6 +104,15 @@ pub(crate) struct NotePlan {
     pub pitch: u8,
     pub velocity: f32,
     pub id: u32,
+    /// Its part of `Plan::curves`.
+    pub curves: (u32, u32),
+}
+
+/// How the pitch moves during one of the notes that sound as one.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Moving {
+    pub start: i64,
+    pub curve: Curve,
 }
 
 pub(crate) struct AudioPlan {
@@ -148,6 +157,7 @@ pub struct Plan {
     /// The scenes are over: the layers decide again.
     pub(crate) unstage: bool,
     pub(crate) notes: Vec<NotePlan>,
+    pub(crate) curves: Vec<Moving>,
     pub(crate) audio: Vec<AudioPlan>,
     pub(crate) automation: Vec<AutoPlan>,
     pub(crate) specs: Vec<(usize, Spec)>,
@@ -220,6 +230,59 @@ impl Builder {
     pub fn reopen(&mut self, owner: Id) {
         if let Some(k) = self.known.get_mut(&owner) {
             k.kind.clear();
+        }
+    }
+
+    /// All notes in time, with those that are joined made into one that moves.
+    fn notes(&self, p: &Project, at: &dyn Fn(f64) -> i64, plan: &mut Plan) {
+        struct One {
+            note: NotePlan,
+            /// The last of its notes, and how far its pitch and its end lie from the first.
+            last: Note,
+            base: f32,
+            left: f32,
+            curves: Vec<Moving>,
+        }
+        let rate = self.library.rate as f64;
+        let units: HashMap<Id, (usize, Option<f32>)> = plan.channels.iter().map(|c| {
+            let wheel = p.track(c.id).ok().and_then(|t| t.instrument()).and_then(|i| if let Instrument::Plugin(r) = &**i { Some(r.wheel.max(0.1)) } else { None });
+            (c.id, (c.unit, wheel))
+        }).collect();
+        let mut all: Vec<One> = vec![];
+        // The latest notes of each track, for others to go on from.
+        let mut recent: HashMap<Id, Vec<usize>> = HashMap::new();
+        for (track, n) in midi::song_notes(p) {
+            let Some(&(unit, wheel)) = units.get(&track) else { continue };
+            let (start, end) = (at(n.start), at(n.end()).max(at(n.start) + 1));
+            let beat = (end - start) as f64 / n.length.max(1e-6);
+            let near = recent.entry(track).or_default();
+            near.retain(|i| all[*i].last.end() > n.start - GAP);
+            if n.bend.joined && let Some(i) = kanade_core::before(&n, near.iter().map(|i| &all[*i].last)).and_then(|b| near.iter().copied().find(|i| std::ptr::eq(&all[*i].last, b))) {
+                let o = &mut all[i];
+                let base = n.pitch as f32 - o.note.pitch as f32;
+                // A plugin's wheel goes only so far. Beyond it, the note begins anew.
+                if wheel.is_none_or(|w| base.abs() <= w) {
+                    if o.curves.is_empty() { o.curves.push(Moving { start: o.note.start, curve: Curve::default() }) }
+                    let mut curve = n.bend.curve(n.length, Some(o.base + o.left - base), beat, rate);
+                    curve.base = base;
+                    o.curves.push(Moving { start, curve });
+                    (o.note.end, o.last, o.base, o.left) = (end, n, base, n.bend.to);
+                    continue;
+                }
+            }
+            let curves = if n.bend.none() { vec![] } else { vec![Moving { start, curve: n.bend.curve(n.length, None, beat, rate) }] };
+            near.push(all.len());
+            let note = NotePlan { start, end, unit: unit as u32, pitch: n.pitch, velocity: n.velocity as f32 / 127.0, id: 0, curves: (0, 0) };
+            all.push(One { note, last: n, base: 0.0, left: n.bend.to, curves });
+        }
+        all.sort_by_key(|o| o.note.start);
+        let wheels: HashMap<u32, f32> = units.values().filter_map(|(u, w)| Some((*u as u32, (*w)?))).collect();
+        for (i, mut o) in all.into_iter().enumerate() {
+            let from = plan.curves.len() as u32;
+            let by = wheels.get(&o.note.unit).map_or(1.0, |w| 1.0 / w);
+            plan.curves.extend(o.curves.iter().map(|m| Moving { curve: m.curve.scaled(by), ..*m }));
+            (o.note.id, o.note.curves) = (i as u32 & 0x3fff_ffff, (from, plan.curves.len() as u32));
+            plan.notes.push(o.note);
         }
     }
 
@@ -333,6 +396,7 @@ impl Builder {
             stage: None,
             unstage: false,
             notes: vec![],
+            curves: vec![],
             audio: vec![],
             automation: vec![],
             specs: vec![],
@@ -420,17 +484,7 @@ impl Builder {
         }
 
         // Notes and recordings.
-        let units: HashMap<Id, usize> = plan.channels.iter().map(|c| (c.id, c.unit)).collect();
-        for (track, n) in midi::song_notes(p) {
-            if let Some(&unit) = units.get(&track) {
-                let start = at(n.start);
-                plan.notes.push(NotePlan { start, end: at(n.end()).max(start + 1), unit: unit as u32, pitch: n.pitch, velocity: n.velocity as f32 / 127.0, id: 0 });
-            }
-        }
-        plan.notes.sort_by_key(|n| n.start);
-        for (i, n) in plan.notes.iter_mut().enumerate() {
-            n.id = i as u32 & 0x3fff_ffff;
-        }
+        self.notes(p, &at, &mut plan);
         for c in p.clips.iter().filter(|c| !c.mute) {
             let Content::Audio { path, gain_db, fade_in, fade_out, semitones, reverse, .. } = &c.content else { continue };
             let Some(&track) = index.get(&c.track).filter(|_| direct(c.track)) else { continue };

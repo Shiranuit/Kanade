@@ -2,7 +2,7 @@
 
 use eframe::egui::{self, *};
 use kanade_core::theory::{self, note_name};
-use kanade_core::{Id, Note, Pattern, Spot};
+use kanade_core::{Bend, Id, Instrument, Note, Pattern, Spot};
 
 use crate::app::{App, Focus, Shown};
 use crate::dialogs::Rename;
@@ -256,6 +256,19 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
             label(&p, note_name(n.pitch, flats), pos2(r.left() + 4.0, r.center().y), Align2::LEFT_CENTER, 8.6, true, Color32::from_black_alpha(180), r.width() - 6.0);
         }
     }
+    // Where the pitch goes, for notes that slide or waver.
+    let second = s.p.bpm() / 60.0;
+    for n in q.notes.iter().filter(|n| !n.bend.none()) {
+        let from = kanade_core::before(n, q.notes.iter()).filter(|_| n.bend.joined).map(|b| b.pitch as f32 + b.bend.to - n.pitch as f32);
+        let curve = n.bend.curve(n.length, from, 1.0, second);
+        let (x0, x1) = (x_of(n.start), x_of(n.end()));
+        if x1 < area.left() || x0 > area.right() { continue }
+        let y = y_of(n.pitch) + row / 2.0;
+        let count = ((x1 - x0) / 2.0).clamp(8.0, 600.0) as usize;
+        let line: Vec<Pos2> = (0..=count).map(|i| { let u = i as f32 / count as f32; pos2(x0 + (x1 - x0) * u, y - curve.at(n.length as f32 * u) * row) }).collect();
+        p.line(line.clone(), Stroke::new(3.0, Color32::from_black_alpha(110)));
+        p.line(line, Stroke::new(1.5, Color32::from_rgb(255, 244, 232)));
+    }
     let end = x_of(q.length);
     p.rect_filled(Rect::from_min_max(pos2(end, area.top()), area.max), 0.0, Color32::from_black_alpha(90));
     let er = ui.interact(Rect::from_center_size(pos2(end, ruler.center().y), vec2(12.0, ruler.height())), ui.scope_id().with("end"), Sense::drag()).on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal).on_hover_text("End of the pattern");
@@ -353,7 +366,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
             // An empty place gets a note, which then follows the mouse until let go.
             let g = grid(scale, bar).min(1.0);
             let start = if m.alt { beat_at(at.x) } else { (beat_at(at.x) / g + 1e-6).floor() * g };
-            let n = Note { start: start.max(0.0), length: v.length, pitch: pitch_at(at.y), velocity: v.velocity };
+            let n = Note::new(start.max(0.0), v.length, pitch_at(at.y), v.velocity);
             v.chosen.clear();
             v.drag = Drag::Move { notes: vec![n], from: at };
             replace(app, s, "Add a note", Some("notes"), vec![n]);
@@ -491,6 +504,10 @@ fn tools(app: &mut App, ui: &mut Ui, rect: Rect, track: Option<Id>, s: &Shown) {
                 apply = Some(("Legato", scope.iter().map(|n| Note { length: starts.iter().find(|x| **x > n.start + 1e-6).map_or(n.length, |x| x - n.start), ..*n }).collect()));
             }
         });
+        ui.add_enabled_ui(!scope.is_empty(), |ui| {
+            let b = ui.button("Slides").on_hover_text("Slides, falls and vibrato: pitch that moves within a note, as in a flute, a voice or a violin");
+            Popup::menu(&b).close_behavior(PopupCloseBehavior::CloseOnClickOutside).style(egui::style::StyleModifier::default()).width(330.0).show(|ui| slides(app, ui, track, &scope, chosen.is_empty(), s));
+        });
         ui.separator();
         if ui.button("Comment").on_hover_text("Leave a remark on the chosen notes, or on this part, for yourself or your assistant").clicked() {
             let spot = if chosen.is_empty() { Spot { tracks: vec![], pattern: Some(q.id), from: 0.0, to: q.length, keys: None } } else {
@@ -506,4 +523,70 @@ fn tools(app: &mut App, ui: &mut Ui, rect: Rect, track: Option<Id>, s: &Shown) {
         }
         ui.label(RichText::new(if chosen.is_empty() { "Click: add   Right-click: remove   Ctrl+drag: choose".to_string() } else { format!("{} chosen", chosen.len()) }).color(th().faint).size(12.0));
     });
+}
+
+/// How the pitch of the chosen notes moves.
+fn slides(app: &mut App, ui: &mut Ui, track: Id, scope: &[Note], every: bool, s: &Shown) {
+    let Some(first) = scope.first() else { return };
+    let mut b = first.bend;
+    let whom = match scope.len() { 1 => "This note".to_owned(), n if every => format!("All {n} notes"), n => format!("{n} chosen notes") };
+    ui.label(RichText::new(whom).family(bold()));
+    ui.horizontal(|ui| {
+        for (name, about, x) in [
+            ("Straight", "No movement", Bend::default()),
+            ("Gentle", "A light vibrato on what is held", Bend { vibrato: 15.0, delay: 0.5, ..b }),
+            ("Singing", "Slides in a little, then a clear vibrato", Bend { from: -1.0, slide: 0.15, vibrato: 30.0, delay: 0.4, ..b }),
+            ("Bamboo flute", "Slides up from below, waits, wavers slowly and falls away", Bend { from: -2.0, slide: 0.3, to: -0.7, fall: 0.3, vibrato: 35.0, delay: 1.0, speed: 4.6, ..b }),
+        ] {
+            if ui.button(name).on_hover_text(about).clicked() { b = x }
+        }
+    });
+    ui.checkbox(&mut b.joined, "Goes on from the note before").on_hover_text("One breath: no new beginning, the pitch slides from the note before. That note must reach up to this one");
+    Grid::new("slides").num_columns(3).spacing(vec2(10.0, 6.0)).show(ui, |ui| {
+        let semitones = |ui: &mut Ui, x: &mut f32| ui.add(DragValue::new(x).range(-24.0..=24.0).speed(0.05).max_decimals(2).suffix(" semitones"));
+        let beats = |ui: &mut Ui, x: &mut f32| ui.add(DragValue::new(x).range(0.0..=64.0).speed(0.02).max_decimals(2).suffix(" beats"));
+        ui.label("Slides in from").on_hover_text("Below the note when negative");
+        ui.add_enabled_ui(!b.joined, |ui| semitones(ui, &mut b.from));
+        beats(ui, &mut b.slide).on_hover_text("How long it takes. 0 is a usual quick slide");
+        ui.end_row();
+        ui.label("Falls away to");
+        semitones(ui, &mut b.to);
+        beats(ui, &mut b.fall).on_hover_text("How long before its end it leaves the note. 0 is usual");
+        ui.end_row();
+        ui.label("Vibrato");
+        ui.add(DragValue::new(&mut b.vibrato).range(0.0..=400.0).speed(0.5).max_decimals(0).suffix(" % of a semitone")).on_hover_text("15 is gentle, 40 strong");
+        beats(ui, &mut b.delay).on_hover_text("How long the note stays still before");
+        ui.end_row();
+        ui.label("Its speed");
+        let mut speed = if b.speed > 0.0 { b.speed } else { kanade_core::bend::SPEED };
+        if ui.add(DragValue::new(&mut speed).range(0.5..=12.0).speed(0.02).max_decimals(1).suffix(" a second")).changed() { b.speed = speed }
+        ui.end_row();
+    });
+    if b != first.bend {
+        app.view(s).roll.chosen = scope.to_vec();
+        // Only what was changed goes to the other notes.
+        let old = first.bend;
+        let new = scope.iter().map(|n| {
+            let mut to = n.bend;
+            for (x, old, new) in [(&mut to.from, old.from, b.from), (&mut to.slide, old.slide, b.slide), (&mut to.to, old.to, b.to), (&mut to.fall, old.fall, b.fall), (&mut to.vibrato, old.vibrato, b.vibrato), (&mut to.delay, old.delay, b.delay), (&mut to.speed, old.speed, b.speed)] {
+                if old != new { *x = new }
+            }
+            if old.joined != b.joined { to.joined = b.joined }
+            if b.none() { to = b }
+            Note { bend: to, ..*n }
+        }).collect();
+        replace(app, s, "Let notes slide", Some("bend"), new);
+        if every { app.view(s).roll.chosen.clear() }
+    }
+    if let Some(Instrument::Plugin(r)) = s.p.track(track).ok().and_then(|t| t.instrument()).map(|i| &**i) {
+        ui.separator();
+        ui.horizontal(|ui| {
+            ui.label("Its pitch wheel reaches");
+            let mut x = r.wheel;
+            if ui.add(DragValue::new(&mut x).range(1.0..=48.0).speed(0.05).max_decimals(0).suffix(" semitones")).changed() {
+                app.drag(s, "wheel", "Say how far a pitch wheel reaches", |p| { if let Instrument::Plugin(r) = p.sound_mut(track)? { r.wheel = x.round() } Ok(()) });
+            }
+        });
+        ui.label(RichText::new("Plugins slide by their pitch wheel. This must be the same as in the plugin's own settings; most use 2").color(th().faint).size(11.5));
+    }
 }

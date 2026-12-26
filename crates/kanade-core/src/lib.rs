@@ -1,5 +1,6 @@
 //! What a Kanade song is, how it changes, and how it is stored. No sound, no windows.
 
+pub mod bend;
 pub mod compose;
 pub mod file;
 pub mod folder;
@@ -17,6 +18,7 @@ pub mod session;
 pub mod theory;
 pub mod workspace;
 
+pub use bend::{Bend, Curve, GAP, before};
 pub use model::*;
 pub use arrange::{Order, Passage, Role, Run, Scene, SceneLevel, Section};
 pub use change::{Change, Part, differences};

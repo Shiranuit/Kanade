@@ -19,9 +19,13 @@ pub struct Context {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Event {
-    On { pitch: u8, velocity: f32, id: u32 },
+    /// `bends` announces that its pitch will move.
+    On { pitch: u8, velocity: f32, id: u32, bends: bool },
     Off { pitch: u8, id: u32 },
     Param { id: u32, value: f32 },
+    /// Where the pitch of a sounding note is now, in semitones above the one it began with. Plugins get a share of the way
+    /// their pitch wheel goes, from -1 to 1.
+    Bend { id: u32, by: f32 },
     AllOff,
 }
 

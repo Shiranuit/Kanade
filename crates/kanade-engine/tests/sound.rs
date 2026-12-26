@@ -69,7 +69,7 @@ fn synth(spec: Synth, pitch: u8, start: f64, length: f64) -> Project {
     let mut p = Project { tempo: vec![TempoPoint { beat: 0.0, bpm: 60.0 }], ..Default::default() };
     let c = p.add_instrument("Synth", Instrument::Synth(spec));
     let q = p.add_pattern("P", 4.0);
-    p.pattern_mut(q).unwrap().notes.push(Note { start, length, pitch, velocity: 127 });
+    p.pattern_mut(q).unwrap().notes.push(Note::new(start, length, pitch, 127));
     p.add_clip(c, 0.0, 4.0, Content::Pattern { pattern: q }).unwrap();
     p
 }
@@ -258,7 +258,7 @@ fn automation_loops_and_edits_while_playing() {
 #[test]
 fn missing_files_and_plugins_are_reported_not_fatal() {
     let (mut p, a) = with_audio("C:/nowhere/x.wav".into(), 1.0);
-    p.add_effect(a, EffectKind::Plugin(PluginRef { path: "C:/x.vst3".into(), class: "00".into(), name: "Ozone 11".into(), state: Default::default() }), None).unwrap();
+    p.add_effect(a, EffectKind::Plugin(PluginRef { path: "C:/x.vst3".into(), class: "00".into(), name: "Ozone 11".into(), wheel: 2.0, state: Default::default() }), None).unwrap();
     let r = render(&p, Box::new(NoPlugins), &Request::default(), |_| true).unwrap();
     assert_eq!(r.problems.len(), 2, "{:?}", r.problems);
     assert!(render(&Project::default(), Box::new(NoPlugins), &Request::default(), |_| true).is_err());
@@ -343,4 +343,83 @@ fn a_patch_can_be_an_effect() {
     let r = play(&p);
     assert!(peak(&r.sound[0][9600..45000]) < 0.001);
     near(level(&r.sound[0][57600..86400], 440.0), 0.5, 0.004, "turned up");
+}
+
+/// The smallest SoundFont that plays one looped sine, recorded as A4.
+fn font() -> PathBuf {
+    let riff = |id: &[u8], body: Vec<u8>| { let mut f = id.to_vec(); f.extend((body.len() as u32).to_le_bytes()); let odd = body.len() % 2 == 1; f.extend(body); if odd { f.push(0) } f };
+    let list = |kind: &[u8], parts: Vec<Vec<u8>>| riff(b"LIST", [kind.to_vec(), parts.concat()].concat());
+    let name = |t: &str| { let mut n = t.as_bytes().to_vec(); n.resize(20, 0); n };
+    let words = |l: &[u16]| l.iter().flat_map(|x| x.to_le_bytes()).collect::<Vec<u8>>();
+    // A turn lasts 100 samples at 44000 Hz, which is 440 Hz.
+    let sound: Vec<u8> = (0..4800 + 46).flat_map(|i| (((i as f64 * std::f64::consts::TAU / 100.0).sin() * 16000.0) as i16).to_le_bytes()).collect();
+    let preset = |n: &str, bag: u16| [name(n), words(&[0, 0, bag]), vec![0; 12]].concat();
+    let sample = |n: &str, end: u32| [name(n), [0, end, if end > 0 { 100 } else { 0 }, if end > 0 { 4700 } else { 0 }, if end > 0 { 44000 } else { 0 }].iter().flat_map(|x: &u32| x.to_le_bytes()).collect(), vec![69, 0], words(&[0, if end > 0 { 1 } else { 0 }])].concat();
+    let info = list(b"INFO", vec![riff(b"ifil", words(&[2, 1])), riff(b"isng", b"EMU8000\0".to_vec()), riff(b"INAM", b"Test\0\0".to_vec())]);
+    let data = list(b"pdta", vec![
+        riff(b"phdr", [preset("Tone", 0), preset("EOP", 1)].concat()),
+        riff(b"pbag", words(&[0, 0, 1, 0])),
+        riff(b"pmod", vec![0; 10]),
+        riff(b"pgen", words(&[41, 0, 0, 0])),
+        riff(b"inst", [name("Tone"), words(&[0]), name("EOI"), words(&[1])].concat()),
+        riff(b"ibag", words(&[0, 0, 2, 0])),
+        riff(b"imod", vec![0; 10]),
+        riff(b"igen", words(&[54, 1, 53, 0, 0, 0])),
+        riff(b"shdr", [sample("Tone", 4800), sample("EOS", 0)].concat()),
+    ]);
+    let path = std::env::temp_dir().join(format!("kanade-{}-tone.sf2", std::process::id()));
+    std::fs::write(&path, riff(b"RIFF", [b"sfbk".to_vec(), info, list(b"sdta", vec![riff(b"smpl", sound)]), data].concat())).unwrap();
+    path
+}
+
+/// The pitch of a plain tone around a moment, in semitones above A4.
+fn pitch(x: &[f32], at: f32) -> f32 {
+    let from = (at * RATE as f32) as usize;
+    let x = &x[from - 600..from + 600];
+    let up: Vec<f32> = (1..x.len()).filter(|i| x[i - 1] < 0.0 && x[*i] >= 0.0).map(|i| i as f32 - x[i] / (x[i] - x[i - 1])).collect();
+    assert!(up.len() > 3, "nothing sounds at {at}");
+    12.0 * (RATE as f32 * (up.len() - 1) as f32 / (up[up.len() - 1] - up[0]) / 440.0).log2()
+}
+
+#[test]
+fn notes_slide_fall_and_waver_in_every_instrument() {
+    let e = plain().amp;
+    let zone = Zone { path: wav("bend", RATE, &sine(RATE, 440.0, 12.0, 0.5)), low_key: 0, high_key: 127, low_velocity: 0, high_velocity: 127, root: 69.0, gain_db: 0.0, pan: 0.0, loop_range: None, one_shot: false };
+    let patch: Patch = serde_json::from_value(serde_json::json!({"name": "Tone", "voices": 4, "parts": [{"name": "e", "part": "envelope", "attack": 0.001, "decay": 0.1, "sustain": 1, "release": 0.02}, {"name": "w", "part": "wave", "shape": "sine", "hz": "hz"}], "out": "w * e"})).unwrap();
+    for (what, i) in [("synth", Instrument::Synth(plain())), ("sampler", Instrument::Sampler { zones: vec![zone], envelope: e }), ("patch", Instrument::Patch(patch)), ("font", Instrument::SoundFont { path: font(), bank: 0, program: 0 })] {
+        let mut p = Project { tempo: vec![TempoPoint { beat: 0.0, bpm: 60.0 }], ..Default::default() };
+        let c = p.add_instrument("One", i);
+        let q = p.add_pattern("P", 10.0);
+        p.pattern_mut(q).unwrap().notes = notation::melody("A4:1 ~C5:1 ~B4<0/.5:1 r:1 A4<-3/.6:1 A4>2/.5:1 r:1 A4%50/.5:2", 0.0, 100).unwrap().0;
+        p.add_clip(c, 0.0, 10.0, Content::Pattern { pattern: q }).unwrap();
+        let x = &play(&p).sound[0];
+        let own = if what == "font" { pitch(x, 0.5) } else { 0.0 };
+        assert!(own.abs() < 0.02, "{what}: the test tone is off by {own}");
+        for (at, want, by) in [(0.5, 0.0, 0.03), (1.5, 3.0, 0.03), (2.25, 2.5, 0.12), (2.8, 2.0, 0.03), (4.03, -3.0, 0.15), (4.3, -1.5, 0.15), (4.8, 0.0, 0.03), (5.4, 0.0, 0.03), (5.96, 2.0, 0.15), (7.4, 0.0, 0.03)] {
+            near(pitch(x, at) - own, want, by, &format!("{what} at {at}"));
+        }
+        // The joined note goes on: nothing falls silent, and nothing strikes anew.
+        for k in 0..20 { near(rms(&x[47000 + k * 200..][..800]), rms(&x[24000..40000]), 0.03 * rms(&x[24000..40000]) + 0.01, &format!("{what} goes on")); }
+        let waver: Vec<f32> = (0..60).map(|k| pitch(x, 8.2 + k as f32 * 0.01) - own).collect();
+        let (lo, hi) = waver.iter().fold((9f32, -9f32), |m, v| (m.0.min(*v), m.1.max(*v)));
+        assert!((-0.55..-0.4).contains(&lo) && (0.4..0.55).contains(&hi), "{what}: wavers from {lo} to {hi}");
+    }
+}
+
+#[test]
+fn a_moving_note_can_be_entered_midway_and_edited_while_it_sounds() {
+    let mut p = synth(plain(), 69, 0.0, 4.0);
+    let q = p.patterns[0].id;
+    p.pattern_mut(q).unwrap().notes = notation::melody("A4:1 ~D5:3", 0.0, 100).unwrap().0;
+    let mut b = Builder::new(RATE, Box::new(NoPlugins), false);
+    let mut m = Mixer::new(RATE);
+    m.swap(b.plan(&p));
+    m.seek(RATE as i64 * 2);
+    m.play();
+    let (mut l, mut r) = (vec![0.0; RATE as usize], vec![0.0; RATE as usize]);
+    for (i, (l, r)) in l.chunks_mut(441).zip(r.chunks_mut(441)).enumerate() {
+        if i % 20 == 7 { m.swap(b.plan(&p)); }
+        m.process(l, r);
+    }
+    for at in [0.05, 0.3, 0.9] { near(pitch(&l, at), 5.0, 0.03, "D5 all along") }
 }

@@ -21,12 +21,12 @@ fn main() {
         println!("{name:<12} {:.2} %", t.elapsed().as_secs_f64() / (blocks as f64 * BLOCK as f64 / 48000.0) * 100.0);
     };
     let mut s = instruments::SynthUnit::new(&Synth::default(), 48000.0);
-    for i in 0..4 { s.event(0, Event::On { pitch: 50 + i * 4, velocity: 0.8, id: i as u32 }); }
+    for i in 0..4 { s.event(0, Event::On { pitch: 50 + i * 4, velocity: 0.8, id: i as u32, bends: false }); }
     time("synth x4", &mut s);
     let sound: Arc<[f32]> = (0..48000 * 20).map(|i| (i as f32 * 0.05).sin()).collect();
     let sample = Arc::new(Sample { rate: 48000, left: sound.clone(), right: sound });
     let mut s = instruments::SamplerUnit::new(Arc::new(instruments::SamplerData { zones: vec![(Zone::default(), sample)], envelope: Envelope::default() }), 48000.0);
-    for i in 0..4 { s.event(0, Event::On { pitch: 57 + i, velocity: 0.8, id: i as u32 }); }
+    for i in 0..4 { s.event(0, Event::On { pitch: 57 + i, velocity: 0.8, id: i as u32, bends: false }); }
     time("sampler x4", &mut s);
     for k in ["eq", "compressor", "limiter", "reverb", "delay", "saturator", "chorus", "stereo"] {
         time(k, &mut *effects::build(&Arc::new(EffectKind::preset(k).unwrap()), 48000.0).unwrap());

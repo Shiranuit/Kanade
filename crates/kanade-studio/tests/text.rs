@@ -155,3 +155,35 @@ fn sounds_have_makers() {
     drop(a);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn slides_go_through_the_tools_and_through_text() {
+    let (channel, dir, studio) = setup("slides");
+    serve::start(studio.clone(), channel.clone()).unwrap();
+    let mut a = Agent::new(&channel, "Slides");
+    let s = song(&mut a, json!({"name": "Flute"}));
+    a.ok("track_add", json!({"song": s, "name": "Flute", "kind": "synth"}));
+    let tune = "D5<-2/0.5%30/1:2@90 ~E5@90 ~[F5 A5]>-1:1@80";
+    a.ok("pattern_write", json!({"song": s, "parts": [{"pattern": "Tune", "track": "Flute", "melody": tune}]}));
+    let read = a.ok("pattern_read", json!({"song": s, "pattern": "Tune"}));
+    assert!(read.contains("D5:2@90<-2/0.5%30/1 ~E5@90 | ~[F5 A5]:1@80>-1"), "{read}");
+    // What it says can be written again and is the same.
+    let id = s as SongId;
+    let before = studio.song(id).unwrap().project().patterns[0].notes.clone();
+    a.ok("pattern_write", json!({"song": s, "parts": [{"pattern": "Tune", "melody": read.lines().nth(1).unwrap()}]}));
+    assert_eq!(studio.song(id).unwrap().project().patterns[0].notes, before);
+    // Only what is given changes, and only on long notes.
+    a.ok("pattern_shape", json!({"song": s, "pattern": "Tune", "bend": {"vibrato": 20, "at_least": 2}}));
+    let now = studio.song(id).unwrap().project().patterns[0].notes.clone();
+    assert_eq!(now.iter().map(|n| n.bend.vibrato).collect::<Vec<_>>(), [20.0, 20.0, 0.0, 0.0]);
+    assert_eq!((now[0].bend.from, now[0].bend.delay), (-2.0, 1.0));
+    assert!(a.no("pattern_shape", json!({"song": s, "pattern": "Tune", "bend": {"vibrato": 900}})).contains("400"));
+    assert!(a.no("track_change", json!({"song": s, "track": "Flute", "wheel": 12})).contains("Only plugins"));
+    a.ok("song_save", json!({"song": s, "path": dir.join("Flute.kanade"), "as_text": true}));
+    let text = std::fs::read_to_string(&files(&dir.join("Flute.kanade/patterns"))[0]).unwrap();
+    assert!(text.contains("\n0 2 D5 90 <-2/0.5%20/1\n") && text.contains("\n2 2 E5 90 ~%20\n"), "{text}");
+    a.ok("song_close", json!({"song": s}));
+    let t = a.ok("song_open", json!({"path": dir.join("Flute.kanade")}));
+    let s: u64 = t.split_whitespace().nth(1).unwrap().parse().unwrap();
+    assert_eq!(studio.song(s as SongId).unwrap().project().patterns[0].notes, now);
+}

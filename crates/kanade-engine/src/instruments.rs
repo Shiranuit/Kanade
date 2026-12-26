@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use kanade_core::{Envelope, Synth, Wave, Zone};
 
-use crate::dsp::{Env, EnvelopeRates, Svf, SvfRates, cubic, pace};
+use crate::dsp::{Env, EnvelopeRates, Glide, Svf, SvfRates, cubic, pace};
 use crate::sample::Sample;
 use crate::unit::{Context, Event, Queue, Spec, Unit};
 
@@ -28,6 +28,7 @@ struct SynthVoice {
     amp: Env,
     filter: Env,
     svf: [Svf; 2],
+    bend: Glide,
     age: u64,
 }
 
@@ -52,7 +53,7 @@ impl SynthUnit {
 
     fn event_now(&mut self, e: Event) {
         match e {
-            Event::On { pitch, velocity, id } => {
+            Event::On { pitch, velocity, id, .. } => {
                 self.clock += 1;
                 let i = self.voices.iter().position(|v| !v.amp.active()).unwrap_or_else(|| (0..self.voices.len()).min_by_key(|i| (!self.voices[*i].amp.releasing(), self.voices[*i].age)).unwrap_or(0));
                 let target = hz(pitch as f32);
@@ -73,6 +74,7 @@ impl SynthUnit {
                 v.amp.release();
                 v.filter.release();
             }),
+            Event::Bend { id, by } => self.voices.iter_mut().filter(|v| v.id == id && v.amp.active()).for_each(|v| v.bend.to(by)),
             Event::Param { .. } => {}
         }
     }
@@ -84,6 +86,7 @@ impl SynthUnit {
         let inverse = 1.0 / self.rate;
         let glide = if s.glide > 0.0 { pace(s.glide, self.rate) } else { 1.0 };
         let second = 2f32.powf(s.second_pitch / 12.0);
+        let bend = Glide::pace(self.rate, 1);
         let mut tune = [(1.0, 0.0f32); UNISON];
         for (k, t) in tune.iter_mut().enumerate().take(n) {
             let x = if n > 1 { k as f32 / (n - 1) as f32 * 2.0 - 1.0 } else { 0.0 };
@@ -100,9 +103,10 @@ impl SynthUnit {
                     rates = SvfRates::new(cutoff, s.resonance, self.rate);
                 }
                 v.hz += (target - v.hz) * glide;
+                let hz = v.hz * v.bend.step(bend);
                 let mut out = [0.0f32; 2];
                 for (k, (ratio, pan)) in tune.iter().enumerate().take(n) {
-                    let step = (v.hz * ratio * inverse).min(0.5);
+                    let step = (hz * ratio * inverse).min(0.5);
                     let a = wave(s.wave, v.phases[k][0], step);
                     let b = if s.blend > 0.0 { wave(s.second_wave, v.phases[k][1], step * second) } else { 0.0 };
                     v.phases[k][0] = wrap(v.phases[k][0] + step);
@@ -191,6 +195,7 @@ struct SamplerVoice {
     looped: Option<(f64, f64)>,
     one_shot: bool,
     env: Env,
+    bend: Glide,
     age: u64,
 }
 
@@ -211,7 +216,7 @@ impl SamplerUnit {
     }
     fn event_now(&mut self, e: Event) {
         match e {
-            Event::On { pitch, velocity, id } => {
+            Event::On { pitch, velocity, id, .. } => {
                 let v = (velocity * 127.0).round() as u8;
                 for (z, s) in self.data.zones.iter().filter(|(z, _)| (z.low_key..=z.high_key).contains(&pitch) && (z.low_velocity..=z.high_velocity).contains(&v)) {
                     self.clock += 1;
@@ -227,6 +232,7 @@ impl SamplerUnit {
                         looped: z.loop_range.map(|(a, b)| ((a * self.rate) as f64, (b * self.rate) as f64)).filter(|(a, b)| *b > *a + 8.0),
                         one_shot: z.one_shot,
                         env,
+                        bend: Glide::default(),
                         age: self.clock,
                     };
                     if self.voices.len() < SAMPLER_VOICES {
@@ -238,10 +244,12 @@ impl SamplerUnit {
             }
             Event::Off { id, .. } => self.voices.iter_mut().filter(|v| v.id == id && !v.one_shot).for_each(|v| v.env.release()),
             Event::AllOff => self.voices.iter_mut().for_each(|v| v.env.release()),
+            Event::Bend { id, by } => self.voices.iter_mut().filter(|v| v.id == id).for_each(|v| v.bend.to(by)),
             Event::Param { .. } => {}
         }
     }
     fn render(&mut self, l: &mut [f32], r: &mut [f32]) {
+        let bend = Glide::pace(self.rate, 1);
         for v in &mut self.voices {
             let (a, b) = (&v.sample.left, &v.sample.right);
             let end = a.len() as f64;
@@ -261,7 +269,7 @@ impl SamplerUnit {
                 let x = read(a);
                 l[i] += x * e * v.gain[0];
                 r[i] += if mono { x } else { read(b) } * e * v.gain[1];
-                v.at += v.step;
+                v.at += v.step * v.bend.step(bend) as f64;
                 if let Some((from, to)) = v.looped {
                     while v.at >= to {
                         v.at -= to - from;
@@ -303,6 +311,20 @@ pub fn load_font(file: std::fs::File) -> kanade_core::Result<rustysynth::SoundFo
 pub struct FontUnit {
     synth: rustysynth::Synthesizer,
     queue: Queue,
+    /// Which note each channel plays. The first is for all that keep their pitch, and the others for one each, because
+    /// here a whole channel bends at once.
+    bent: [Option<(u32, u8)>; LANES.len()],
+    lane: usize,
+}
+
+/// Channels for notes that bend; the tenth would be drums.
+const LANES: [i32; 14] = [1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 15];
+/// Semitones a channel can bend.
+const REACH: f32 = 48.0;
+
+fn turn(synth: &mut rustysynth::Synthesizer, channel: i32, semitones: f32) {
+    let x = ((semitones / REACH * 8192.0).round() as i32 + 8192).clamp(0, 16383);
+    synth.process_midi_message(channel, 0xE0, x & 127, x >> 7);
 }
 
 impl FontUnit {
@@ -311,7 +333,10 @@ impl FontUnit {
         settings.enable_reverb_and_chorus = false;
         settings.maximum_polyphony = 128;
         let synth = rustysynth::Synthesizer::new(font, &settings).map_err(|e| kanade_core::Error(format!("The SoundFont player could not start: {e:?}")))?;
-        let mut s = Self { synth, queue: Queue::default() };
+        let mut s = Self { synth, queue: Queue::default(), bent: [None; LANES.len()], lane: 0 };
+        for c in LANES {
+            for (control, value) in [(101, 0), (100, 0), (6, REACH as i32), (38, 0)] { s.synth.process_midi_message(c, 0xB0, control, value) }
+        }
         s.configure(&Spec::SoundFont { bank, program });
         Ok(s)
     }
@@ -322,19 +347,44 @@ impl Unit for FontUnit {
         self.queue.push(offset, e);
     }
     fn process(&mut self, l: &mut [f32], r: &mut [f32], _: &Context) {
-        let synth = &mut self.synth;
+        let (synth, bent, lane) = (&mut self.synth, &mut self.bent, &mut self.lane);
         self.queue.run(l.len(), |step| match step {
-            Ok(Event::On { pitch, velocity, .. }) => synth.note_on(0, pitch as i32, (velocity * 127.0).round().clamp(1.0, 127.0) as i32),
-            Ok(Event::Off { pitch, .. }) => synth.note_off(0, pitch as i32),
-            Ok(Event::AllOff) => synth.note_off_all(false),
+            Ok(Event::On { pitch, velocity, id, bends }) => {
+                let mut channel = 0;
+                if bends {
+                    // The one unused for longest, so that what rings on elsewhere keeps its pitch.
+                    let i = (0..LANES.len()).map(|k| (*lane + k) % LANES.len()).find(|i| bent[*i].is_none()).unwrap_or(*lane);
+                    if let Some((_, old)) = bent[i].replace((id, pitch)) { synth.note_off(LANES[i], old as i32) }
+                    *lane = (i + 1) % LANES.len();
+                    channel = LANES[i];
+                    turn(synth, channel, 0.0);
+                }
+                synth.note_on(channel, pitch as i32, (velocity * 127.0).round().clamp(1.0, 127.0) as i32)
+            }
+            Ok(Event::Off { pitch, id }) => match bent.iter().position(|b| b.is_some_and(|b| b.0 == id)) {
+                Some(i) => {
+                    bent[i] = None;
+                    synth.note_off(LANES[i], pitch as i32)
+                }
+                None => synth.note_off(0, pitch as i32),
+            },
+            Ok(Event::AllOff) => {
+                bent.fill(None);
+                synth.note_off_all(false)
+            }
+            Ok(Event::Bend { id, by }) => {
+                if let Some(i) = bent.iter().position(|b| b.is_some_and(|b| b.0 == id)) { turn(synth, LANES[i], by) }
+            }
             Ok(Event::Param { .. }) => {}
             Err(part) => synth.render(&mut l[part.clone()], &mut r[part]),
         });
     }
     fn configure(&mut self, spec: &Spec) {
         if let Spec::SoundFont { bank, program } = spec {
-            self.synth.process_midi_message(0, 0xB0, 0, *bank as i32);
-            self.synth.process_midi_message(0, 0xC0, *program as i32, 0);
+            for c in std::iter::once(0).chain(LANES) {
+                self.synth.process_midi_message(c, 0xB0, 0, *bank as i32);
+                self.synth.process_midi_message(c, 0xC0, *program as i32, 0);
+            }
         }
     }
 }

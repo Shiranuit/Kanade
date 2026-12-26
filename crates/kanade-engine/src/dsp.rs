@@ -213,6 +213,47 @@ pub fn exp2(x: f32) -> f32 {
     f32::from_bits((y.to_bits() as i32 + (whole << 23)) as u32)
 }
 
+/// The moving pitch of a voice, as a factor of its speed. Costs nothing until it moves.
+#[derive(Debug, Clone, Copy)]
+pub struct Glide {
+    now: f32,
+    goal: f32,
+    pub ratio: f32,
+    /// Nothing was heard yet, so it may jump.
+    fresh: bool,
+}
+
+impl Default for Glide {
+    fn default() -> Self {
+        Self { now: 0.0, goal: 0.0, ratio: 1.0, fresh: true }
+    }
+}
+
+impl Glide {
+    pub fn to(&mut self, semitones: f32) {
+        self.goal = semitones;
+        if self.fresh { (self.now, self.ratio) = (semitones, exp2(semitones / 12.0)) }
+    }
+    pub fn semitones(&self) -> f32 {
+        self.now
+    }
+    /// Moves on by one of the steps that `pace` was made for.
+    #[inline]
+    pub fn step(&mut self, pace: f32) -> f32 {
+        self.fresh = false;
+        if self.now != self.goal {
+            self.now += (self.goal - self.now) * pace;
+            if (self.now - self.goal).abs() < 1e-4 { self.now = self.goal }
+            self.ratio = exp2(self.now / 12.0);
+        }
+        self.ratio
+    }
+    /// The step for voices that move on once in `samples`.
+    pub fn pace(rate: f32, samples: usize) -> f32 {
+        pace(0.004, rate / samples as f32)
+    }
+}
+
 /// A fixed delay for both sides.
 #[derive(Debug, Clone, Default)]
 pub struct DelayLine {

@@ -156,11 +156,13 @@ fn answer(running: &mut Option<Running>, ask: Ask, link: &Arc<Link>) -> Result<V
         let sound = Arc::new(Mutex::new(Some(processor)));
         let blocks = Arc::new(AtomicU64::new(0));
         let (shared, link, count) = (sound.clone(), link.clone(), blocks.clone());
+        // The knob behind the pitch wheel, for plugins that have one.
+        let wheel = plugin.midi_controller(129);
         std::thread::spawn(move || {
             if !offline {
                 unsafe { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL) };
             }
-            make_sound(&link, &shared, &count)
+            make_sound(&link, &shared, &count, wheel)
         });
         plugin.handler.feedback.lock().map(|mut f| *f = Default::default()).ok();
         *running = Some(Running { editor: None, size: (0, 0), plugin, sound, blocks, touched: false, rate, offline });
@@ -249,9 +251,11 @@ fn answer(running: &mut Option<Running>, ask: Ask, link: &Arc<Link>) -> Result<V
     }
 }
 
-fn make_sound(link: &Link, processor: &Mutex<Option<Processor>>, blocks: &AtomicU64) {
+fn make_sound(link: &Link, processor: &Mutex<Option<Processor>>, blocks: &AtomicU64, wheel: Option<u32>) {
     kanade_engine::fast_floats();
     let mut held: Vec<(u8, u32)> = Vec::with_capacity(256);
+    // One wheel for all notes: it follows the latest note that bends.
+    let (mut lead, mut turned) = (0, 0f32);
     loop {
         let Some(n) = link.next() else { continue };
         // Ours until `finish`.
@@ -261,7 +265,12 @@ fn make_sound(link: &Link, processor: &Mutex<Option<Processor>>, blocks: &Atomic
             for w in &x.events[..(x.count as usize).min(x.events.len())] {
                 let (offset, event) = w.read();
                 match event {
-                    Some(Event::On { pitch, velocity, id }) => {
+                    Some(Event::On { pitch, velocity, id, bends }) => {
+                        if let Some(w) = wheel && turned != 0.0 && (bends || !held.iter().any(|h| h.1 == lead)) {
+                            p.set_param(offset, w, 0.5);
+                            turned = 0.0;
+                        }
+                        if bends { lead = id }
                         p.note_on(offset, pitch, velocity, id as i32);
                         if held.len() < held.capacity() {
                             held.push((pitch, id));
@@ -271,6 +280,10 @@ fn make_sound(link: &Link, processor: &Mutex<Option<Processor>>, blocks: &Atomic
                         p.note_off(offset, pitch, id as i32);
                         held.retain(|h| h.1 != id);
                     }
+                    Some(Event::Bend { id, by }) => if let Some(w) = wheel && id == lead {
+                        turned = by.clamp(-1.0, 1.0);
+                        p.set_param(offset, w, 0.5 + turned as f64 * 0.5);
+                    },
                     Some(Event::Param { id, value }) => p.set_param(offset, id, value as f64),
                     Some(Event::AllOff) => held.drain(..).for_each(|(pitch, id)| p.note_off(offset, pitch, id as i32)),
                     None => {}

@@ -3,7 +3,7 @@
 use kanade_core::patch::{KNOBS, MOST_KNOBS, One, PartKind, Pass, Patch, Program, Step, Two};
 use kanade_core::{EffectKind, Instrument, Result};
 
-use crate::dsp::{Env, EnvelopeRates, Svf, SvfRates, cubic, pace};
+use crate::dsp::{Env, EnvelopeRates, Glide, Svf, SvfRates, cubic, pace};
 use crate::instruments::{loudness, wave};
 use crate::unit::{Context, Event, Queue, Spec, Unit};
 
@@ -37,6 +37,7 @@ struct Voice {
     id: u32,
     pitch: u8,
     velocity: f32,
+    bend: Glide,
     held: bool,
     active: bool,
     age: u64,
@@ -91,7 +92,7 @@ impl PatchUnit {
             }
         }).collect::<Vec<_>>();
         let many = if effect { 1 } else { patch.voices.clamp(1, 32) as usize };
-        let voices = (0..many).map(|i| Voice { state: state(i), id: 0, pitch: 60, velocity: 0.0, held: effect, active: effect, age: 0, free: 0, quiet: 0, time: 0.0, fade: 1.0 }).collect();
+        let voices = (0..many).map(|i| Voice { state: state(i), id: 0, pitch: 60, velocity: 0.0, bend: Glide::default(), held: effect, active: effect, age: 0, free: 0, quiet: 0, time: 0.0, fade: 1.0 }).collect();
         let mut rows = vec![[0.0; PIECE]; program.registers];
         for (r, x) in &program.fixed { rows[*r] = [*x; PIECE] }
         let mut knobs = [(0.0, 0.0); MOST_KNOBS];
@@ -105,7 +106,7 @@ impl PatchUnit {
 
     fn event_now(&mut self, e: Event) {
         match e {
-            Event::On { pitch, velocity, id } => {
+            Event::On { pitch, velocity, id, .. } => {
                 self.clock += 1;
                 let Some(i) = self.voices.iter().position(|v| !v.active).or_else(|| (0..self.voices.len()).min_by_key(|i| (self.voices[*i].held, self.voices[*i].age))) else { return };
                 let v = &mut self.voices[i];
@@ -121,10 +122,12 @@ impl PatchUnit {
                     }
                 }
                 (v.id, v.pitch, v.velocity, v.age) = (id, pitch, loudness(velocity), self.clock);
+                v.bend = Glide::default();
                 (v.held, v.active, v.free, v.quiet, v.time, v.fade) = (true, true, 0, 0, 0.0, 1.0);
             }
             Event::Off { id, .. } => self.voices.iter_mut().filter(|v| v.id == id).for_each(release),
             Event::AllOff => self.voices.iter_mut().for_each(release),
+            Event::Bend { id, by } => self.voices.iter_mut().filter(|v| v.id == id && v.active).for_each(|v| v.bend.to(by)),
             Event::Param { .. } => {}
         }
     }
@@ -141,8 +144,10 @@ impl PatchUnit {
             for i in 0..n { rows[6][i] = (l[i] + r[i]) * 0.5 }
         } else {
             let hz = 440.0 * 2f32.powf((voice.pitch as f32 - 69.0) / 12.0);
-            rows[0] = [hz; PIECE];
-            rows[1] = [voice.pitch as f32; PIECE];
+            let old = voice.bend.ratio;
+            let step = (voice.bend.step(Glide::pace(rate, PIECE)) - old) / n as f32;
+            for i in 0..n { rows[0][i] = hz * (old + step * (i + 1) as f32) }
+            rows[1] = [voice.pitch as f32 + voice.bend.semitones(); PIECE];
             rows[2] = [voice.velocity; PIECE];
             rows[3] = [if voice.held { 1.0 } else { 0.0 }; PIECE];
         }

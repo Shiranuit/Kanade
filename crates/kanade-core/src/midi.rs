@@ -42,7 +42,7 @@ pub fn read(data: &[u8]) -> Result<MidiSong> {
                     let mut close = |key: u8, open: &mut Vec<(u8, u8, f64, u8)>| {
                         if let Some(i) = open.iter().position(|o| o.0 == c && o.1 == key) {
                             let (_, pitch, start, velocity) = open.remove(i);
-                            done.push((c, Note { start, length: (beat - start).max(1.0 / 64.0), pitch, velocity }));
+                            done.push((c, Note::new(start, (beat - start).max(1.0 / 64.0), pitch, velocity)));
                         }
                     };
                     match message {

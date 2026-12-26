@@ -152,7 +152,7 @@ impl Player {
     pub fn key(&mut self, channel: Id, pitch: u8, velocity: Option<f32>) {
         if let Some(slot) = self.builder.slot(channel) {
             let id = 0x4000_0000 | pitch as u32;
-            self.send(Command::Event(slot, velocity.map_or(Event::Off { pitch, id }, |velocity| Event::On { pitch, velocity, id })));
+            self.send(Command::Event(slot, velocity.map_or(Event::Off { pitch, id }, |velocity| Event::On { pitch, velocity, id, bends: false })));
         }
     }
     pub fn is_playing(&self) -> bool {

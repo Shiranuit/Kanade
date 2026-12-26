@@ -205,7 +205,7 @@ pub fn vary(notes: &[Note], length: f64, bar: f64, key: Option<Key>, drums: bool
         let much = if i == 0 || i == last { 0.0 } else if strong { much * 0.35 } else { much };
         if drums {
             if d.chance(much * 0.3) { continue }
-            if n.length >= 0.5 && d.chance(much * 0.3) { out.push(Note { start: n.start + n.length.min(1.0) / 2.0, velocity: (n.velocity as f64 * 0.55) as u8 + 1, ..n }) }
+            if n.length >= 0.5 && d.chance(much * 0.3) { out.push(Note { start: n.start + n.length.min(1.0) / 2.0, velocity: (n.velocity as f64 * 0.55) as u8 + 1, bend: Default::default(), ..n }) }
             out.push(n);
             continue;
         }
@@ -217,7 +217,7 @@ pub fn vary(notes: &[Note], length: f64, bar: f64, key: Option<Key>, drums: bool
         if alone && d.chance(much * 0.45) { n.pitch = step(n.pitch, d.chance(0.5)) }
         if n.length >= 1.0 && d.chance(much * 0.4) {
             let part = if n.length >= 2.0 && d.chance(0.5) { n.length * 0.75 } else { n.length / 2.0 };
-            let next = Note { start: n.start + part, length: n.length - part, pitch: step(n.pitch, d.chance(0.5)), velocity: (n.velocity as f64 * 0.85) as u8 + 1 };
+            let next = Note::new(n.start + part, n.length - part, step(n.pitch, d.chance(0.5)), (n.velocity as f64 * 0.85) as u8 + 1);
             n.length = part;
             out.extend([n, next]);
             continue;

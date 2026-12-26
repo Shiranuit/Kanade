@@ -139,7 +139,7 @@ fn the_library_works() {
     studio.edit(s as _, &Author::User, "Chords", |p| {
         let t = p.tracks[1].id;
         let q = p.add_pattern("Chords", 8.0);
-        for (i, k) in [57, 60, 64, 53, 57, 60].into_iter().enumerate() { p.pattern_mut(q)?.notes.push(kanade_core::Note { start: (i / 3 * 4) as f64, length: 4.0, pitch: k, velocity: 90 }) }
+        for (i, k) in [57, 60, 64, 53, 57, 60].into_iter().enumerate() { p.pattern_mut(q)?.notes.push(kanade_core::Note::new((i / 3 * 4) as f64, 4.0, k, 90)) }
         p.add_clip(t, 0.0, 8.0, kanade_core::Content::Pattern { pattern: q })
     }).unwrap();
     run("Broken chords", json!({"pattern": "Chords", "way": "both"}));

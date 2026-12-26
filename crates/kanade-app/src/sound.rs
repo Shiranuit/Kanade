@@ -131,7 +131,7 @@ pub fn ask_drums(app: &mut App, onto: Option<Id>) {
 }
 
 pub fn plugin_ref(name: &str, path: &Path) -> PluginRef {
-    PluginRef { path: path.to_owned(), class: String::new(), name: name.to_owned(), state: Default::default() }
+    PluginRef::new(path.to_owned(), "", name)
 }
 pub fn plugin(name: &str, path: &Path) -> Instrument {
     Instrument::Plugin(plugin_ref(name, path))

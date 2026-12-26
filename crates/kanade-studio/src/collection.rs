@@ -126,16 +126,17 @@ impl Theme {
         if q.notes.is_empty() { return fail(format!("{} has no notes", q.name)) }
         let key = p.key.or_else(|| theory::guess_keys(&q.notes).first().map(|k| k.0));
         let flats = key.is_some_and(|k| k.flats());
-        let row = |n: &Note| format!("{} {} {} {}", exact(n.start), exact(n.length), theory::note_name(n.pitch, flats), n.velocity);
+        let row = |n: &Note| format!("{} {} {} {} {}", exact(n.start), exact(n.length), theory::note_name(n.pitch, flats), n.velocity, n.bend.word()).trim_end().to_owned();
         Ok(Self { name: name.into(), about: String::new(), key: key.map(|k| k.name()), bpm: p.bpm(), beats_per_bar: p.beats_per_bar, length: q.length, notes: q.notes.iter().map(row).collect() })
     }
     pub fn read_notes(&self) -> Result<Vec<Note>> {
         self.notes.iter().map(|l| {
             let bad = || Error(format!("\"{l}\" in the theme {} is not a note", self.name));
-            let w: Vec<&str> = l.split_whitespace().collect();
+            let mut w: Vec<&str> = l.split_whitespace().collect();
+            let bend = if w.len() == 5 { kanade_core::Bend::from_word(w.remove(4))? } else { Default::default() };
             let [start, length, pitch, strength] = w[..] else { return Err(bad()) };
             let n = |t: &str| t.parse::<f64>().ok().filter(|x| x.is_finite() && *x >= 0.0).ok_or_else(bad);
-            Ok(Note { start: n(start)?, length: n(length)?.max(0.01), pitch: theory::parse_note(pitch)?, velocity: n(strength)?.clamp(1.0, 127.0) as u8 })
+            Ok(Note { bend, ..Note::new(n(start)?, n(length)?.max(0.01), theory::parse_note(pitch)?, n(strength)?.clamp(1.0, 127.0) as u8) })
         }).collect()
     }
     /// The notes in another key.

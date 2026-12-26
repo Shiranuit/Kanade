@@ -34,6 +34,7 @@ Each track has one sound, one level and its own effects: an instrument, or recor
 
 NOTES
 Melody text: `D5:1.5 E5:.5 | F5 r:2 A5@110 [D4 F4 A4]:4`. A note, `:` length in beats (kept until changed), `@` strength 1-127 for that note, `r` a rest, [ ] a chord, `|` only for reading. C4 is middle C (60).
+Pitch can move within a note: `~E5` slides on from the note before in one breath, `D5<-2` slides in from two semitones below, `D5>-1` falls away at its end, `D5:2%30` has vibrato (hundredths of a semitone). `/` adds beats: `<-2/.5`, `%30/1` for vibrato that begins after a beat. Flutes, voices and bowed strings need this to sound alive; pattern_shape `bend` adds it to notes that exist.
 Chord rows: `chords`, such as Am F C G, with a `style`; `compose` suggests some by mood, finds chords for a melody, and looks notes over.
 Drum text: `X..x o...`, one character per step: X accent, x normal, o soft, `.` nothing.
 
@@ -165,7 +166,7 @@ fn plugin_named(s: &Studio, name: &str) -> Result<PluginRef> {
         list.iter().find(|p| simple(&p.0) == simple(name)).cloned()
     };
     match hit {
-        Some((name, path)) => Ok(PluginRef { path, class: String::new(), name, state: Default::default() }),
+        Some((name, path)) => Ok(PluginRef::new(path, "", name)),
         None => {
             let near: Vec<&str> = list.iter().map(|p| p.0.as_str()).filter(|n| n.to_lowercase().contains(&name.to_lowercase())).collect();
             fail(format!("No plugin \"{name}\" is installed.{}", if near.is_empty() { " See plugins_list".into() } else { format!(" Did you mean {}?", near.join(", ")) }))
@@ -646,6 +647,8 @@ pub struct TrackChange {
     /// Other sound of its SoundFont.
     pub program: Option<u8>,
     pub bank: Option<u8>,
+    /// For a plugin: semitones its pitch wheel reaches, as set in the plugin itself. Slides and vibrato turn that wheel. 2 unless given.
+    pub wheel: Option<f32>,
     /// Another instrument in place of the present one. Notes, level and effects stay.
     pub sound: Option<Sound>,
     /// Remove it, with what is placed on it and patterns used nowhere else.
@@ -663,7 +666,7 @@ pub struct Part {
     pub at: Option<Vec<f64>>,
     /// Length of the pattern in beats. Without it, whole bars that hold all notes.
     pub length: Option<f64>,
-    /// Melody text.
+    /// Melody text. Pitch can move: `~E5` slides on from the note before without a new beginning, `D5<-2` slides in from two semitones below, `D5>-1` falls away at its end, `D5:2%30` has vibrato of 30 hundredths of a semitone; `/` adds times in beats, as in `<-2/.5` and `%30/1`.
     pub melody: Option<String>,
     /// Drum text: one string per sound, such as {"C2": "X...x...", "D2": "..x."}.
     pub drums: Option<Map<String, Value>>,
@@ -703,6 +706,29 @@ pub struct PatternRead {
     pub pattern: Which,
 }
 
+/// Pitch that moves within a note. 0 takes something away; times of 0 mean what is usual.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct BendArgs {
+    /// Go on from the note before without a new beginning, sliding from its pitch.
+    pub joined: Option<bool>,
+    /// Begin this many semitones away and slide to the note, such as -2...
+    pub from: Option<f32>,
+    /// ...within this many beats.
+    pub slide: Option<f32>,
+    /// Leave the note at its end for one this many semitones away...
+    pub to: Option<f32>,
+    /// ...during this many beats.
+    pub fall: Option<f32>,
+    /// Hundredths of a semitone up and down. 15 is gentle, 40 strong.
+    pub vibrato: Option<f32>,
+    /// Beats before vibrato begins. It then grows by itself.
+    pub delay: Option<f32>,
+    /// Turns per second. 5.3 unless given.
+    pub speed: Option<f32>,
+    /// Only notes at least this many beats long.
+    pub at_least: Option<f64>,
+}
+
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct PatternShape {
     pub song: SongId,
@@ -727,6 +753,8 @@ pub struct PatternShape {
     pub quantize: Option<f64>,
     /// Makes timing and strength slightly uneven, like a person. 0.3 subtle, 1 loose.
     pub humanize: Option<f64>,
+    /// How the pitch of these notes moves while they sound. Only what is given changes.
+    pub bend: Option<BendArgs>,
     /// Moves notes outside the song's key to the nearest note inside.
     #[serde(default)]
     pub fit_key: bool,
@@ -1850,6 +1878,11 @@ impl Server {
                         Instrument::Plugin(_) => return fail("Change a plugin with plugin_set or in its window"),
                     }
                 }
+                if let Some(x) = a.wheel {
+                    let Instrument::Plugin(r) = p.sound_mut(id)? else { return fail("Only plugins have a pitch wheel. Built-in sounds slide as far as asked") };
+                    if !(1.0..=48.0).contains(&x) { return fail("`wheel` must be from 1 to 48 semitones") }
+                    r.wheel = x;
+                }
                 if let Some(l) = &a.layer { join(p, id, l)? }
                 let t = p.track_mut(id)?;
                 if let Some(x) = a.freeze {
@@ -1976,7 +2009,7 @@ impl Server {
         .await
     }
 
-    #[tool(description = "Change notes that exist: transpose, move, stretch, make human, swell, quantize, copy, delete; or rename or remove a pattern")]
+    #[tool(description = "Change notes that exist: transpose, move, stretch, make human, swell, slide and vibrato, quantize, copy, delete; or rename or remove a pattern")]
     async fn pattern_shape(&self, Parameters(a): Parameters<PatternShape>, call: Call) -> Out {
         self.run(call, move |s, by| {
             finite(&[a.from, a.to, a.shift, a.stretch, a.lengths, a.strength, a.quantize, a.humanize, a.length])?;
@@ -2045,6 +2078,14 @@ impl Server {
                     }
                     n.start = n.start.max(0.0);
                     n.velocity = v.round().clamp(1.0, 127.0) as u8;
+                    if let Some(b) = a.bend.as_ref().filter(|b| b.at_least.is_none_or(|l| n.length >= l - 1e-6)) {
+                        let to = &mut n.bend;
+                        for (x, new) in [(&mut to.from, b.from), (&mut to.slide, b.slide), (&mut to.to, b.to), (&mut to.fall, b.fall), (&mut to.vibrato, b.vibrato), (&mut to.delay, b.delay), (&mut to.speed, b.speed)] {
+                            if let Some(new) = new { *x = new }
+                        }
+                        to.joined = b.joined.unwrap_or(to.joined);
+                        to.check()?;
+                    }
                 }
                 if let (Some(x), true) = (a.stretch, all) { q.length *= x }
                 if let Some(l) = a.length { q.length = positive(l, "length")? }

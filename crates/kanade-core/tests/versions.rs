@@ -3,7 +3,7 @@
 use kanade_core::*;
 
 fn note(start: f64, pitch: u8) -> Note {
-    Note { start, length: 1.0, pitch, velocity: 90 }
+    Note::new(start, 1.0, pitch, 90)
 }
 
 fn song() -> (Project, Id, Id, Id) {

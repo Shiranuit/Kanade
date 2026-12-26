@@ -189,7 +189,7 @@ pub fn play_chords(chords: &[Chord], style: &str, beats: f64, middle: u8, veloci
     if !STYLES.iter().any(|s| s.0 == style) { return fail(format!("There is no style \"{style}\". There are: {}", STYLES.map(|s| s.0).join(", "))) }
     let mut out = vec![];
     let mut hand: Vec<u8> = vec![];
-    let mut add = |start: f64, length: f64, pitch: u8, velocity: u8| out.push(Note { start, length, pitch: pitch.min(127), velocity });
+    let mut add = |start: f64, length: f64, pitch: u8, velocity: u8| out.push(Note::new(start, length, pitch.min(127), velocity));
     for (i, c) in chords.iter().enumerate() {
         let at = i as f64 * beats;
         let low = middle.saturating_sub(12).max(12);
@@ -294,7 +294,7 @@ mod tests {
         c.iter().map(|c| c.name(true)).collect::<Vec<_>>().join(" ")
     }
     fn tune(p: &[u8]) -> Vec<Note> {
-        p.iter().enumerate().map(|(i, p)| Note { start: i as f64, length: 1.0, pitch: *p, velocity: 90 }).collect()
+        p.iter().enumerate().map(|(i, p)| Note::new(i as f64, 1.0, *p, 90)).collect()
     }
 
     #[test]
@@ -313,7 +313,7 @@ mod tests {
     #[test]
     fn melodies_fit_other_keys() {
         let play = |list: &[u8], a: &str, b: &str, keep| {
-            let mut n: Vec<Note> = list.iter().map(|p| Note { start: 0.0, length: 1.0, pitch: *p, velocity: 90 }).collect();
+            let mut n: Vec<Note> = list.iter().map(|p| Note::new(0.0, 1.0, *p, 90)).collect();
             fit(&mut n, key(a), key(b), keep);
             n.iter().map(|n| n.pitch).collect::<Vec<_>>()
         };
@@ -324,7 +324,7 @@ mod tests {
         // There and back within one key, for all scales that have as many notes.
         for (a, b) in Scale::ALL.iter().flat_map(|a| Scale::ALL.map(|b| (*a, b))).filter(|(a, b)| a.steps().len() == b.steps().len()) {
             let (a, b) = (Key { root: 4, scale: a }, Key { root: 4, scale: b });
-            let mut n: Vec<Note> = (40..90).filter(|p| a.contains(*p)).map(|p| Note { start: 0.0, length: 1.0, pitch: p, velocity: 90 }).collect();
+            let mut n: Vec<Note> = (40..90).filter(|p| a.contains(*p)).map(|p| Note::new(0.0, 1.0, p, 90)).collect();
             let old = n.clone();
             fit(&mut n, a, b, false);
             assert!(n.iter().all(|x| b.contains(x.pitch)));

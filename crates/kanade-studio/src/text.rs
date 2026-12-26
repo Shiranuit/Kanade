@@ -191,11 +191,11 @@ pub fn melody(q: &Pattern, beats_per_bar: u32, flats: bool) -> Vec<String> {
     let mut notes: Vec<&Note> = q.notes.iter().collect();
     notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
     // Notes that start and end together form a chord.
-    let mut groups: Vec<(f64, f64, u8, Vec<u8>)> = vec![];
+    let mut groups: Vec<(f64, f64, u8, Vec<u8>, kanade_core::Bend)> = vec![];
     for n in notes {
-        match groups.iter_mut().rev().take_while(|g| g.0 == n.start).find(|g| g.1 == n.length && g.2 == n.velocity) {
+        match groups.iter_mut().rev().take_while(|g| g.0 == n.start).find(|g| g.1 == n.length && g.2 == n.velocity && g.4 == n.bend) {
             Some(g) => g.3.push(n.pitch),
-            None => groups.push((n.start, n.length, n.velocity, vec![n.pitch])),
+            None => groups.push((n.start, n.length, n.velocity, vec![n.pitch], n.bend)),
         }
     }
     struct Voice {
@@ -205,13 +205,13 @@ pub fn melody(q: &Pattern, beats_per_bar: u32, flats: bool) -> Vec<String> {
     }
     let bar = beats_per_bar.max(1) as f64;
     let mut voices: Vec<Voice> = vec![];
-    for (start, length, velocity, pitches) in groups {
+    for (start, length, velocity, pitches, bend) in groups {
         let i = voices.iter().position(|v| v.at <= start + 1e-6).unwrap_or_else(|| {
             voices.push(Voice { text: String::new(), at: 0.0, length: 1.0 });
             voices.len() - 1
         });
         let v = &mut voices[i];
-        let put = |word: String, length: f64, velocity: Option<u8>, v: &mut Voice| {
+        let put = |word: String, length: f64, velocity: Option<u8>, bend: &str, v: &mut Voice| {
             if !v.text.is_empty() {
                 v.text.push(' ');
                 if (v.at / bar).fract().abs() < 1e-6 {
@@ -226,15 +226,17 @@ pub fn melody(q: &Pattern, beats_per_bar: u32, flats: bool) -> Vec<String> {
             if let Some(x) = velocity {
                 let _ = write!(v.text, "@{x}");
             }
+            v.text += bend;
             v.at += length;
         };
         if start > v.at + 1e-6 {
             let rest = start - v.at;
-            put("r".into(), rest, None, v);
+            put("r".into(), rest, None, "", v);
             v.at = start;
         }
         let names: Vec<String> = pitches.iter().map(|p| note_name(*p, flats)).collect();
-        put(if names.len() == 1 { names[0].clone() } else { format!("[{}]", names.join(" ")) }, length, Some(velocity), v);
+        let tie = if bend.joined { "~" } else { "" };
+        put(if names.len() == 1 { format!("{tie}{}", names[0]) } else { format!("{tie}[{}]", names.join(" ")) }, length, Some(velocity), &bend.text(), v);
     }
     voices.into_iter().map(|v| v.text).collect()
 }

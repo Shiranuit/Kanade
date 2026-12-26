@@ -10,7 +10,7 @@ fn main() -> Result<()> {
     let path = std::path::PathBuf::from(std::env::args().nth(1).unwrap());
     let effect = std::env::args().nth(2).is_some_and(|a| a == "--effect");
     let name = path.file_stem().unwrap().to_string_lossy().into_owned();
-    let r = PluginRef { path, class: String::new(), name: name.clone(), state: Default::default() };
+    let r = PluginRef::new(path, "", name.clone());
     let mut p = Project::default();
     let c = p.add_instrument("X", if effect { Instrument::Synth(Synth::default()) } else { Instrument::Plugin(r.clone()) });
     let owner = if effect { p.add_effect(c, EffectKind::Plugin(r), None)? } else { c };

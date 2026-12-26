@@ -181,7 +181,7 @@ fn files_keep_everything() {
     std::fs::write(dir.join("sounds/hit.wav"), b"pretend audio").unwrap();
     let mut p = demo();
     let state = Arc::new(PluginBlob { component: vec![1, 2, 3], controller: vec![] });
-    p.add_instrument("Omni", Instrument::Plugin(PluginRef { path: "C:/x.vst3".into(), class: "00".into(), name: "Omni".into(), state }));
+    p.add_instrument("Omni", Instrument::Plugin(PluginRef { path: "C:/x.vst3".into(), class: "00".into(), name: "Omni".into(), wheel: 2.0, state }));
     p.add_instrument("Hit", Instrument::Sampler { zones: vec![Zone { path: dir.join("sounds/hit.wav"), ..Default::default() }], envelope: Envelope::default() });
     let file = dir.join("song.kanade");
     file::save(&p, &file, false).unwrap();
@@ -213,7 +213,7 @@ fn agents_work_on_different_songs_at_once() {
             std::thread::spawn(move || {
                 let me = Author::Agent(format!("Agent {id}").into());
                 for i in 0..100 {
-                    w.song(id).unwrap().lock().edit(me.clone(), "Note", |p| { let q = p.patterns[0].id; p.pattern_mut(q)?.notes.push(Note { start: i as f64, length: 1.0, pitch: id as u8, velocity: 90 }); Ok(()) }).unwrap();
+                    w.song(id).unwrap().lock().edit(me.clone(), "Note", |p| { let q = p.patterns[0].id; p.pattern_mut(q)?.notes.push(Note::new(i as f64, 1.0, id as u8, 90)); Ok(()) }).unwrap();
                 }
             })
         })
@@ -248,7 +248,7 @@ fn keys_are_spelled_as_usual() {
 #[test]
 fn a_note_a_little_early_belongs_to_the_next_chord() {
     use kanade_core::{Note, theory};
-    let chord = |start: f64, keys: [u8; 3]| keys.map(|pitch| Note { start, length: 2.0, pitch, velocity: 90 });
+    let chord = |start: f64, keys: [u8; 3]| keys.map(|pitch| Note::new(start, 2.0, pitch, 90));
     // C, then Bb whose lowest note comes a hair too soon.
     let mut notes = [chord(0.0, [60, 64, 67]), chord(2.0, [58, 62, 65])].concat();
     notes[3].start = 1.996;
@@ -256,6 +256,21 @@ fn a_note_a_little_early_belongs_to_the_next_chord() {
     let spans = theory::chords(&notes, 4.0, 2.0);
     assert!(theory::clashes(&notes, &spans, true).is_empty());
     // One that stays on the wrong chord is still named.
-    notes.push(Note { start: 0.0, length: 2.0, pitch: 77, velocity: 90 });
+    notes.push(Note::new(0.0, 2.0, 77, 90));
     assert_eq!(theory::clashes(&notes, &spans, true).len(), 1);
+}
+
+#[test]
+fn moving_pitch_is_written_and_read_the_same_everywhere() {
+    let (n, length) = notation::melody("D5<-2/.5:2@80%30/1/6 ~E5:1 [C5 G5]>-1:.5 r D5", 0.0, 90).unwrap();
+    assert_eq!(length, 4.5);
+    assert_eq!(n[0].bend, Bend { from: -2.0, slide: 0.5, vibrato: 30.0, delay: 1.0, speed: 6.0, ..Default::default() });
+    assert_eq!((n[0].length, n[0].velocity, n[1].bend.joined, n[1].velocity), (2.0, 80, true, 90));
+    assert_eq!((n[2].bend, n[3].bend.to), (n[3].bend, -1.0));
+    assert!(n[4].bend.none());
+    for x in &n { assert_eq!(Bend::from_word(&x.bend.word()).unwrap(), x.bend, "{}", x.bend.word()) }
+    for wrong in ["D5<", "D5%1/2/3/4", "D5<-99", "D5%x", "D5>nan"] { assert!(notation::melody(wrong, 0.0, 90).is_err(), "{wrong}") }
+    // Plain notes are stored as before, and old songs open.
+    assert_eq!(serde_json::to_string(&n[4]).unwrap(), r#"{"start":4.0,"length":0.5,"pitch":74,"velocity":90}"#);
+    assert_eq!(serde_json::from_str::<Note>(&serde_json::to_string(&n[0]).unwrap()).unwrap(), n[0]);
 }
