@@ -47,7 +47,7 @@ The VST2 part was written from publicly known facts about the interface, and con
 
 To hear how a ready-made sound compares with a real one, `cargo run -p kanade-studio --example notes` writes single notes of it, at any key and strength, to be measured beside recordings.
 
-Patches are not walked through as a graph while they play. Each is turned once into a short list of steps in the right order, which work on 32 samples at a time. The boxes themselves are Rust; extensions are turned into machine code.
+Patches are not walked through as a graph while they play. Each is turned once into a short list of steps in the right order, which work on 32 samples at a time. Numbers are worked out beforehand, what is written twice is worked out once, and what nobody hears is left out. On processors with AVX2 the same steps run in a version made for it, which gives exactly the same sound. `cargo run --release -p kanade-engine --example boxes` tells how much time every sound needs and, given a folder, whether a change altered any. The boxes themselves are Rust; extensions are turned into machine code.
 
 ## The icon
 

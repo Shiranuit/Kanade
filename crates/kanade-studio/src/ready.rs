@@ -58,7 +58,7 @@ static LIBRARY: LazyLock<Vec<Ready>> = LazyLock::new(|| {
 });
 
 /// The extensions that come with Kanade.
-const PROGRAMS: [(&str, &[u8]); 4] = [("sound_finder", include_bytes!("../../../extensions/ready/sound_finder.wasm")), ("free_instruments", include_bytes!("../../../extensions/ready/free_instruments.wasm")), ("fold", include_bytes!("../../../extensions/ready/fold.wasm")), ("ladder", include_bytes!("../../../extensions/ready/ladder.wasm"))];
+const PROGRAMS: [(&str, &[u8]); 3] = [("sound_finder", include_bytes!("../../../extensions/ready/sound_finder.wasm")), ("free_instruments", include_bytes!("../../../extensions/ready/free_instruments.wasm")), ("fold", include_bytes!("../../../extensions/ready/fold.wasm"))];
 
 impl Ready {
     pub fn instrument(&self) -> Option<Instrument> {

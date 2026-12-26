@@ -101,13 +101,37 @@ fn f_ring() -> Formula { n(3.0) }
 fn f_size() -> Formula { n(0.12) }
 fn f_many() -> Formula { n(24.0) }
 fn f_few() -> Formula { n(0.2) }
+fn f_cut() -> Formula { n(900.0) }
+fn f_bite() -> Formula { n(0.4) }
 fn f_strong() -> Formula { n(0.7) }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "Written")]
 pub struct Part {
     pub name: String,
     #[serde(flatten)]
     pub kind: PartKind,
+}
+
+/// A part as it stands in a file.
+#[derive(Deserialize)]
+struct Written {
+    name: String,
+    #[serde(flatten)]
+    kind: PartKind,
+}
+impl From<Written> for Part {
+    fn from(w: Written) -> Self {
+        let kind = match w.kind {
+            // It was an extension once.
+            PartKind::Extension { extension, mut inputs } if extension == "ladder" => {
+                let mut take = |name: &str, or: Formula| inputs.remove(name).unwrap_or(or);
+                PartKind::Ladder { input: take("input", n(0.0)), cut: take("cut", f_cut()), resonance: take("resonance", f_bite()), drive: take("drive", n(1.0)) }
+            }
+            k => k,
+        };
+        Self { name: w.name, kind }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
@@ -201,6 +225,8 @@ pub enum PartKind {
     Envelope(Times),
     /// `resonance` from 0 to 1.
     Filter { #[serde(default)] shape: Pass, input: Formula, hz: Formula, #[serde(default)] resonance: Formula },
+    /// The filter of the first synthesizers: warm and steep. Above a `resonance` of 1 it whistles by itself; `drive` pushes it.
+    Ladder { input: Formula, #[serde(default = "f_cut")] cut: Formula, #[serde(default = "f_bite")] resonance: Formula, #[serde(default = "f_one")] drive: Formula },
     /// `feedback` brings back what comes out, `damping` (0 to 1) makes that darker each time. `longest` is the most `seconds` can be.
     /// With `seconds` of `1 / hz` and much feedback it is a string.
     Delay { input: Formula, seconds: Formula, #[serde(default)] feedback: Formula, #[serde(default)] damping: Formula, #[serde(default = "one")] longest: f32 },
@@ -271,7 +297,7 @@ pub struct Sort {
 const fn sort(key: &'static str, group: &'static str, title: &'static str, about: &'static str) -> Sort { Sort { key, group, title, about } }
 
 /// Every kind of part but those of extensions.
-pub const SORTS: [Sort; 23] = [
+pub const SORTS: [Sort; 24] = [
     sort("wave", "Tones", "Wave", "A plain tone: sine, triangle, saw or square"),
     sort("stack", "Tones", "Stack of waves", "Many waves at once, slightly apart. Wide and rich"),
     sort("table", "Tones", "Changing wave", "A tone whose colour moves through a row of waves"),
@@ -283,6 +309,7 @@ pub const SORTS: [Sort; 23] = [
     sort("recording", "Recordings", "Recording", "Plays a sound file with each note"),
     sort("grains", "Recordings", "Grains", "A cloud of tiny pieces cut from a sound file"),
     sort("filter", "Change a sound", "Filter", "Keeps the low, high or middle part of a sound"),
+    sort("ladder", "Change a sound", "Warm filter", "The steep, warm filter of the first synthesizers. It whistles when turned up"),
     sort("body", "Change a sound", "Wooden body", "The wood or skin that makes a string sound like a violin, a cello, a guitar, a koto or a harp"),
     sort("tone", "Change a sound", "Tone balance", "More or less of the deep, warm, middle, clear and airy parts of a sound"),
     sort("vowel", "Change a sound", "Vowel", "Colours a sound like a mouth: a, e, i, o, u"),
@@ -308,6 +335,7 @@ impl PartKind {
             "random" => K::Random { hz: n(4.0) },
             "envelope" => K::Envelope(Envelope { attack: 0.01, decay: 0.4, sustain: 0.6, release: 0.3 }.into()),
             "filter" => K::Filter { shape: Pass::Low, input: n(0.0), hz: n(1200.0), resonance: n(0.2) },
+            "ladder" => K::Ladder { input: n(0.0), cut: f_cut(), resonance: f_bite(), drive: n(1.0) },
             "delay" => K::Delay { input: n(0.0), seconds: n(0.3), feedback: n(0.4), damping: n(0.2), longest: 1.0 },
             "slow" => K::Slow { input: n(0.0), seconds: n(0.1) },
             "level" => K::Level { input: n(0.0), attack: 0.01, release: 0.2 },
@@ -331,7 +359,7 @@ impl PartKind {
     pub fn key(&self) -> &'static str {
         use PartKind as K;
         match self {
-            K::Wave { .. } => "wave", K::Noise => "noise", K::Random { .. } => "random", K::Envelope(_) => "envelope", K::Filter { .. } => "filter", K::Delay { .. } => "delay",
+            K::Wave { .. } => "wave", K::Noise => "noise", K::Random { .. } => "random", K::Envelope(_) => "envelope", K::Filter { .. } => "filter", K::Ladder { .. } => "ladder", K::Delay { .. } => "delay",
             K::Slow { .. } => "slow", K::Level { .. } => "level", K::Value { .. } => "value", K::Stack { .. } => "stack", K::Table { .. } => "table", K::Recording { .. } => "recording",
             K::Grains { .. } => "grains", K::String { .. } => "string", K::Bow { .. } => "bow", K::Pipe { .. } => "pipe", K::Metal { .. } => "metal", K::Body { .. } => "body", K::Tone { .. } => "tone", K::Drift { .. } => "drift", K::Vowel { .. } => "vowel", K::Extension { .. } => "extension",
         }
@@ -364,6 +392,7 @@ impl PartKind {
             K::Wave { .. } => vec![hz("How often it swings in a second: its pitch, or its pace"), socket("turn", Plain, 0.0, -1.0, 1.0, "Moves its place, in whole turns. With another wave it gives bell-like sounds")],
             K::Random { .. } => vec![hz("New values in a second. 0 gives each note its own")],
             K::Filter { .. } => vec![sound("The sound to change"), hz("Where it cuts, in Hz"), socket("resonance", Share, 0.0, 0.0, 1.0, "How much it whistles at the cut")],
+            K::Ladder { .. } => vec![sound("The sound to change"), socket("cut", Hz, 900.0, 20.0, 18000.0, "Where it cuts, in Hz"), socket("resonance", Share, 0.4, 0.0, 1.2, "How much it whistles at the cut. Above 1 it does so by itself"), socket("drive", Plain, 1.0, 0.1, 8.0, "How hard it is pushed: warmer and rougher")],
             K::Delay { longest, .. } => vec![sound("The sound to bring back"), socket("seconds", Seconds, 0.3, 0.0001, *longest, "How much later"), socket("feedback", Share, 0.0, -1.0, 1.0, "How much of it goes round again"), socket("damping", Share, 0.0, 0.0, 1.0, "How much darker it gets with each round")],
             K::Slow { .. } => vec![socket("input", Plain, 0.0, -1.0, 1.0, "What to follow"), socket("seconds", Seconds, 0.1, 0.001, 10.0, "How long it takes")],
             K::Level { .. } => vec![sound("What to listen to")],
@@ -398,6 +427,7 @@ impl PartKind {
             K::Wave { hz, turn, .. } => vec![("hz", hz), ("turn", turn)],
             K::Random { hz } => vec![("hz", hz)],
             K::Filter { input, hz, resonance, .. } => vec![("input", input), ("hz", hz), ("resonance", resonance)],
+            K::Ladder { input, cut, resonance, drive } => vec![("input", input), ("cut", cut), ("resonance", resonance), ("drive", drive)],
             K::Delay { input, seconds, feedback, damping, .. } => vec![("input", input), ("seconds", seconds), ("feedback", feedback), ("damping", damping)],
             K::Slow { input, seconds } => vec![("input", input), ("seconds", seconds)],
             K::Level { input, .. } => vec![("input", input)],
@@ -476,6 +506,32 @@ pub struct Program {
     pub out: [usize; 2],
     /// Where each part puts what it gives.
     pub parts: Vec<usize>,
+    /// How many of the steps are heard. Those behind them belong to parts that nothing uses, and are only there to be looked at.
+    pub heard: usize,
+}
+
+impl Program {
+    /// Which parts are heard.
+    pub fn used(&self) -> impl Iterator<Item = usize> {
+        self.steps[..self.heard].iter().filter_map(|s| if let Step::Part(i, ..) = s { Some(*i) } else { None })
+    }
+}
+
+impl One {
+    fn of(self, x: f32) -> f32 {
+        match self {
+            Self::Minus => -x, Self::Sin => x.sin(), Self::Cos => x.cos(), Self::Tanh => x.tanh(), Self::Abs => x.abs(), Self::Sqrt => x.max(0.0).sqrt(), Self::Floor => x.floor(), Self::Fract => x - x.floor(),
+            Self::Db => 10f32.powf(x / 20.0), Self::Up => 2f32.powf(x), Self::Note => 440.0 * 2f32.powf((x - 69.0) / 12.0),
+        }
+    }
+}
+impl Two {
+    fn of(self, x: f32, y: f32) -> f32 {
+        match self {
+            Self::Add => x + y, Self::Sub => x - y, Self::Mul => x * y, Self::Div => if y.abs() < 1e-9 { 0.0 } else { x / y }, Self::Pow => x.powf(y),
+            Self::Min => x.min(y), Self::Max => x.max(y), Self::Less => (x < y) as u8 as f32, Self::More => (x > y) as u8 as f32,
+        }
+    }
 }
 
 struct Maker<'a> {
@@ -502,11 +558,12 @@ impl Patch {
         let mut m = Maker { patch: self, program: Program { registers: KNOBS + MOST_KNOBS, ..Default::default() }, state: vec![(0, 0); self.parts.len()], effect };
         let left = m.formula(&self.out, "out")?;
         let right = self.right.as_ref().map(|r| m.formula(r, "right")).transpose()?.unwrap_or(left);
+        let heard = m.program.steps.len();
         // Parts that nothing uses are still looked at, so that mistakes in them show.
         let parts = (0..self.parts.len()).map(|i| m.part(i)).collect::<Result<Vec<_>>>()?;
         let mut p = m.program;
         if p.steps.len() > MOST_STEPS { return fail("The patch is too large") }
-        (p.out, p.parts) = ([left, right], parts);
+        (p.out, p.parts, p.heard) = ([left, right], parts, heard);
         Ok(p)
     }
     /// Sets knobs by their names.
@@ -587,12 +644,25 @@ impl Maker<'_> {
         let t = f.tree().map_err(|e| crate::Error(format!("In {place}: {e}")))?;
         self.tree(&t, place)
     }
+    /// The number that is always there, if it is one.
+    fn always(&self, r: usize) -> Option<f32> {
+        self.program.fixed.iter().find(|f| f.0 == r).map(|f| f.1)
+    }
+    /// Where the same was worked out before. Equal numbers do not count: each can be changed by itself.
+    fn before(&self, step: impl Fn(usize) -> Step) -> Option<usize> {
+        self.program.steps.iter().find_map(|s| if let Step::One(.., r) | Step::Two(.., r) = s && *s == step(*r) { Some(*r) } else { None })
+    }
+    // What only numbers go into is a number itself, unless it is none that can be played.
     fn two(&mut self, t: Two, a: usize, b: usize) -> usize {
+        if let (Some(a), Some(b)) = (self.always(a), self.always(b)) && let x = t.of(a, b) && x.is_finite() { return self.fixed(x) }
+        if let Some(r) = self.before(|r| Step::Two(t, a, b, r)) { return r }
         let r = self.new_register();
         self.program.steps.push(Step::Two(t, a, b, r));
         r
     }
     fn one(&mut self, t: One, a: usize) -> usize {
+        if let Some(x) = self.always(a).map(|a| t.of(a)) && x.is_finite() { return self.fixed(x) }
+        if let Some(r) = self.before(|r| Step::One(t, a, r)) { return r }
         let r = self.new_register();
         self.program.steps.push(Step::One(t, a, r));
         r
@@ -663,6 +733,17 @@ mod tests {
         let no = |x: serde_json::Value, effect: bool| patch(x).program(effect).unwrap_err().0;
         let p = serde_json::json!({ "parts": [{ "name": "env", "part": "envelope", "attack": 0.1, "decay": 1, "sustain": 0, "release": 0.3 }, { "name": "tone", "part": "wave", "shape": "sine", "hz": "hz * 2" }], "out": "tone * env ^ 2 * velocity" });
         assert_eq!(patch(p).program(false).unwrap().steps.len(), 6);
+        // Numbers are worked out beforehand, and what nobody hears comes last.
+        let p = patch(serde_json::json!({ "parts": [{ "name": "idle", "part": "wave", "shape": "sine", "hz": "hz * 3" }, { "name": "tone", "part": "wave", "shape": "sine", "hz": "hz" }], "out": "tone * -(2 + 3) ^ 2" })).program(false).unwrap();
+        assert_eq!((p.steps.len(), p.heard, p.used().collect::<Vec<_>>()), (4, 2, vec![1]));
+        assert!(p.fixed.iter().any(|f| f.1 == -25.0), "{:?}", p.fixed);
+        // What is written twice is worked out once, but numbers stay apart.
+        let steps = |t: &str| patch(serde_json::json!({ "out": t })).program(false).unwrap().steps.len();
+        assert_eq!((steps("sin(hz * velocity) + sin(hz * velocity)"), steps("hz * 2 + hz * 2")), (3, 3));
+        // The warm filter was an extension once.
+        let p = patch(serde_json::json!({ "parts": [{ "name": "warm", "part": "extension", "extension": "ladder", "inputs": { "input": "hz", "cut": "hz * 2" } }], "out": "warm" }));
+        assert_eq!(p.parts[0].kind, PartKind::Ladder { input: "hz".into(), cut: "hz * 2".into(), resonance: f_bite(), drive: n(1.0) });
+        assert_eq!(patch(serde_json::to_value(&p).unwrap()), p);
         assert!(no(serde_json::json!({ "out": "tone" }), false).contains("nothing named \"tone\""));
         assert!(no(serde_json::json!({ "out": "2 +" }), false).contains("at the end"));
         assert!(no(serde_json::json!({ "out": "sin(1, 2)" }), false).contains("one value"));

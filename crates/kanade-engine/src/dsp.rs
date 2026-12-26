@@ -43,7 +43,7 @@ impl Biquad {
         Self { b: [b0 / a0, b1 / a0, b2 / a0], a: [a1 / a0, a2 / a0] }
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn run(&self, state: &mut [f64; 2], x: f32) -> f32 {
         let x = x as f64;
         let y = self.b[0] * x + state[0];
@@ -122,7 +122,7 @@ impl Env {
     pub fn value(&self) -> f32 {
         self.value
     }
-    #[inline]
+    #[inline(always)]
     pub fn next(&mut self, r: &EnvelopeRates) -> f32 {
         match self.stage {
             Stage::Idle => self.value = 0.0,
@@ -170,7 +170,7 @@ impl SvfRates {
 
 impl Svf {
     /// What lies below, around and above the cutoff.
-    #[inline]
+    #[inline(always)]
     pub fn all(&mut self, r: &SvfRates, x: f32) -> [f32; 3] {
         let v3 = x - self.s[1];
         let v1 = r.0 * self.s[0] + r.1 * v3;
@@ -179,7 +179,7 @@ impl Svf {
         if !(self.s[0] + self.s[1]).is_finite() { self.s = [0.0; 2] }
         [v2, v1, x - r.3 * v1 - v2]
     }
-    #[inline]
+    #[inline(always)]
     pub fn low(&mut self, r: &SvfRates, x: f32) -> f32 {
         let v3 = x - self.s[1];
         let v1 = r.0 * self.s[0] + r.1 * v3;
@@ -190,7 +190,7 @@ impl Svf {
 }
 
 /// Base-2 logarithm of a positive number, exact to about seven digits and much faster than the standard one.
-#[inline]
+#[inline(always)]
 #[allow(clippy::approx_constant, clippy::excessive_precision)] // terms of a fitted series
 pub fn log2(x: f32) -> f32 {
     let bits = x.max(1e-20).to_bits();
@@ -202,15 +202,62 @@ pub fn log2(x: f32) -> f32 {
     e as f32 + t * (2.885_390_1 + q * (0.961_796_7 + q * (0.577_078 + q * 0.412_198_6)))
 }
 
+/// A number of at least 0 to a power above 0, as long as what comes out is of an ordinary size.
+#[inline(always)]
+pub fn pow(x: f32, y: f32) -> f32 {
+    if x > 0.0 { exp2(y * log2(x)) } else { 0.0 }
+}
+
 /// Two to the power of `x`, for ordinary sizes.
-#[inline]
+#[inline(always)]
 #[allow(clippy::approx_constant, clippy::excessive_precision)] // terms of a fitted series
 pub fn exp2(x: f32) -> f32 {
     let x = x.clamp(-100.0, 100.0);
-    let whole = (x + if x < 0.0 { -0.5 } else { 0.5 }) as i32;
-    let f = x - whole as f32;
+    let whole = x + ROUND;
+    let f = x - (whole - ROUND);
     let y = 1.0 + f * (0.693_147_2 + f * (0.240_226_5 + f * (0.055_504_11 + f * (0.009_618_13 + f * (0.001_333_36 + f * 0.000_154_035)))));
-    f32::from_bits((y.to_bits() as i32 + (whole << 23)) as u32)
+    y * f32::from_bits((whole.to_bits() << 23).wrapping_add(1.0f32.to_bits()))
+}
+
+/// Added to a small number it rounds it to a whole one, whose lowest bit then says whether that is odd.
+const ROUND: f32 = 12_582_912.0;
+/// Pi in two parts. The first is so short that many of them are still exact.
+const TURN: (f32, f32) = (3.140_625, 9.676_535_9e-4);
+
+/// The sine of what remains beyond whole half turns, turned over after an odd number of them.
+#[inline(always)]
+fn arc(r: f32, odd: f32) -> f32 {
+    let q = r * r;
+    let y = r + r * q * (-0.166_666_55 + q * (8.333_022e-3 + q * (-1.980_741_5e-4 + q * 2.601_903e-6)));
+    f32::from_bits(y.to_bits() ^ (odd.to_bits() << 31))
+}
+/// The sine up to [`FAR`], exact to about seven digits. Rows of it are worked out several at once.
+#[inline(always)]
+pub fn sin(x: f32) -> f32 {
+    let odd = x * std::f32::consts::FRAC_1_PI + ROUND;
+    let n = odd - ROUND;
+    arc((x - n * TURN.0) - n * TURN.1, odd)
+}
+#[inline(always)]
+pub fn cos(x: f32) -> f32 {
+    let odd = x * std::f32::consts::FRAC_1_PI - 0.5 + ROUND;
+    let n = odd - ROUND + 0.5;
+    -arc((x - n * TURN.0) - n * TURN.1, odd)
+}
+/// Beyond this, `sin` and `cos` lose track.
+pub const FAR: f32 = 1e5;
+/// Exact to about six digits, for quiet sounds too.
+#[inline(always)]
+#[allow(clippy::approx_constant, clippy::excessive_precision)] // terms of a fitted series
+pub fn tanh(x: f32) -> f32 {
+    let x = x.clamp(-9.0, 9.0) * 2.885_390_1;
+    let whole = x + ROUND;
+    let f = x - (whole - ROUND);
+    let more = f * (0.693_147_2 + f * (0.240_226_5 + f * (0.055_504_11 + f * (0.009_618_13 + f * (0.001_333_36 + f * 0.000_154_035)))));
+    let two = f32::from_bits((whole.to_bits() << 23).wrapping_add(1.0f32.to_bits()));
+    // One less than e to the power of 2x, without losing what is small.
+    let e = two * more + (two - 1.0);
+    e / (e + 2.0)
 }
 
 /// The moving pitch of a voice, as a factor of its speed. Costs nothing until it moves.
@@ -241,7 +288,7 @@ impl Glide {
         self.now
     }
     /// Moves on by one of the steps that `pace` was made for.
-    #[inline]
+    #[inline(always)]
     pub fn step(&mut self, pace: f32) -> f32 {
         self.fresh = false;
         if self.now != self.goal {
@@ -278,7 +325,7 @@ impl DelayLine {
     pub fn is_empty(&self) -> bool {
         self.data.is_empty()
     }
-    #[inline]
+    #[inline(always)]
     pub fn next(&mut self, x: [f32; 2]) -> [f32; 2] {
         if self.data.is_empty() {
             return x;
@@ -293,7 +340,7 @@ impl DelayLine {
 }
 
 /// A smooth curve through four neighbouring samples; `t` goes from `b` to `c`.
-#[inline]
+#[inline(always)]
 pub fn cubic(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
     let c1 = 0.5 * (c - a);
     let c2 = a - 2.5 * b + 2.0 * c - 0.5 * d;
@@ -307,9 +354,23 @@ mod tests {
     fn quick_maths_is_accurate() {
         for i in -400..400 {
             let x = 2f32.powf(i as f32 * 0.031);
+            for p in [0.3, 1.4, 4.0] { assert!((super::pow(x, p) as f64 / (x as f64).powf(p as f64) - 1.0).abs() < 1e-5, "{x} ^ {p}") }
             assert!((super::log2(x) - x.log2()).abs() < 2e-6 * x.log2().abs().max(1.0), "log2 {x}");
             let y = i as f32 * 0.031;
             assert!((super::exp2(y) / y.exp2() - 1.0).abs() < 1e-6, "exp2 {y}");
         }
+        for i in -200_000..200_000 {
+            let x = i as f32 * 0.000_317;
+            for (now, real) in [(super::sin(x), (x as f64).sin()), (super::cos(x), (x as f64).cos())] { assert!((now as f64 - real).abs() < 2e-7, "{x}: {now} {real}") }
+            let real = (x as f64).tanh();
+            assert!((super::tanh(x) as f64 - real).abs() <= 1e-6 * real.abs(), "tanh {x}");
+        }
+        for i in 0..100_000 {
+            let x = i as f32 * super::FAR * 1e-5;
+            assert!((super::sin(x) as f64 - (x as f64).sin()).abs() < 4e-6 && (super::cos(-x) as f64 - (x as f64).cos()).abs() < 4e-6, "{x}");
+        }
+        assert_eq!(super::pow(0.0, 0.01), 0.0);
+        assert!(super::exp2(f32::NAN).is_nan() && super::sin(f32::NAN).is_nan() && super::tanh(f32::NAN).is_nan());
+        assert_eq!((super::tanh(1e9), super::tanh(-1e9)), (1.0, -1.0));
     }
 }

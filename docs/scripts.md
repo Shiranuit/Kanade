@@ -65,6 +65,7 @@ Every input is a number or a formula. A formula can use the names of parts and k
 | `random` | `hz` | a new value, that many times a second |
 | `envelope` | `attack`, `decay`, `sustain`, `release` | 0 to 1, begins with each note. Each may be a formula, such as `attack = "0.1 - velocity * 0.08"` |
 | `filter` | `shape` (`low`, `high`, `band`), `input`, `hz`, `resonance` | a part of the sound |
+| `ladder` | `input`, `cut`, `resonance` (0 to 1.2), `drive` | the warm, steep filter of the first synthesizers. It whistles when turned up |
 | `delay` | `input`, `seconds`, `feedback`, `damping`, `longest` | an echo, or a string if it is very short |
 | `slow` | `input`, `seconds` | follows without jumps |
 | `level` | `input`, `attack`, `release` | how loud something is |

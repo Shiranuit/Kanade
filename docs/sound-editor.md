@@ -52,7 +52,7 @@ Boxes pasted into another sound keep the wires between them. Wires that came fro
 
 **Recordings**: play one, or cut it into a cloud of tiny grains.
 
-**Change a sound**: filter, the wooden body of an instrument, tone balance (deep, warm, middle, clear, air), vowels, echo.
+**Change a sound**: filter, the warm filter of the first synthesizers, the wooden body of an instrument, tone balance (deep, warm, middle, clear, air), vowels, echo.
 
 **Movement**: an envelope begins with each note. Random values, *Slow* and *Loudness* steer other boxes.
 

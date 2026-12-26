@@ -34,8 +34,8 @@
       {"name": "later", "part": "envelope", "attack": 0.9, "decay": 0.1, "sustain": 1, "release": 0.3},
       {"name": "shape", "part": "envelope", "attack": 0.01, "decay": 0.4, "sustain": 0.85, "release": 0.18},
       {"name": "waves", "part": "stack", "shape": "saw", "hz": "hz * up(sway * later * vibrato / 1200)", "voices": 5, "spread": 11, "width": 0.7},
-      {"name": "left_warm", "part": "extension", "extension": "ladder", "inputs": {"input": "waves.left", "cut": "bright * (0.4 + 0.6 * shape) + hz", "resonance": 0.25, "drive": 1.6}},
-      {"name": "right_warm", "part": "extension", "extension": "ladder", "inputs": {"input": "waves.right", "cut": "bright * (0.4 + 0.6 * shape) + hz", "resonance": 0.25, "drive": 1.6}}
+      {"name": "left_warm", "part": "ladder", "input": "waves.left", "cut": "bright * (0.4 + 0.6 * shape) + hz", "resonance": 0.25, "drive": 1.6},
+      {"name": "right_warm", "part": "ladder", "input": "waves.right", "cut": "bright * (0.4 + 0.6 * shape) + hz", "resonance": 0.25, "drive": 1.6}
     ],
     "out": "(left_warm * shape * (0.5 + 0.5 * velocity)) * 0.66",
     "right": "(right_warm * shape * (0.5 + 0.5 * velocity)) * 0.66"

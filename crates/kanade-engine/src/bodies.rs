@@ -27,14 +27,14 @@ impl Line {
     fn new(n: usize) -> Self {
         Self { data: vec![0.0; n.next_power_of_two()], at: 0 }
     }
-    #[inline]
+    #[inline(always)]
     fn read(&self, back: f32) -> f32 {
         let mask = self.data.len() - 1;
         let k = back as usize;
         let g = |j: usize| self.data[(self.at + mask + 1 - j) & mask];
         cubic(g(k - 1), g(k), g(k + 1), g(k + 2), back - k as f32)
     }
-    #[inline]
+    #[inline(always)]
     fn write(&mut self, x: f32) {
         self.data[self.at] = if x.is_finite() { x.clamp(-16.0, 16.0) } else { 0.0 };
         self.at = (self.at + 1) & (self.data.len() - 1);
@@ -61,29 +61,40 @@ pub struct StringBody {
     still: f32,
     /// Where the pitch stood at the end of the last piece.
     back: f32,
+    /// Rate, pitch, ring, brightness and stiffness as they were last, and what follows from them.
+    set: [f32; 5],
+    way: [f32; 4],
 }
 
 impl StringBody {
     pub fn new(rate: f32) -> Self {
-        Self { line: Line::new((rate / LOWEST) as usize + 8), pluck: Line::new((rate / LOWEST * 0.5) as usize + 8), low: 0.0, stiff: [[0.0; 2]; 4], still: 0.0, back: 0.0 }
+        Self { line: Line::new((rate / LOWEST) as usize + 8), pluck: Line::new((rate / LOWEST * 0.5) as usize + 8), low: 0.0, stiff: [[0.0; 2]; 4], still: 0.0, back: 0.0, set: [f32::NAN; 5], way: [0.0; 4] }
     }
     pub fn start(&mut self) {
         self.line.clear();
         self.pluck.clear();
         (self.low, self.stiff, self.still, self.back) = (0.0, [[0.0; 2]; 4], 0.0, 0.0);
     }
+    /// How dark and how stiff it is, how long, and how much it keeps with each round.
+    fn ways(&self, [rate, hz, ring, bright, stiff]: [f32; 5], w: f32) -> [f32; 4] {
+        // High strings would lose everything to the same darkening, so it follows the pitch a little.
+        let dark = (0.72 * (1.0 - bright.clamp(0.0, 1.0)).powf(1.5) * (440.0 / hz).powf(0.35).min(1.6)).clamp(0.0, 0.93);
+        let a = -0.72 * stiff.clamp(0.0, 1.0).sqrt() * (330.0 / hz).sqrt().min(1.0);
+        let slower = if a == 0.0 { 0.0 } else { 4.0 * (1.0 - 2.0 * (a * w.sin()).atan2(1.0 + a * w.cos()) / w) };
+        let goal = (rate / hz - lag(dark, w) - slower + 0.02f32.atan() / w).clamp(3.0, self.line.most());
+        let keep = (0.001f32.powf(1.0 / (hz * ring.max(0.02))) / passes(dark, w) / 0.02f32.atan().cos()).min(1.3);
+        // Above 1 only to make up for what the darkening takes away at the pitch itself. Nothing below can ring.
+        [dark, a, goal, keep]
+    }
+    #[inline(always)]
     pub fn run(&mut self, [x, hz, ring, bright, stiff, at]: [&Row; 6], out: &mut [f32], rate: f32) {
         let n = out.len();
         let at = at[0].clamp(0.0, 0.5);
         let hz = hz[n - 1].clamp(LOWEST, rate * 0.2);
         let w = TAU * hz / rate;
-        // High strings would lose everything to the same darkening, so it follows the pitch a little.
-        let dark = (0.72 * (1.0 - bright[0].clamp(0.0, 1.0)).powf(1.5) * (440.0 / hz).powf(0.35).min(1.6)).clamp(0.0, 0.93);
-        let a = -0.72 * stiff[0].clamp(0.0, 1.0).sqrt() * (330.0 / hz).sqrt().min(1.0);
-        let slower = if a == 0.0 { 0.0 } else { 4.0 * (1.0 - 2.0 * (a * w.sin()).atan2(1.0 + a * w.cos()) / w) };
-        let goal = (rate / hz - lag(dark, w) - slower + 0.02f32.atan() / w).clamp(3.0, self.line.most());
-        let keep = (0.001f32.powf(1.0 / (hz * ring[0].max(0.02))) / passes(dark, w) / 0.02f32.atan().cos()).min(1.3);
-        // Above 1 only to make up for what the darkening takes away at the pitch itself. Nothing below can ring.
+        let set = [rate, hz, ring[0], bright[0], stiff[0]];
+        if self.set != set { (self.set, self.way) = (set, self.ways(set, w)) }
+        let [dark, a, goal, keep] = self.way;
         if self.back == 0.0 { self.back = goal }
         let step = (goal - self.back) / n as f32;
         for i in 0..n {
@@ -128,12 +139,12 @@ impl Ear {
     fn new() -> Self {
         Self { turn: 0.0, low: [[0.0; 2]; 2], before: None, fit: 1.0, rounds: 0.0 }
     }
-    #[inline]
+    #[inline(always)]
     fn hear(&mut self, x: f32, hz: f32, rate: f32) {
         let step = hz / rate;
         // About three rounds long, so that only what is near the pitch counts.
         let p = step * 0.45;
-        let (sin, cos) = (self.turn * TAU).sin_cos();
+        let (sin, cos) = (crate::dsp::sin(self.turn * TAU), crate::dsp::cos(self.turn * TAU));
         for (l, v) in self.low.iter_mut().zip([x * cos, -x * sin]) {
             l[0] += (v - l[0]) * p;
             l[1] += (l[0] - l[1]) * p;
@@ -173,6 +184,7 @@ impl BowBody {
         self.bridge.clear();
         (self.low, self.body, self.ear) = (0.0, [0.0; 4], Ear::new());
     }
+    #[inline(always)]
     pub fn run(&mut self, [hz, speed, force, bright]: [&Row; 4], out: &mut [f32], rate: f32, noise: &mut u32) {
         const AT: f32 = 0.127;
         let n = out.len();
@@ -226,6 +238,7 @@ impl PipeBody {
         self.jet.clear();
         (self.low, self.dc, self.out, self.ear) = (0.0, [0.0; 2], 0.0, Ear::new());
     }
+    #[inline(always)]
     pub fn run(&mut self, closed: bool, [hz, breath, bright, air]: [&Row; 4], out: &mut [f32], rate: f32, seed: &mut u32) {
         let n = out.len();
         let f = hz[n - 1].clamp(LOWEST * 2.0, rate * 0.1);
@@ -281,7 +294,7 @@ struct Mode {
     im: f32,
 }
 impl Mode {
-    #[inline]
+    #[inline(always)]
     fn step(&mut self, x: f32, c: f32, s: f32) -> f32 {
         let re = self.re * c - self.im * s + x;
         self.im = self.re * s + self.im * c;
@@ -306,28 +319,38 @@ fn modes(shape: Shape) -> &'static [(f32, f32, f32)] {
 }
 
 #[derive(Clone)]
-pub struct MetalBody([Mode; 16]);
+pub struct MetalBody {
+    modes: [Mode; 16],
+    /// Rate, pitch, ring and brightness as they were last, and what follows from them for each mode: turn and strength.
+    set: [f32; 4],
+    ways: [[f32; 3]; 16],
+}
 
 impl MetalBody {
     pub fn new() -> Self {
-        Self([Mode::default(); 16])
+        Self { modes: [Mode::default(); 16], set: [f32::NAN; 4], ways: [[0.0; 3]; 16] }
     }
     pub fn start(&mut self) {
-        self.0 = [Mode::default(); 16];
+        self.modes = [Mode::default(); 16];
     }
+    #[inline(always)]
     pub fn run(&mut self, shape: Shape, [x, hz, ring, bright]: [&Row; 4], out: &mut [f32], rate: f32) {
         out.fill(0.0);
         let n = out.len();
         let (hz, ring, bright) = (hz[n - 1].clamp(5.0, rate * 0.45), ring[0].max(0.01), bright[0].clamp(0.0, 1.0));
-        for (m, &(at, loud, long)) in self.0.iter_mut().zip(modes(shape)) {
-            let f = hz * at;
-            if f > rate * 0.45 { *m = Mode::default(); continue }
-            // Dull things lose their high partials first.
-            let long = ring * long.powf(1.6 - 1.2 * bright);
-            let keep = (-6.9 / (long * rate)).exp();
-            let (s, c) = (TAU * f / rate).sin_cos();
-            let g = 0.11 * loud * at.max(1.0).powf(1.1 * bright - 0.9);
-            for i in 0..n { out[i] += m.step(x[i] * g, c * keep, s * keep) }
+        if self.set != [rate, hz, ring, bright] {
+            self.set = [rate, hz, ring, bright];
+            for (way, &(at, loud, long)) in self.ways.iter_mut().zip(modes(shape)) {
+                // Dull things lose their high partials first.
+                let long = ring * long.powf(1.6 - 1.2 * bright);
+                let keep = (-6.9 / (long * rate)).exp();
+                let (s, c) = (TAU * (hz * at) / rate).sin_cos();
+                *way = [c * keep, s * keep, 0.11 * loud * at.max(1.0).powf(1.1 * bright - 0.9)];
+            }
+        }
+        for ((m, &[c, s, g]), &(at, ..)) in self.modes.iter_mut().zip(&self.ways).zip(modes(shape)) {
+            if hz * at > rate * 0.45 { *m = Mode::default(); continue }
+            for i in 0..n { out[i] += m.step(x[i] * g, c, s) }
             if !(m.re + m.im).is_finite() { *m = Mode::default() }
         }
     }
@@ -345,6 +368,9 @@ pub struct WoodBody {
     bare: f32,
     re: [f32; PEAKS],
     im: [f32; PEAKS],
+    /// Rate and size as they were last, and what follows from them for each resonance: its turn and strength.
+    set: [f32; 2],
+    ways: [[f32; PEAKS]; 3],
 }
 
 impl WoodBody {
@@ -369,21 +395,26 @@ impl WoodBody {
             // Half of them push the other way, which leaves gaps between.
             *p = (f, if i % 2 == 0 { g } else { -g }, sharp * (1.0 + 0.4 * any()));
         }
-        Self { peaks, bare, re: [0.0; PEAKS], im: [0.0; PEAKS] }
+        Self { peaks, bare, re: [0.0; PEAKS], im: [0.0; PEAKS], set: [f32::NAN; 2], ways: [[0.0; PEAKS]; 3] }
     }
     pub fn start(&mut self) {
         (self.re, self.im) = ([0.0; PEAKS], [0.0; PEAKS]);
     }
+    #[inline(always)]
     pub fn run(&mut self, [x, size]: [&Row; 2], out: &mut [f32], rate: f32) {
         let size = size[0].clamp(0.25, 4.0);
-        let (mut c, mut s, mut g) = ([0.0f32; PEAKS], [0.0f32; PEAKS], [0.0f32; PEAKS]);
-        for (i, &(f, loud, sharp)) in self.peaks.iter().enumerate() {
-            let f = f / size;
-            if f > rate * 0.45 { continue }
-            let keep = (-std::f32::consts::PI * f / sharp / rate).exp();
-            let (sin, cos) = (TAU * f / rate).sin_cos();
-            (c[i], s[i], g[i]) = (cos * keep, sin * keep, loud * (1.0 - keep) * 2.0);
+        if self.set != [rate, size] {
+            (self.set, self.ways) = ([rate, size], [[0.0; PEAKS]; 3]);
+            let [c, s, g] = &mut self.ways;
+            for (i, &(f, loud, sharp)) in self.peaks.iter().enumerate() {
+                let f = f / size;
+                if f > rate * 0.45 { continue }
+                let keep = (-std::f32::consts::PI * f / sharp / rate).exp();
+                let (sin, cos) = (TAU * f / rate).sin_cos();
+                (c[i], s[i], g[i]) = (cos * keep, sin * keep, loud * (1.0 - keep) * 2.0);
+            }
         }
+        let [c, s, g] = &self.ways;
         for (o, &x) in out.iter_mut().zip(x.iter()) {
             let mut sum = [0.0f32; 8];
             for i in 0..PEAKS {
@@ -407,6 +438,7 @@ pub struct ToneBody {
 }
 
 impl ToneBody {
+    #[inline(always)]
     pub fn run(&mut self, [x, deep, warm, middle, clear, air]: [&Row; 6], out: &mut [f32], rate: f32) {
         let set = [deep[0], warm[0], middle[0], clear[0], air[0]].map(|v| if v.is_finite() { v.clamp(-30.0, 30.0) } else { 0.0 });
         if self.set != Some(set) {
@@ -423,6 +455,40 @@ impl ToneBody {
     }
 }
 
+/// The filter of the first synthesizers: four steps in a row, with what comes out fed back to the front.
+#[derive(Clone)]
+pub struct LadderBody {
+    steps: [f32; 4],
+    /// Where it cut last, and how far each step goes.
+    set: (f32, f32),
+}
+
+impl LadderBody {
+    pub fn new() -> Self {
+        Self { steps: [0.0; 4], set: (f32::NAN, 0.0) }
+    }
+    pub fn start(&mut self) {
+        *self = Self::new();
+    }
+    #[inline(always)]
+    pub fn run(&mut self, [x, cut, resonance, drive]: [&Row; 4], out: &mut [f32], rate: f32) {
+        for (i, o) in out.iter_mut().enumerate() {
+            if self.set.0 != cut[i] { self.set = (cut[i], 1.0 - (-std::f32::consts::PI * cut[i].clamp(10.0, rate * 0.4) / rate).exp()) }
+            let back = 4.0 * resonance[i].clamp(0.0, 1.2);
+            // Two half steps, so that it stays steady at high cuts.
+            for _ in 0..2 {
+                let mut x = crate::dsp::tanh(x[i] * drive[i] - back * self.steps[3]);
+                for s in &mut self.steps {
+                    *s += self.set.1 * (x - *s);
+                    x = *s;
+                }
+            }
+            *o = self.steps[3];
+        }
+        if !self.steps.iter().all(|s| s.is_finite()) { self.start() }
+    }
+}
+
 /// How a mouth stands for a, e, i, o and u: where it rings, how strongly (dB) and how widely (Hz).
 const MOUTH: [[(f32, f32, f32); 5]; 5] = [
     [(650.0, 0.0, 80.0), (1080.0, -6.0, 90.0), (2650.0, -7.0, 120.0), (2900.0, -8.0, 130.0), (3250.0, -22.0, 140.0)],
@@ -433,29 +499,38 @@ const MOUTH: [[(f32, f32, f32); 5]; 5] = [
 ];
 
 #[derive(Clone, Default)]
-pub struct VowelBody([Mode; 5]);
+pub struct VowelBody {
+    modes: [Mode; 5],
+    /// Rate, place and size as they were last, and what follows from them for each region: its turn and strength.
+    set: Option<[f32; 3]>,
+    ways: [[f32; 3]; 5],
+}
 
 impl VowelBody {
     pub fn start(&mut self) {
-        self.0 = Default::default();
+        self.modes = Default::default();
     }
+    #[inline(always)]
     pub fn run(&mut self, [x, place, size]: [&Row; 3], out: &mut [f32], rate: f32) {
         out.fill(0.0);
-        let at = place[0].clamp(0.0, 4.0);
-        let k = (at as usize).min(3);
-        let t = at - k as f32;
-        let size = size[0].clamp(0.4, 2.5);
-        for (j, m) in self.0.iter_mut().enumerate() {
-            let (a, b) = (MOUTH[k][j], MOUTH[k + 1][j]);
-            let mid = |a: f32, b: f32| a + (b - a) * t;
-            // Pitches move evenly to the ear.
-            let f = (a.0.ln() + (b.0.ln() - a.0.ln()) * t).exp() * size;
-            let wide = mid(a.2, b.2) * size * 1.3;
-            let keep = (-std::f32::consts::PI * wide / rate).exp();
-            let (s, c) = (TAU * f.min(rate * 0.45) / rate).sin_cos();
-            // The ends of high notes would fall between the narrow peaks, hence a little more than nature gives.
-            let g = crate::gain(mid(a.1, b.1) * 0.75) * (1.0 - keep) * 5.0;
-            for i in 0..out.len() { out[i] += m.step(x[i] * g, c * keep, s * keep) }
+        let (at, size) = (place[0].clamp(0.0, 4.0), size[0].clamp(0.4, 2.5));
+        if self.set != Some([rate, at, size]) {
+            self.set = Some([rate, at, size]);
+            let k = (at as usize).min(3);
+            let t = at - k as f32;
+            for (way, (a, b)) in self.ways.iter_mut().zip(MOUTH[k].iter().zip(&MOUTH[k + 1])) {
+                let mid = |a: f32, b: f32| a + (b - a) * t;
+                // Pitches move evenly to the ear.
+                let f = (a.0.ln() + (b.0.ln() - a.0.ln()) * t).exp() * size;
+                let wide = mid(a.2, b.2) * size * 1.3;
+                let keep = (-std::f32::consts::PI * wide / rate).exp();
+                let (s, c) = (TAU * f.min(rate * 0.45) / rate).sin_cos();
+                // The ends of high notes would fall between the narrow peaks, hence a little more than nature gives.
+                *way = [c * keep, s * keep, crate::gain(mid(a.1, b.1) * 0.75) * (1.0 - keep) * 5.0];
+            }
+        }
+        for (m, &[c, s, g]) in self.modes.iter_mut().zip(&self.ways) {
+            for i in 0..out.len() { out[i] += m.step(x[i] * g, c, s) }
             if !(m.re + m.im).is_finite() { *m = Mode::default() }
         }
     }

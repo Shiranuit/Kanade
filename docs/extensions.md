@@ -1,13 +1,12 @@
 # Extensions
 
-An extension is a small [WebAssembly](https://webassembly.org) program that adds to Kanade. It can bring a box for the [sound editor](sound-editor.md), a panel in the window, a page in the settings, or all of these. Four come with Kanade:
+An extension is a small [WebAssembly](https://webassembly.org) program that adds to Kanade. It can bring a box for the [sound editor](sound-editor.md), a panel in the window, a page in the settings, or all of these. Three come with Kanade:
 
 | | |
 |---|---|
 | Sound finder | finds free sounds and whole sampled instruments, lets you hear them, and adds them to the browser with their makers and licences |
 | Free instruments | fetches the newest versions of free, open-source instruments and effects |
 | `fold` | a box that folds waves, for metallic overtones |
-| `ladder` | a box: a warm filter like those of the first synthesizers |
 
 **Install** more under *Settings > Extensions*, or let an assistant do it. Panels are in the *View* menu. Songs carry the boxes they use, so they sound the same on another computer.
 

@@ -220,6 +220,17 @@ fn bessel(x: f32) -> f32 {
     (1..20).fold((1.0, 1.0), |(sum, term): (f32, f32), k| { let t = term * (x / 2.0 / k as f32).powi(2); (sum + t, t) }).0
 }
 
+/// One place further in a ring of `size`. Dividing for the rest would take many times as long.
+#[inline(always)]
+fn next(at: usize, size: usize) -> usize {
+    if at + 1 == size { 0 } else { at + 1 }
+}
+/// `by` places back in a ring, at most once around.
+#[inline(always)]
+fn back(at: usize, by: usize, size: usize) -> usize {
+    if at >= by { at - by } else { at + size - by }
+}
+
 struct Allpass {
     data: Vec<f32>,
     at: usize,
@@ -231,7 +242,7 @@ impl Allpass {
         let old = self.data[self.at];
         let v = x + old * 0.62;
         self.data[self.at] = v;
-        self.at = (self.at + 1) % self.data.len();
+        self.at = next(self.at, self.data.len());
         old - v * 0.62
     }
 }
@@ -286,8 +297,8 @@ impl Unit for Reverb {
         for (l, r) in l.iter_mut().zip(r) {
             self.before[self.before_at] = [*l, *r];
             let n = self.before.len();
-            let mut x = self.before[(self.before_at + n - self.predelay) % n];
-            self.before_at = (self.before_at + 1) % n;
+            let mut x = self.before[back(self.before_at, self.predelay, n)];
+            self.before_at = next(self.before_at, n);
             for (side, x) in x.iter_mut().enumerate() {
                 if let Some(f) = &self.low_cut {
                     *x = f.run(&mut self.cut[side], *x);
@@ -298,14 +309,13 @@ impl Unit for Reverb {
             }
             // The lines drift slowly in length, which keeps the tail from ringing.
             self.phase = (self.phase + 0.7 / self.rate).fract();
-            let mut out = [0.0f32; 8];
+            let (mut out, mut long) = ([0.0f32; 8], self.lengths);
+            for (i, l) in long.iter_mut().enumerate() { *l += 6.0 * crate::dsp::sin(TAU * (self.phase + i as f32 / 8.0)) }
             for i in 0..8 {
-                let wobble = 6.0 * (TAU * (self.phase + i as f32 / 8.0)).sin();
-                let back = self.lengths[i] + wobble;
-                let whole = back as usize;
-                let t = back - whole as f32;
-                let a = self.lines[i][(self.write + size - whole) % size];
-                let b = self.lines[i][(self.write + size - whole - 1) % size];
+                let whole = long[i] as usize;
+                let t = long[i] - whole as f32;
+                let a = self.lines[i][back(self.write, whole, size)];
+                let b = self.lines[i][back(self.write, whole + 1, size)];
                 self.dull[i] += (a + (b - a) * t - self.dull[i]) * self.damp;
                 out[i] = self.dull[i] * self.feedback[i];
             }
@@ -313,7 +323,7 @@ impl Unit for Reverb {
             for i in 0..8 {
                 self.lines[i][self.write] = x[i % 2] * 0.5 + out[i] - shared;
             }
-            self.write = (self.write + 1) % size;
+            self.write = next(self.write, size);
             let a = out[0] - out[2] + out[4] - out[6] + 0.3 * (out[1] - out[5]);
             let b = out[1] - out[3] + out[5] - out[7] + 0.3 * (out[0] - out[4]);
             let (mid, side) = ((a + b) * 0.5, (a - b) * 0.5 * self.width);

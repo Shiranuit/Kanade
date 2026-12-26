@@ -181,6 +181,25 @@ fn a_room_a_tone_and_a_hand_that_wanders() {
 }
 
 #[test]
+fn the_warm_filter_cuts_and_whistles() {
+    let through = |hz: f32, resonance: f32, tone: &str| {
+        let p = patch(json!({ "parts": [{ "name": "tone", "part": "wave", "shape": "sine", "hz": hz }, { "name": "warm", "part": "ladder", "input": tone, "cut": 800, "resonance": resonance }], "out": "warm" }));
+        let mut u = unit(&p);
+        on(&mut u, 60);
+        run(&mut u, 0.5)
+    };
+    let (low, high) = (loud(&through(100.0, 0.0, "tone * 0.2")), loud(&through(6400.0, 0.0, "tone * 0.2")));
+    // Three octaves above the cut, four steps of 6 dB each.
+    assert!(high < low / 500.0, "{low} {high}");
+    // Turned up, a click is enough to make it sing by itself.
+    let own = through(100.0, 1.2, "(time < 0.002) * 0.5");
+    let (early, late) = (loud(&own[own.len() / 4..own.len() / 2]), loud(&own[own.len() * 3 / 4..]));
+    assert!(early > 0.01 && (late / early - 1.0).abs() < 0.05, "{early} {late}");
+    let dies = through(100.0, 0.8, "(time < 0.002) * 0.5");
+    assert!(loud(&dies[dies.len() * 3 / 4..]) < 1e-4);
+}
+
+#[test]
 fn a_string_is_plucked_somewhere() {
     // Plucked in the middle, the second overtone has nowhere to move; at a third, the third.
     let level = |at: f32, times: f32| {

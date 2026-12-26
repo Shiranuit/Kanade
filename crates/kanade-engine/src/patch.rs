@@ -4,10 +4,10 @@ use std::f32::consts::{FRAC_PI_4, TAU};
 use std::sync::Arc;
 
 use kanade_core::patch::{KNOBS, MOST_KNOBS, One, PartKind, Pass, Patch, Pipe, Program, Room, Step, Two};
-use kanade_core::{EffectKind, Instrument, Result, extension};
+use kanade_core::{EffectKind, Instrument, Result, Wave, extension};
 
-use crate::bodies::{BowBody, MetalBody, PipeBody, StringBody, ToneBody, VowelBody, WoodBody};
-use crate::dsp::{Env, EnvelopeRates, Glide, Svf, SvfRates, cubic, exp2, pace};
+use crate::bodies::{BowBody, LadderBody, MetalBody, PipeBody, StringBody, ToneBody, VowelBody, WoodBody};
+use crate::dsp::{self, Env, EnvelopeRates, FAR, Glide, Svf, SvfRates, cubic, exp2, pace};
 use crate::extension::Runner;
 use crate::instruments::{loudness, wave};
 use crate::sample::Sample;
@@ -45,6 +45,7 @@ enum State {
     Tone(Box<ToneBody>),
     Drift { phase: f32, from: f32, to: f32, seed: u32 },
     Vowel(VowelBody),
+    Ladder(LadderBody),
 }
 
 /// Pieces of a recording that sound at once.
@@ -133,6 +134,10 @@ impl Around {
 pub struct PatchUnit {
     patch: Patch,
     program: Program,
+    /// Which parts are heard.
+    used: Vec<bool>,
+    /// Can the processor work out eight numbers at once?
+    wide: bool,
     fixed: Vec<Fixed>,
     rows: Vec<Row>,
     /// Where the knobs stand, and where they are going.
@@ -152,7 +157,7 @@ pub struct PatchUnit {
     pub problems: Vec<String>,
 }
 
-#[inline]
+#[inline(always)]
 pub(crate) fn noise(seed: &mut u32) -> f32 {
     *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
     *seed as i32 as f32 / i32::MAX as f32
@@ -201,14 +206,21 @@ impl PatchUnit {
                 PartKind::Tone { .. } => State::Tone(Box::default()),
                 PartKind::Drift { .. } => State::Drift { phase: 1.0, from: 0.0, to: 0.0, seed },
                 PartKind::Vowel { .. } => State::Vowel(VowelBody::default()),
+                PartKind::Ladder { .. } => State::Ladder(LadderBody::new()),
             }
         }).collect::<Vec<_>>();
         let voices = (0..many).map(|i| Voice { state: state(i), id: 0, pitch: 60, velocity: 0.0, bend: Glide::default(), held: effect, active: effect, age: 0, free: 0, quiet: 0, time: 0.0, fade: 1.0 }).collect();
         let mut rows = vec![[0.0; PIECE]; program.registers];
         for (r, x) in &program.fixed { rows[*r] = [*x; PIECE] }
+        let mut used = vec![false; patch.parts.len()];
+        for i in program.used() { used[i] = true }
+        #[cfg(target_arch = "x86_64")]
+        let wide = is_x86_feature_detected!("avx2");
+        #[cfg(not(target_arch = "x86_64"))]
+        let wide = false;
         let mut knobs = [(0.0, 0.0); MOST_KNOBS];
         for (k, n) in knobs.iter_mut().zip(&patch.knobs) { *k = (n.value, n.value) }
-        Ok(Self { room: patch.room.filter(|_| !effect).and_then(|r| Around::new(r, rate)), shaped: patch.has_envelope(), patch: patch.clone(), moving: Vec::with_capacity(program.fixed.len()), program, fixed, rows, knobs, runners, voices, queue: Queue::default(), clock: 0, rate, effect, scope, problems })
+        Ok(Self { room: patch.room.filter(|_| !effect).and_then(|r| Around::new(r, rate)), shaped: patch.has_envelope(), patch: patch.clone(), moving: Vec::with_capacity(program.fixed.len()), program, used, wide, fixed, rows, knobs, runners, voices, queue: Queue::default(), clock: 0, rate, effect, scope, problems })
     }
 
     /// Goes on where another one is, so that notes sound through a change. What the other one had is left with it.
@@ -282,6 +294,7 @@ impl PatchUnit {
                         // Each note wanders from another place.
                         State::Drift { phase, from, to, seed } => (*phase, *from, *to) = ((noise(seed) + 1.0) * 0.5, noise(seed), noise(seed)),
                         State::Vowel(b) => b.start(),
+                        State::Ladder(b) => b.start(),
                         // Waves of a stack go on from anywhere, so no two notes begin alike.
                         State::Nothing | State::Noise(_) | State::Stack(_) => {}
                     }
@@ -298,6 +311,7 @@ impl PatchUnit {
     }
 
     /// Works out one voice for up to a piece. `sound` holds what comes in for effects.
+    #[inline(always)]
     fn piece(&mut self, v: usize, l: &mut [f32], r: &mut [f32], from: usize, context: &Context) {
         let n = l.len();
         let voice = &mut self.voices[v];
@@ -328,35 +342,40 @@ impl PatchUnit {
         rows[8] = [context.bpm as f32; PIECE];
         voice.time += n as f32 / rate;
 
-        for s in &self.program.steps {
+        // What nobody hears is only worked out while somebody looks.
+        let heard = if self.scope.wanted() { self.program.steps.len() } else { self.program.heard };
+        // Each step writes behind everything it reads. Plain ones always go through the whole row, which is quicker than counting.
+        for s in &self.program.steps[..heard] {
             match *s {
                 Step::One(f, a, o) => {
-                    let a = rows[a];
-                    let o = &mut rows[o][..n];
-                    macro_rules! each { ($f:expr) => { for i in 0..n { o[i] = $f(a[i]) } } }
+                    let (before, after) = rows.split_at_mut(o);
+                    let (a, o) = (&before[a], &mut after[0]);
+                    macro_rules! each { ($f:expr) => { for i in 0..PIECE { o[i] = $f(a[i]) } } }
                     match f {
                         One::Minus => each!(|x: f32| -x),
-                        One::Sin => each!(f32::sin),
-                        One::Cos => each!(f32::cos),
-                        One::Tanh => each!(f32::tanh),
+                        One::Sin => if a.iter().all(|x| x.abs() < FAR) { each!(dsp::sin) } else { each!(f32::sin) },
+                        One::Cos => if a.iter().all(|x| x.abs() < FAR) { each!(dsp::cos) } else { each!(f32::cos) },
+                        One::Tanh => each!(dsp::tanh),
                         One::Abs => each!(f32::abs),
                         One::Sqrt => each!(|x: f32| x.max(0.0).sqrt()),
                         One::Floor => each!(f32::floor),
                         One::Fract => each!(|x: f32| x - x.floor()),
-                        One::Db => each!(|x: f32| crate::dsp::exp2(x * 0.166_096_4)),
-                        One::Up => each!(crate::dsp::exp2),
-                        One::Note => each!(|x: f32| 440.0 * crate::dsp::exp2((x - 69.0) / 12.0)),
+                        One::Db => each!(|x: f32| exp2(x * 0.166_096_4)),
+                        One::Up => each!(exp2),
+                        One::Note => each!(|x: f32| 440.0 * exp2((x - 69.0) / 12.0)),
                     }
                 }
                 Step::Two(f, a, b, o) => {
-                    let (a, b) = (rows[a], rows[b]);
-                    let o = &mut rows[o][..n];
-                    macro_rules! each { ($f:expr) => { for i in 0..n { o[i] = $f(a[i], b[i]) } } }
+                    let (before, after) = rows.split_at_mut(o);
+                    let (a, b, o) = (&before[a], &before[b], &mut after[0]);
+                    macro_rules! each { ($f:expr) => { for i in 0..PIECE { o[i] = $f(a[i], b[i]) } } }
                     match f {
                         Two::Add => each!(|x, y| x + y),
                         Two::Sub => each!(|x, y| x - y),
                         Two::Mul => each!(|x, y| x * y),
                         Two::Div => each!(|x, y: f32| if y.abs() < 1e-9 { 0.0 } else { x / y }),
+                        Two::Pow if b.iter().all(|y| *y == 2.0) => each!(|x, _| x * x),
+                        Two::Pow if a.iter().zip(b).all(|(x, y)| (0.0..1e7).contains(x) && *y > 0.0 && *y <= 4.0) => each!(dsp::pow),
                         Two::Pow => each!(|x: f32, y: f32| { let z = x.powf(y); if z.is_finite() { z } else { 0.0 } }),
                         Two::Min => each!(f32::min),
                         Two::Max => each!(f32::max),
@@ -366,33 +385,47 @@ impl PatchUnit {
                 }
                 Step::Part(p, input, o) => {
                     let kind = &self.patch.parts[p].kind;
+                    let (before, after) = rows.split_at_mut(o);
                     if let Fixed::Runner(k) = self.fixed[p] {
                         let mut out = [[0.0; PIECE]; 3];
-                        self.runners[k].run(v, &std::array::from_fn(|i| &rows[input[i]]), &mut out, n);
-                        rows[o] = out[0];
-                        if kind.stereo() { (rows[o + 1], rows[o + 2]) = (out[1], out[2]) }
+                        self.runners[k].run(v, &std::array::from_fn(|i| &before[input[i]]), &mut out, n);
+                        after[0] = out[0];
+                        if kind.stereo() { (after[1], after[2]) = (out[1], out[2]) }
                         continue;
                     }
-                    let [a, b, c, d, e, f, ..] = input.map(|r| rows[r]);
+                    let [a, b, c, d, e, f, ..] = input.map(|r| &before[r]);
                     if let State::Stack(_) | State::Recording(_) | State::Grains(_) = voice.state[p] {
-                        let mut out = [[0.0; PIECE]; 2];
-                        let [left, right] = &mut out;
+                        let [both, left, right, ..] = after else { continue };
+                        (*left, *right) = ([0.0; PIECE], [0.0; PIECE]);
                         match (&mut voice.state[p], kind, &self.fixed[p]) {
-                            (State::Stack(at), PartKind::Stack { shape, .. }, Fixed::Stack(places)) => for (at, (off, side)) in at.iter_mut().zip(&**places) {
-                                if side[0] + side[1] == 0.0 { continue }
-                                let apart = exp2(b[0].clamp(0.0, 1200.0) * off / 1200.0) / rate;
-                                let wide = c[0].clamp(0.0, 1.0);
-                                let middle = ((side[0] * side[0] + side[1] * side[1]) * 0.5).sqrt();
-                                let (gl, gr) = (middle + (side[0] - middle) * wide, middle + (side[1] - middle) * wide);
-                                for i in 0..n {
-                                    let step = a[i] * apart;
-                                    let y = wave(*shape, *at, step.abs().max(1e-7));
-                                    left[i] += y * gl;
-                                    right[i] += y * gr;
-                                    *at += step;
-                                    *at -= at.floor();
+                            (State::Stack(at), PartKind::Stack { shape, .. }, Fixed::Stack(places)) => {
+                                let (spread, wide) = (b[0].clamp(0.0, 1200.0), c[0].clamp(0.0, 1.0));
+                                let (mut apart, mut gl, mut gr) = ([0.0f32; 16], [0.0f32; 16], [0.0f32; 16]);
+                                for (k, (off, side)) in places.iter().enumerate() {
+                                    apart[k] = exp2(spread * off / 1200.0) / rate;
+                                    let middle = ((side[0] * side[0] + side[1] * side[1]) * 0.5).sqrt();
+                                    (gl[k], gr[k]) = (middle + (side[0] - middle) * wide, middle + (side[1] - middle) * wide);
                                 }
-                            },
+                                // All waves of the stack at once: those that are not there are silent.
+                                macro_rules! all { ($shape:expr) => { for i in 0..n {
+                                    let mut y = [0.0f32; 16];
+                                    for k in 0..16 {
+                                        let step = a[i] * apart[k];
+                                        y[k] = wave($shape, at[k], step.abs().max(1e-7));
+                                        let on = at[k] + step;
+                                        at[k] = on - on.floor();
+                                    }
+                                    let (mut l, mut r) = ([0.0f32; 8], [0.0f32; 8]);
+                                    for k in 0..16 { l[k % 8] += y[k] * gl[k]; r[k % 8] += y[k] * gr[k] }
+                                    (left[i], right[i]) = (l.iter().sum(), r.iter().sum());
+                                } } }
+                                match shape {
+                                    Wave::Sine => all!(Wave::Sine),
+                                    Wave::Triangle => all!(Wave::Triangle),
+                                    Wave::Saw => all!(Wave::Saw),
+                                    Wave::Square => all!(Wave::Square),
+                                }
+                            }
                             (State::Recording(at), PartKind::Recording { again, .. }, Fixed::Sample(s)) => {
                                 let len = s.len();
                                 for i in 0..n {
@@ -438,31 +471,35 @@ impl PatchUnit {
                             }
                             _ => {}
                         }
-                        for i in 0..n { rows[o][i] = (left[i] + right[i]) * 0.5 }
-                        (rows[o + 1], rows[o + 2]) = (*left, *right);
+                        for i in 0..PIECE { both[i] = (left[i] + right[i]) * 0.5 }
                         continue;
                     }
-                    let o = &mut rows[o][..n];
+                    let o = &mut after[0][..n];
                     match (&mut voice.state[p], kind, &self.fixed[p]) {
-                        (State::Phase(at), _, Fixed::Waves(w)) => for i in 0..n {
-                            let step = a[i] / rate;
-                            o[i] = w.at(b[i], *at, step.abs());
-                            *at += step;
-                            *at -= at.floor();
-                        },
-                        (State::String(s), ..) => s.run([&a, &b, &c, &d, &e, &f], o, rate),
-                        (State::Bow(s, seed), ..) => s.run([&a, &b, &c, &d], o, rate, seed),
-                        (State::Pipe(s, seed), PartKind::Pipe { shape, .. }, _) => s.run(*shape == Pipe::Closed, [&a, &b, &c, &d], o, rate, seed),
-                        (State::Metal(s), PartKind::Metal { shape, .. }, _) => s.run(*shape, [&a, &b, &c, &d], o, rate),
-                        (State::Wood(s), ..) => s.run([&a, &b], o, rate),
-                        (State::Tone(s), ..) => s.run([&a, &b, &c, &d, &e, &f], o, rate),
+                        (State::Phase(at), _, Fixed::Waves(w)) => {
+                            let mut last = (f32::NAN, 0);
+                            for i in 0..n {
+                                let step = a[i] / rate;
+                                if step != last.0 { last = (step, Waves::level(step.abs())) }
+                                o[i] = w.at(b[i], *at, last.1);
+                                *at += step;
+                                *at -= at.floor();
+                            }
+                        }
+                        (State::String(s), ..) => s.run([a, b, c, d, e, f], o, rate),
+                        (State::Bow(s, seed), ..) => s.run([a, b, c, d], o, rate, seed),
+                        (State::Pipe(s, seed), PartKind::Pipe { shape, .. }, _) => s.run(*shape == Pipe::Closed, [a, b, c, d], o, rate, seed),
+                        (State::Metal(s), PartKind::Metal { shape, .. }, _) => s.run(*shape, [a, b, c, d], o, rate),
+                        (State::Wood(s), ..) => s.run([a, b], o, rate),
+                        (State::Tone(s), ..) => s.run([a, b, c, d, e, f], o, rate),
                         (State::Drift { phase, from, to, seed }, ..) => for i in 0..n {
                             if *phase >= 1.0 { *phase -= phase.floor(); *from = *to; *to = noise(seed) }
                             let t = *phase * *phase * (3.0 - 2.0 * *phase);
                             o[i] = *from + (*to - *from) * t;
                             *phase += (a[i] / rate).clamp(0.0, 1.0);
                         },
-                        (State::Vowel(s), ..) => s.run([&a, &b, &c], o, rate),
+                        (State::Vowel(s), ..) => s.run([a, b, c], o, rate),
+                        (State::Ladder(s), ..) => s.run([a, b, c, d], o, rate),
                         (State::Phase(at), PartKind::Wave { shape, .. }, _) => for i in 0..n {
                             let step = a[i] / rate;
                             let x = *at + b[i];
@@ -529,7 +566,7 @@ impl PatchUnit {
             }
         }
 
-        let [a, b] = self.program.out.map(|r| rows[r]);
+        let [a, b] = self.program.out.map(|r| &rows[r]);
         if self.scope.wanted() && (self.effect || voice.age == self.clock) {
             for (i, r) in self.program.parts.iter().enumerate() { self.scope.write(i, &rows[*r][..n], None) }
             self.scope.write(self.program.parts.len(), &a[..n], Some(&b[..n]));
@@ -555,12 +592,27 @@ impl PatchUnit {
         }
         voice.quiet = if loudest < 2e-5 { voice.quiet + n } else { 0 };
         if !voice.held { voice.free += n }
-        let over = voice.state.iter().all(|s| !matches!(s, State::Envelope(e, ..) if e.active()));
+        let over = voice.state.iter().zip(&self.used).all(|(s, used)| !matches!(s, State::Envelope(e, ..) if *used && e.active()));
         // A sound may begin late, so silence counts only once the key is up or all envelopes have ended.
         if voice.fade == 0.0 || (voice.quiet > (rate * 0.15) as usize && over && (self.shaped || !voice.held)) { voice.active = false }
     }
 
     fn stretch(&mut self, l: &mut [f32], r: &mut [f32], from: usize, context: &Context) {
+        #[cfg(target_arch = "x86_64")]
+        if self.wide {
+            // SAFETY: the processor was asked whether it can.
+            return unsafe { self.stretch_wide(l, r, from, context) };
+        }
+        self.stretch_all(l, r, from, context)
+    }
+    /// The same, translated for processors since about 2013. What it calls becomes part of it.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    fn stretch_wide(&mut self, l: &mut [f32], r: &mut [f32], from: usize, context: &Context) {
+        self.stretch_all(l, r, from, context)
+    }
+    #[inline(always)]
+    fn stretch_all(&mut self, l: &mut [f32], r: &mut [f32], from: usize, context: &Context) {
         let slow = pace(0.03, self.rate / PIECE as f32);
         let mut at = 0;
         while at < l.len() {
@@ -642,7 +694,7 @@ fn spread(n: usize) -> [(f32, [f32; 2]); 16] {
     })
 }
 
-#[inline]
+#[inline(always)]
 fn read(s: &Sample, at: f64) -> [f32; 2] {
     let (len, i) = (s.len(), at as usize);
     if i >= len { return [0.0; 2] }
@@ -678,4 +730,35 @@ pub fn look(patch: &Patch, effect: bool, key: u8, held: f32, sample: impl FnMut(
         u.process(&mut l, &mut r, &Context { beat: b as f64 * 256.0 / RATE as f64 * 100.0 / 60.0, ..context });
     }
     Ok(scope)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Whether the processor works out eight numbers at once or not, a song sounds the same.
+    #[test]
+    fn every_processor_plays_the_same() {
+        let p: Patch = serde_json::from_value(serde_json::json!({
+            "parts": [
+                { "name": "env", "part": "envelope", "attack": 0.01, "decay": 0.3, "sustain": 0.4, "release": 0.1 }, { "name": "hiss", "part": "noise" },
+                { "name": "waves", "part": "stack", "shape": "saw", "hz": "hz * up(sin(time * 30) / 90)", "voices": 9 }, { "name": "tone", "part": "wave", "shape": "sine", "hz": "hz", "turn": "tanh(waves)" },
+                { "name": "warm", "part": "ladder", "input": "waves + tone", "cut": "hz * 4 * env", "resonance": 0.7 }, { "name": "bow", "part": "bow", "hz": "hz", "speed": "env ^ 1.4" },
+                { "name": "wood", "part": "body", "shape": "cello", "input": "bow + hiss * 0.1" }, { "name": "bell", "part": "metal", "shape": "bell", "input": "hiss * (time < 0.01)", "hz": "hz * 2" }
+            ],
+            "out": "(warm + wood + bell + db(-6) * floor(tone * 8) / 8) * env"
+        })).unwrap();
+        let play = |wide: bool| {
+            let mut u = PatchUnit::new(&p, 48000.0, false, Scope::none(), |_| unreachable!()).unwrap();
+            u.wide &= wide;
+            for (id, pitch) in [50, 57, 62].into_iter().enumerate() { u.event(id * 9, Event::On { pitch, velocity: 0.7, id: id as u32, bends: false }) }
+            (0..60).flat_map(|b| {
+                let (mut l, mut r) = ([0.0; 256], [0.0; 256]);
+                u.process(&mut l, &mut r, &Context { rate: 48000.0, playing: true, bpm: 120.0, beat: b as f64 * 0.01, sample: b * 256, beats_per_bar: 4 });
+                l.into_iter().chain(r).collect::<Vec<f32>>()
+            }).collect::<Vec<_>>()
+        };
+        let one = play(false);
+        assert!(one.iter().any(|x| x.abs() > 0.05) && one == play(true));
+    }
 }

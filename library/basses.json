@@ -45,7 +45,7 @@
       {"name": "opening", "part": "envelope", "attack": 0.002, "decay": 0.22, "sustain": 0.1, "release": 0.1},
       {"name": "saw", "part": "wave", "shape": "saw", "hz": "hz"},
       {"name": "square", "part": "wave", "shape": "square", "hz": "hz * 0.5"},
-      {"name": "warm", "part": "extension", "extension": "ladder", "inputs": {"input": "saw * 0.7 + square * 0.5", "cut": "90 + bright * opening * (0.4 + 0.6 * velocity) + hz", "resonance": "bite", "drive": 2}}
+      {"name": "warm", "part": "ladder", "input": "saw * 0.7 + square * 0.5", "cut": "90 + bright * opening * (0.4 + 0.6 * velocity) + hz", "resonance": "bite", "drive": 2}
     ],
     "out": "(warm * shape) * 1.28"
   },

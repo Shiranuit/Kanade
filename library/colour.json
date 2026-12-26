@@ -123,8 +123,8 @@
       {"name": "bright", "value": 7000, "low": 500, "high": 18000}
     ],
     "parts": [
-      {"name": "left_warm", "part": "extension", "extension": "ladder", "inputs": {"input": "left * (1 + push * 4)", "cut": "bright", "resonance": 0.05, "drive": 1}},
-      {"name": "right_warm", "part": "extension", "extension": "ladder", "inputs": {"input": "right * (1 + push * 4)", "cut": "bright", "resonance": 0.05, "drive": 1}}
+      {"name": "left_warm", "part": "ladder", "input": "left * (1 + push * 4)", "cut": "bright", "resonance": 0.05, "drive": 1},
+      {"name": "right_warm", "part": "ladder", "input": "right * (1 + push * 4)", "cut": "bright", "resonance": 0.05, "drive": 1}
     ],
     "out": "left * 0.35 + left_warm * 0.75 / (1 + push * 1.4)",
     "right": "right * 0.35 + right_warm * 0.75 / (1 + push * 1.4)"

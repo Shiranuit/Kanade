@@ -73,13 +73,15 @@ impl Waves {
         out
     }
 
-    /// The value at `place` (0 to 1) and `phase` (0 to 1), for a wave that moves `step` with each sample.
-    #[inline]
-    pub fn at(&self, place: f32, phase: f32, step: f32) -> f32 {
+    /// Where a wave that moves `step` with each sample is read: with as many overtones as fit below half the sample rate.
+    pub fn level(step: f32) -> usize {
+        ((step.max(1e-7) * SIZE as f32).log2().ceil().max(0.0) as usize).min(LEVELS - 1)
+    }
+    /// The value at `place` (0 to 1) and `phase` (0 to 1).
+    #[inline(always)]
+    pub fn at(&self, place: f32, phase: f32, level: usize) -> f32 {
         let place = place.clamp(0.0, 1.0) * (self.count - 1) as f32;
         let a = (place as usize).min(self.count - 1);
-        // As many overtones as fit below half the sample rate.
-        let level = ((step.max(1e-7) * SIZE as f32).log2().ceil().max(0.0) as usize).min(LEVELS - 1);
         let x = phase * SIZE as f32;
         let i = x as usize;
         let t = x - i as f32;

@@ -136,7 +136,7 @@ fn wrap(p: f32) -> f32 {
 }
 
 /// One sample of a waveform, with its corners rounded so high notes stay clean.
-#[inline]
+#[inline(always)]
 pub(crate) fn wave(w: Wave, p: f32, step: f32) -> f32 {
     let step = step.min(0.5);
     let blep = |t: f32| {
@@ -151,7 +151,7 @@ pub(crate) fn wave(w: Wave, p: f32, step: f32) -> f32 {
         }
     };
     match w {
-        Wave::Sine => (p * std::f32::consts::TAU).sin(),
+        Wave::Sine => crate::dsp::sin(p * std::f32::consts::TAU),
         Wave::Triangle => 1.0 - 4.0 * (p - 0.5).abs(),
         Wave::Saw => 2.0 * p - 1.0 - blep(p),
         Wave::Square => (if p < 0.5 { 1.0 } else { -1.0 }) + blep(p) - blep(wrap(p + 0.5)),
