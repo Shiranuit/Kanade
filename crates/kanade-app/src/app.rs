@@ -169,6 +169,9 @@ pub struct App {
     pub scripts: crate::scripts::Scripts,
     pub origins: crate::origins::Origins,
     pub beside: crate::beside::Beside,
+    pub ear: crate::ear::Ear,
+    pub weigh: crate::weigh::Weigh,
+    pub scenes: crate::weigh::Scenes,
     jobs: u64,
     toasts: Vec<(String, bool, Instant)>,
     title: String,
@@ -287,6 +290,9 @@ impl App {
             scripts: Default::default(),
             origins: Default::default(),
             beside: Default::default(),
+            ear: Default::default(),
+            weigh: Default::default(),
+            scenes: Default::default(),
             jobs: 0,
             toasts: vec![],
             title: String::new(),
@@ -767,6 +773,8 @@ impl App {
             ui.separator();
             if item(ui, "Import MIDI...", "") { self.import_midi(s) }
             if item(ui, "Check the song", "F9") { crate::helper::check(self, s) }
+            if item(ui, "Balance the tracks...", "") { crate::weigh::balance(self, s) }
+            if item(ui, "Section by section...", "") { crate::weigh::scenes(self, s) }
             if item(ui, "Compare with another piece...", "") { self.beside.open = true }
             if item(ui, "Where the sounds come from...", "") { self.origins.open = true }
             if item(ui, "Export sound...", "Ctrl+E") { self.dialogs.start_export(s) }
@@ -1066,6 +1074,8 @@ impl App {
 
     fn take_shot(&mut self) {
         let Some(shot) = &mut self.shot else { return };
+        // Work that has begun belongs in the picture.
+        if shot.frames > 40 && !self.busy.is_empty() { return self.ctx.request_repaint() }
         shot.frames += 1;
         let frame = shot.frames;
         self.ctx.request_repaint();
@@ -1075,6 +1085,7 @@ impl App {
                 let v = self.view(&s);
                 match word {
                     "roll" => v.tab = Some(Tab::Roll),
+                    "swells" => v.roll.swells = true,
                     "mixer" => v.tab = Some(Tab::Mixer),
                     "orders" => self.orders.open = true,
                     "layers" => v.tab = Some(Tab::Layers),
@@ -1098,6 +1109,9 @@ impl App {
                     }
                     "export" => self.dialogs.start_export(&s),
                     "origins" => self.origins.open = true,
+                    "balance" => crate::weigh::balance(self, &s),
+                    "sections" => crate::weigh::scenes(self, &s),
+                    "ear" => { let t = self.view(&s).track; crate::ear::listen(self, &s, t) }
                     "beside" => { self.beside.open = true; if let Ok(f) = std::env::var("KANADE_BESIDE") { crate::beside::compare(self, &s, f.into()) } }
                     "check" => crate::helper::check(self, &s),
                     _ => {

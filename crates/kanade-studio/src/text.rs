@@ -144,7 +144,7 @@ pub fn overview(p: &Project) -> String {
     s += "\nPATTERNS\n";
     for q in &p.patterns {
         let used = p.clips.iter().filter(|c| c.pattern() == Some(q.id)).count();
-        let _ = writeln!(s, "  [{}] {}: {} beats, {} notes; {}", q.id, q.name, num(q.length), q.notes.len(), if used == 0 { "NOT PLACED, so not heard".into() } else { format!("placed {used} times") });
+        let _ = writeln!(s, "  [{}] {}: {} beats, {} notes{}; {}", q.id, q.name, num(q.length), q.notes.len(), if q.swell.is_empty() { String::new() } else { format!(", loudness {}", points(&q.swell)) }, if used == 0 { "NOT PLACED, so not heard".into() } else { format!("placed {used} times") });
     }
     let open: Vec<&Comment> = p.comments.iter().filter(|c| !c.done).collect();
     if !open.is_empty() {
@@ -158,6 +158,11 @@ pub fn overview(p: &Project) -> String {
         }
     }
     s
+}
+
+/// The points of a curve, as the tools take them.
+pub fn points(l: &[(f64, f32)]) -> String {
+    format!("[{}]", l.iter().map(|(b, v)| format!("[{}, {}]", num(*b), num(*v as f64))).collect::<Vec<_>>().join(", "))
 }
 
 pub fn instrument(i: &Instrument) -> String {

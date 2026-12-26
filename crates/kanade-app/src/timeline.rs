@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 
 use eframe::egui::{self, *};
-use kanade_core::{Clip, Color, Content, Id, Note, PALETTE, Project, Source, Spot, Track, midi};
+use kanade_core::{Clip, Color, Content, Author, Id, Note, PALETTE, Project, Source, Spot, Track, midi};
 use kanade_engine::Sample;
 
 use crate::files::FileDialog;
@@ -155,6 +155,25 @@ pub fn cut(app: &mut App, s: &Shown, ids: &[Id], beat: f64) {
     if let Some(new) = app.edit(s, "Cut", |p| over.iter().map(|i| p.cut_clip(*i, beat)).collect::<kanade_core::Result<Vec<_>>>()) {
         app.view(s).clips = new.into_iter().collect();
     }
+}
+
+/// Moves recordings by at most half a beat, so that their loudest moment falls on one.
+pub fn strike(app: &mut App, s: &Shown, ids: &[Id]) {
+    let list: Vec<(Id, std::path::PathBuf, f32, bool)> = ids.iter().filter_map(|i| s.p.clip(*i).ok()).filter_map(|c| match &c.content { Content::Audio { path, semitones, reverse, .. } => Some((c.id, path.clone(), *semitones, *reverse)), _ => None }).collect();
+    let song = s.song.clone();
+    app.work("Listening for the loudest moment", move || {
+        let found = list.into_iter().map(|(id, path, semitones, reverse)| Ok((id, kanade_studio::mix::loudest_at(&kanade_engine::Sample::read(&path)?, semitones, reverse)))).collect::<kanade_core::Result<Vec<_>>>()?;
+        song.lock().edit(Author::User, "Loudest moment on the beat", |p| {
+            for (id, loudest) in &found {
+                let clock = p.clock();
+                let c = p.clip(*id)?.clone();
+                let falls = clock.beat(clock.seconds(c.start) - (clock.seconds(c.start + c.offset) - clock.seconds(c.start)) + loudest);
+                let start = kanade_studio::mix::begin_for(p, falls.round().max(1.0), *loudest, c.offset)?;
+                p.clip_mut(*id)?.start = start;
+            }
+            Ok(())
+        })
+    }, |_, _| ());
 }
 
 /// Plays recordings from their end, or from their beginning again. The same stretch of sound stays in place.
@@ -565,7 +584,7 @@ fn draw_heads(app: &mut App, ui: &mut Ui, heads: Rect, rect: Rect, s: &Shown, to
             let mut db = k.gain_db;
             let level = app.levels.get(&k.id).map_or(0.0, |l| l.now[0].max(l.now[1]));
             if slider(&ui, ("level", k.id), Rect::from_min_max(base + vec2(54.0, 0.0), pos2(r.right() - 6.0, base.y + 18.0)), &mut db, level, c).changed() {
-                app.drag(s, &format!("gain {}", k.id), &format!("Set the level of {}", k.name), |p| { p.track_mut(k.id)?.gain_db = db; Ok(()) });
+                app.drag(s, &format!("gain {}", k.id), &format!("Set the level of {}", k.name), |p| { p.set_level(k.id, db) });
             }
         }
         if whole.clicked() || whole.secondary_clicked() { app.choose(s, k.id) }
@@ -817,6 +836,7 @@ fn menu(app: &mut App, ui: &mut Ui, s: &Shown, clip: Option<Id>, beat: f64, trac
         Content::Audio { reverse, .. } => {
             if ui.button("Change its sound and effects").clicked() { open_clip(app, s, id); ui.close(); }
             if ui.button(if *reverse { "Play it forwards" } else { "Play it backwards" }).clicked() { turn(app, s, &ids.iter().copied().collect::<Vec<_>>()); ui.close(); }
+            if ui.button("Loudest moment on the beat").on_hover_text("Moves it a little, so that its strongest moment falls on the nearest beat").clicked() { strike(app, s, &ids.iter().copied().collect::<Vec<_>>()); ui.close(); }
         }
     }
     if c.start < near && c.end() > near && ui.add(Button::new("Cut here").shortcut_text("C")).on_hover_text("Or point at the place and press C").clicked() { cut(app, s, &[id], near); ui.close(); }

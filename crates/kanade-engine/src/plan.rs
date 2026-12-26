@@ -84,6 +84,8 @@ pub(crate) struct TrackPlan {
     pub now: [f32; 2],
     pub edges: Vec<Edge>,
     pub layer: Option<usize>,
+    /// How its patterns swell: where that goes, and where it is.
+    pub swell: (f32, f32),
 }
 
 /// The common level of a group of tracks.
@@ -133,6 +135,7 @@ pub(crate) struct AudioPlan {
 
 pub(crate) enum AutoTarget {
     TrackGain(usize),
+    Swell(usize),
     TrackPan(usize),
     Layer(usize),
     Edge(usize, usize),
@@ -466,7 +469,7 @@ impl Builder {
                     m
                 }
             };
-            plan.tracks.push(TrackPlan { id: t.id, meter, effects: fx, target, now: target, edges, layer: t.layer.and_then(|l| p.layers.iter().position(|x| x.id == l)) });
+            plan.tracks.push(TrackPlan { id: t.id, meter, effects: fx, target, now: target, edges, layer: t.layer.and_then(|l| p.layers.iter().position(|x| x.id == l)), swell: (1.0, 1.0) });
             late.push(latency);
         }
         plan.layers = p.layers.iter().map(|l| LayerPlan { id: l.id, target: gain(l.gain_db), now: gain(l.gain_db), from: 0.0, step: 0.0 }).collect();
@@ -518,11 +521,43 @@ impl Builder {
                 plan.automation.push(AutoPlan { target, points, last: f32::NAN });
             }
         }
+        for t in &p.tracks {
+            let points: Vec<(i64, f32)> = swell(p, t.id).into_iter().map(|(b, v)| (at(b), v)).collect();
+            if let (false, Some(&i)) = (points.is_empty(), index.get(&t.id)) { plan.automation.push(AutoPlan { target: AutoTarget::Swell(i), points, last: f32::NAN }) }
+        }
         plan.trash = Vec::with_capacity(plan.gone.len());
         self.problems.sort();
         self.problems.dedup();
         plan
     }
+}
+
+/// How the patterns on a track swell over the song, or nothing when none does.
+fn swell(p: &Project, track: Id) -> Vec<(f64, f32)> {
+    let mut clips: Vec<(&Clip, &kanade_core::Pattern)> = p.clips.iter().filter(|c| c.track == track && !c.mute).filter_map(|c| Some((c, &**p.pattern(c.pattern()?).ok()?))).collect();
+    if clips.iter().all(|c| c.1.swell.is_empty()) { return vec![] }
+    clips.sort_by(|a, b| a.0.start.total_cmp(&b.0.start));
+    let mut out: Vec<(f64, f32)> = vec![(0.0, 0.0)];
+    for (c, q) in clips {
+        // Until the next clip begins, notes ring on at the level they ended with.
+        let from = c.start.max(out.last().map_or(0.0, |l| l.0));
+        out.push((from, out.last().map_or(0.0, |l| l.1)));
+        if q.swell.is_empty() { out.push((from, 0.0)); continue }
+        let mut turn = (c.offset / q.length.max(1e-6)).floor();
+        while q.length > 0.0 {
+            let zero = c.start - c.offset + turn * q.length;
+            if zero >= c.end() - 1e-9 { break }
+            let (a, b) = (zero.max(from), (zero + q.length).min(c.end()));
+            if b > a {
+                let y = |x: f64| kanade_core::along(&q.swell, x - zero).unwrap_or(0.0);
+                out.push((a, y(a)));
+                out.extend(q.swell.iter().map(|s| (s.0 + zero, s.1)).filter(|s| s.0 > a && s.0 < b));
+                out.push((b, y(b - 1e-9)));
+            }
+            turn += 1.0;
+        }
+    }
+    out
 }
 
 /// Recordings with effects of their own get a track of their own in front of the one they lie on,

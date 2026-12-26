@@ -88,6 +88,99 @@ pub fn from_sound(file: &Path) -> Result<(Zone, bool)> {
     Ok((Zone { path: file.to_owned(), root: root.unwrap_or(60.0), ..Default::default() }, root.is_some()))
 }
 
+/// The same, but the recordings are listened to when nobody says by how many octaves their names are off.
+/// Also tells what was put right, in words.
+pub fn from_folder_heard(folder: &Path, octaves: Option<i32>) -> Result<(Vec<Zone>, String)> {
+    let zones = from_folder(folder, octaves.unwrap_or(0))?;
+    if octaves.is_some() || zones.len() < 3 { return Ok((zones, String::new())) }
+    // A few from low to high. Very low and very high notes are easily mistaken.
+    let some: Vec<&Zone> = zones.iter().filter(|z| (36.0..=84.0).contains(&z.root)).collect();
+    let some: Vec<&&Zone> = some.iter().step_by((some.len() / 5).max(1)).collect();
+    let off: Vec<i32> = some.iter().filter_map(|z| { let s = kanade_engine::Sample::read(&z.path).ok()?; let by = note_heard(&s.left, s.rate as f32)? - z.root; ((by / 12.0 - (by / 12.0).round()).abs() < 0.08).then_some((by / 12.0).round() as i32) }).collect();
+    let Some(&by) = off.first().filter(|x| **x != 0 && off.len() >= 3 && off.iter().all(|o| o == *x)) else { return Ok((zones, String::new())) };
+    let way = if by > 0 { "higher" } else { "lower" };
+    Ok((from_folder(folder, by)?, format!("The recordings sound {} {way} than their names say, so they were moved. ", if by.abs() == 1 { "an octave".into() } else { format!("{} octaves", by.abs()) })))
+}
+
+/// Puts recordings right that sound off their key. Tells what was done and what it left alone.
+pub fn tune(zones: &[Zone], heard: &[Option<f32>]) -> (Vec<Zone>, Vec<String>) {
+    let name = |z: &Zone| z.path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+    let octaves = |z: &Zone, h: f32| ((h - z.root) / 12.0).round();
+    let all: Vec<f32> = zones.iter().zip(heard).filter_map(|(z, h)| Some(octaves(z, (*h)?))).collect();
+    let mut said = vec![];
+    // Moving everything needs nearly all of them to agree.
+    let whole = all.first().copied().filter(|x| *x != 0.0 && all.len() >= 2.min(zones.len()) && all.iter().filter(|o| *o == x).count() * 5 >= all.len() * 4).unwrap_or(0.0);
+    if whole != 0.0 { said.push(format!("all recordings moved by {} {}", whole.abs(), if whole.abs() == 1.0 { "octave" } else { "octaves" })) }
+    let (mut fine, mut most) = (0, 0f32);
+    let out = zones.iter().zip(heard).map(|(z, h)| {
+        let mut z = z.clone();
+        z.root += whole * 12.0;
+        let key = |k: u8, end: u8| if k == end { k } else { (k as i32 + whole as i32 * 12).clamp(0, 127) as u8 };
+        if !z.one_shot { (z.low_key, z.high_key) = (key(z.low_key, 0), key(z.high_key, 127)) }
+        if let Some(h) = h {
+            let by = h - z.root;
+            if by.abs() < 0.9 {
+                if by.abs() >= 0.05 { fine += 1; most = most.max(by.abs()); z.root = *h }
+            } else {
+                said.push(format!("{} sounds like {}, though it should be {}: left alone, please listen", name(&z), kanade_core::theory::note_name(h.round().clamp(0.0, 127.0) as u8, false), kanade_core::theory::note_name(z.root.round() as u8, false)));
+            }
+        }
+        z
+    }).collect();
+    if fine > 0 { said.push(format!("{fine} of {} recordings tuned, by up to {:.0} hundredths of a semitone", zones.len(), most * 100.0)) }
+    let deaf = heard.iter().filter(|h| h.is_none()).count();
+    if deaf > 0 { said.push(format!("{deaf} without a clear note left alone")) }
+    (out, said)
+}
+
+/// The loudest twentieth of a second of a recording, in dB.
+pub fn loudest(s: &kanade_engine::Sample) -> f32 {
+    let n = (s.rate as usize / 20).max(1);
+    let most = s.left.chunks(n).zip(s.right.chunks(n)).map(|(a, b)| a.iter().chain(b).map(|x| x * x).sum::<f32>() / (2 * a.len()) as f32).fold(0f32, f32::max);
+    10.0 * most.max(1e-10).log10()
+}
+
+/// Seconds that pass before a recording really sounds.
+pub fn late(s: &kanade_engine::Sample) -> f32 {
+    let n = (s.rate as usize / 100).max(1);
+    let l: Vec<f32> = s.left.chunks(n).zip(s.right.chunks(n)).take(300).map(|(a, b)| a.iter().chain(b).map(|x| x * x).sum::<f32>() / (2 * a.len()) as f32).collect();
+    let most = l.iter().copied().fold(0f32, f32::max);
+    l.iter().position(|x| *x > most * 0.12).unwrap_or(0) as f32 * 0.01
+}
+
+/// Leaves out slow beginnings, so that notes speak when they are played.
+pub fn prompt(zones: &mut [Zone], late: &[Option<f32>]) -> Vec<String> {
+    let (mut count, mut most) = (0, 0f32);
+    for (z, l) in zones.iter_mut().zip(late) {
+        // What is left of it still sounds like a beginning.
+        let Some(skip) = l.map(|l| l - 0.04).filter(|l| *l > 0.03 && (*l - z.skip).abs() > 0.005) else { continue };
+        z.skip = (skip * 100.0).round() / 100.0;
+        (count, most) = (count + 1, most.max(skip));
+    }
+    if count == 0 { vec![] } else { vec![format!("{count} of {} recordings begin sooner, by up to {most:.1} s", zones.len())] }
+}
+
+/// Makes notes equally loud that are struck equally hard. Recordings of stronger playing stay louder than those of softer.
+pub fn even(zones: &mut [Zone], levels: &[Option<f32>]) -> Vec<String> {
+    let middle = |z: &Zone| (z.low_velocity as f32 + z.high_velocity as f32) / 2.0;
+    let median = |mut l: Vec<f32>| { l.sort_by(f32::total_cmp); l.get(l.len() / 2).copied() };
+    let own = |z: &Zone, l: &Option<f32>| l.filter(|l| *l > -80.0).map(|l| l + z.gain_db);
+    // How much louder a step of strength is, from notes that have several recordings.
+    let steps: Vec<f32> = zones.iter().enumerate().flat_map(|(i, a)| zones[i + 1..].iter().zip(&levels[i + 1..]).filter(|(b, _)| b.low_key == a.low_key && middle(b) > middle(a) + 1.0).filter_map(move |(b, l)| Some((own(b, l)? - own(a, &levels[i])?) / (middle(b) - middle(a)))).collect::<Vec<_>>()).collect();
+    let step = median(steps).unwrap_or(0.0).clamp(0.0, 0.4);
+    let Some(want) = median(zones.iter().zip(levels).filter_map(|(z, l)| Some(own(z, l)? - step * (middle(z) - 64.0))).collect()) else { return vec![] };
+    let (mut count, mut most) = (0, 0f32);
+    for (z, l) in zones.iter_mut().zip(levels) {
+        let Some(l) = own(z, l) else { continue };
+        let by = (want + step * (middle(z) - 64.0) - l).clamp(-24.0, 24.0);
+        if by.abs() < 1.0 { continue }
+        // Rounded, as nobody hears a tenth.
+        z.gain_db = ((z.gain_db + by) * 10.0).round() / 10.0;
+        (count, most) = (count + 1, most.max(by.abs()));
+    }
+    if count == 0 { vec![] } else { vec![format!("{count} of {} recordings evened out, by up to {most:.0} dB", zones.len())] }
+}
+
 /// The note of a steady sound, as a key number with fractions. `None` for noise and drums.
 pub fn note_heard(x: &[f32], rate: f32) -> Option<f32> {
     let window = (rate * 0.06) as usize;

@@ -107,7 +107,7 @@ fn card(app: &mut App, ui: &mut Ui, r: Rect, l: &Layer, s: &Shown) {
     let own: Vec<&Track> = s.p.rows().filter(|k| k.layer == Some(l.id)).collect();
     let level = own.iter().filter_map(|k| app.levels.get(&k.id)).map(|x| x.now[0].max(x.now[1])).fold(0.0, f32::max);
     if slider(ui, ("level", l.id), Rect::from_min_size(r.min + vec2(8.0, 40.0), vec2(r.width() - 16.0, 18.0)), &mut db, level, c).changed() {
-        app.drag(s, &format!("layer {}", l.id), &format!("Set the level of {}", l.name), |p| { p.layer_mut(l.id)?.gain_db = db; Ok(()) });
+        app.drag(s, &format!("layer {}", l.id), &format!("Set the level of {}", l.name), |p| { p.set_layer_level(l.id, db) });
     }
     let list = Rect::from_min_max(r.min + vec2(12.0, 64.0), r.max - vec2(8.0, 34.0));
     let mut inner = ui.new_child(UiBuilder::new().max_rect(list).id_salt(("tracks", l.id)).layout(Layout::top_down(Align::LEFT)));

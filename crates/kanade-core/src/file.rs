@@ -83,6 +83,7 @@ pub fn valid(p: &Project) -> Result<()> {
     for e in p.effects() { if let EffectKind::Patch(x) = &*e.kind { x.program(true)?; } }
     for q in &p.patterns {
         if !(q.length > 0.0 && q.length < 1e6) || q.notes.iter().any(|n| !(n.start >= 0.0 && n.start < 1e6 && n.length > 0.0 && n.length < 1e6 && n.pitch < 128 && (1..128).contains(&n.velocity))) { return fail(format!("The pattern {} has a note that is out of range", q.name)) }
+        if q.swell.iter().any(|x| !(x.0 >= 0.0 && x.0 < 1e6 && x.1.is_finite())) || q.swell.windows(2).any(|w| w[0].0 > w[1].0) { return fail(format!("The loudness of the pattern {} is out of order", q.name)) }
     }
     for c in &p.clips {
         if !(c.start >= 0.0 && c.start < 1e6 && c.length > 0.0 && c.length < 1e6 && c.offset >= 0.0) { return fail(format!("The clip {} lies outside the song", c.id)) }

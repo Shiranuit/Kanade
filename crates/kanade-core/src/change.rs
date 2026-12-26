@@ -144,7 +144,7 @@ pub fn differences(old: &Project, new: &Project) -> Vec<Change> {
             (Some(q), None) => format!("Notes {} removed", q.name),
             (Some(a), Some(b)) => {
                 let (plus, minus) = notes(&a.notes, &b.notes);
-                let l: Vec<String> = [(plus.len(), "new note"), (minus.len(), "note gone")].into_iter().filter(|x| x.0 > 0).map(|(n, w)| if w == "note gone" { format!("{} gone", many(n, "note")) } else { many(n, w) }).chain((a.length != b.length).then(|| "another length".into())).chain((a.name != b.name).then(|| format!("called {} before", a.name))).collect();
+                let l: Vec<String> = [(plus.len(), "new note"), (minus.len(), "note gone")].into_iter().filter(|x| x.0 > 0).map(|(n, w)| if w == "note gone" { format!("{} gone", many(n, "note")) } else { many(n, w) }).chain((a.length != b.length).then(|| "another length".into())).chain((a.name != b.name).then(|| format!("called {} before", a.name))).chain((a.swell != b.swell).then(|| if b.swell.is_empty() { "no swell any more" } else { "another swell" }.into())).collect();
                 format!("{}: {}", b.name, if l.is_empty() { "changed".into() } else { l.join(", ") })
             }
             _ => continue,
@@ -228,7 +228,7 @@ impl Project {
                 (Ok(a), Ok(b), true) => {
                     let (plus, minus) = notes(&a.notes, &b.notes);
                     let q = self.pattern_mut(*id)?;
-                    fields!(q, a, b; name length theme);
+                    fields!(q, a, b; name length theme swell);
                     for n in minus { if let Some(i) = q.notes.iter().position(|x| *x == n) { q.notes.remove(i); } }
                     q.notes.extend(plus);
                     q.sort();

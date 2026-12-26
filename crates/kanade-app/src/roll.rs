@@ -25,6 +25,10 @@ pub struct View {
     pub length: f64,
     pub velocity: u8,
     pub fitted: bool,
+    /// The lane at the bottom shows how the pattern swells instead of single strengths.
+    pub swells: bool,
+    /// The point of the swell that is held.
+    point: Option<usize>,
     drag: Drag,
     clipboard: Vec<Note>,
     sounding: Option<(Id, u8)>,
@@ -32,7 +36,7 @@ pub struct View {
 
 impl Default for View {
     fn default() -> Self {
-        Self { left: 0.0, scale: 40.0, top: 0.0, row: 14.0, chosen: vec![], length: 1.0, velocity: 96, fitted: false, drag: Drag::None, clipboard: vec![], sounding: None }
+        Self { left: 0.0, scale: 40.0, top: 0.0, row: 14.0, chosen: vec![], length: 1.0, velocity: 96, fitted: false, swells: false, point: None, drag: Drag::None, clipboard: vec![], sounding: None }
     }
 }
 
@@ -292,37 +296,47 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
         label(&p, format!("Click anywhere to write a note for {name}. Up is higher, right is later"), area.center(), Align2::CENTER_CENTER, 13.0, false, t.dim, area.width());
     }
 
-    // --- strength of each note
+    // --- strength of each note, or how the loudness of all of them moves
     let fp = ui.painter().with_clip_rect(force);
     fp.rect_filled(force, 0.0, lift(t.bg, -2));
     fp.hline(force.x_range(), force.top() + 0.5, Stroke::new(1.0, t.line));
-    ui.painter().rect_filled(Rect::from_min_max(pos2(body.left(), force.top()), pos2(force.left(), force.bottom())), 0.0, t.panel);
-    label(ui.painter(), "Strength", pos2(body.left() + 6.0, force.center().y), Align2::LEFT_CENTER, 9.5, false, t.faint, KEYS - 8.0);
-    let y_force = |v: u8| force.bottom() - 3.0 - v as f32 / 127.0 * (FORCE - 10.0);
-    for n in q.notes.iter() {
-        let (x, y) = (x_of(n.start) + 2.0, y_force(n.velocity));
-        let c = if chosen.contains(n) { Color32::from_rgb(255, 240, 226) } else { color };
-        fp.line_segment([pos2(x, force.bottom()), pos2(x, y)], Stroke::new(2.0, mix(c, t.bg, 0.25)));
-        dot(&fp, pos2(x, y), 3.0, c);
+    let side = Rect::from_min_max(pos2(body.left(), force.top()), pos2(force.left(), force.bottom()));
+    ui.painter().rect_filled(side, 0.0, t.panel);
+    let swells = app.view(s).roll.swells;
+    for (i, (name, about)) in [("Strength", "How hard each note is played. Drag across the bars"), ("Loudness", "How the whole pattern swells and fades, even within held notes. It goes wherever the pattern goes")].into_iter().enumerate() {
+        let r = Rect::from_min_size(side.min + vec2(0.0, 6.0 + i as f32 * 22.0), vec2(KEYS - 1.0, 20.0));
+        let on = swells == (i == 1);
+        let x = ui.interact(r, ui.scope_id().with(("lane", i)), Sense::click()).on_hover_text(about);
+        label(ui.painter(), name, pos2(r.left() + 6.0, r.center().y), Align2::LEFT_CENTER, 9.5, on, if on { t.accent } else if x.hovered() { t.text } else { t.faint }, KEYS - 8.0);
+        if x.clicked() { app.view(s).roll.swells = i == 1 }
     }
-    let fr = ui.interact(force, ui.scope_id().with("force"), Sense::click_and_drag());
-    if let (true, Some(at)) = (fr.dragged() || fr.is_pointer_button_down_on(), fr.interact_pointer_pos()) {
-        app.focus = Focus::Roll;
-        let new = (((force.bottom() - 3.0 - at.y) / (FORCE - 10.0)) * 127.0).round().clamp(1.0, 127.0) as u8;
-        let last = at - ui.input(|i| i.pointer.delta());
-        let (a, b) = (at.x.min(last.x) - 4.0, at.x.max(last.x) + 4.0);
-        // Chosen notes come first where several share a place.
-        let near: Vec<Note> = q.notes.iter().filter(|n| (a..=b).contains(&(x_of(n.start) + 2.0)) && n.velocity != new).copied().collect();
-        let near: Vec<Note> = if near.iter().any(|n| chosen.contains(n)) { near.into_iter().filter(|n| chosen.contains(n)).collect() } else { near };
-        if !near.is_empty() {
-            app.drag(s, "force", "Change how hard notes are played", |p| {
-                let q = p.pattern_mut(q.id)?;
-                q.notes.iter_mut().filter(|n| near.contains(n)).for_each(|n| n.velocity = new);
-                Ok(())
-            });
-            let v = &mut app.view(s).roll;
-            v.chosen.iter_mut().filter(|n| near.contains(n)).for_each(|n| n.velocity = new);
-            v.velocity = new;
+    if swells { swell(app, ui, force, &q, color, &x_of, &beat_at, s) } else {
+        let y_force = |v: u8| force.bottom() - 3.0 - v as f32 / 127.0 * (FORCE - 10.0);
+        for n in q.notes.iter() {
+            let (x, y) = (x_of(n.start) + 2.0, y_force(n.velocity));
+            let c = if chosen.contains(n) { Color32::from_rgb(255, 240, 226) } else { color };
+            fp.line_segment([pos2(x, force.bottom()), pos2(x, y)], Stroke::new(2.0, mix(c, t.bg, 0.25)));
+            dot(&fp, pos2(x, y), 3.0, c);
+        }
+        let fr = ui.interact(force, ui.scope_id().with("force"), Sense::click_and_drag());
+        if let (true, Some(at)) = (fr.dragged() || fr.is_pointer_button_down_on(), fr.interact_pointer_pos()) {
+            app.focus = Focus::Roll;
+            let new = (((force.bottom() - 3.0 - at.y) / (FORCE - 10.0)) * 127.0).round().clamp(1.0, 127.0) as u8;
+            let last = at - ui.input(|i| i.pointer.delta());
+            let (a, b) = (at.x.min(last.x) - 4.0, at.x.max(last.x) + 4.0);
+            // Chosen notes come first where several share a place.
+            let near: Vec<Note> = q.notes.iter().filter(|n| (a..=b).contains(&(x_of(n.start) + 2.0)) && n.velocity != new).copied().collect();
+            let near: Vec<Note> = if near.iter().any(|n| chosen.contains(n)) { near.into_iter().filter(|n| chosen.contains(n)).collect() } else { near };
+            if !near.is_empty() {
+                app.drag(s, "force", "Change how hard notes are played", |p| {
+                    let q = p.pattern_mut(q.id)?;
+                    q.notes.iter_mut().filter(|n| near.contains(n)).for_each(|n| n.velocity = new);
+                    Ok(())
+                });
+                let v = &mut app.view(s).roll;
+                v.chosen.iter_mut().filter(|n| near.contains(n)).for_each(|n| n.velocity = new);
+                v.velocity = new;
+            }
         }
     }
 
@@ -589,4 +603,60 @@ fn slides(app: &mut App, ui: &mut Ui, track: Id, scope: &[Note], every: bool, s:
         });
         ui.label(RichText::new("Plugins slide by their pitch wheel. This must be the same as in the plugin's own settings; most use 2").color(th().faint).size(11.5));
     }
+}
+
+/// The loudest and softest a swell can be drawn, in dB.
+const SWELL: (f32, f32) = (-30.0, 9.0);
+
+/// Lets a click add a point to the loudness of a pattern, a drag move one, and a right click take one away.
+#[allow(clippy::too_many_arguments)]
+fn swell(app: &mut App, ui: &mut Ui, r: Rect, q: &Pattern, color: Color32, x_of: &dyn Fn(f64) -> f32, beat_at: &dyn Fn(f32) -> f64, s: &Shown) {
+    let t = th();
+    let p = ui.painter().with_clip_rect(r);
+    let y_of = |db: f32| r.bottom() - 5.0 - (db.clamp(SWELL.0, SWELL.1) - SWELL.0) / (SWELL.1 - SWELL.0) * (r.height() - 10.0);
+    let db_at = |y: f32| (((r.bottom() - 5.0 - y) / (r.height() - 10.0) * (SWELL.1 - SWELL.0) + SWELL.0).clamp(SWELL.0, SWELL.1) * 2.0).round() / 2.0;
+    p.hline(r.x_range(), y_of(0.0), Stroke::new(1.0, t.line));
+    let x = ui.interact(r, ui.scope_id().with("swell"), Sense::click_and_drag());
+    let near = |at: Pos2| q.swell.iter().enumerate().map(|(i, v)| (i, pos2(x_of(v.0), y_of(v.1)).distance(at))).filter(|v| v.1 < 11.0).min_by(|a, b| a.1.total_cmp(&b.1)).map(|v| v.0);
+    let put = |app: &mut App, l: Vec<(f64, f32)>| app.drag(s, "swell", "Change how a pattern swells", |p| p.pattern_mut(q.id)?.set_swell(l));
+    let free = ui.input(|i| i.modifiers.alt);
+    let place = |at: Pos2| { let b = beat_at(at.x).clamp(0.0, q.length); (if free { b } else { (b * 4.0).round() / 4.0 }, db_at(at.y)) };
+    if q.swell.is_empty() {
+        label(&p, "Click to let the pattern swell or fade. The line is its usual loudness", pos2(r.center().x, r.bottom() - 12.0), Align2::CENTER_CENTER, 11.5, false, t.dim, r.width());
+    } else {
+        let y = |b: f64| y_of(kanade_core::along(&q.swell, b).unwrap_or(0.0));
+        let line: Vec<Pos2> = std::iter::once((0.0, y(0.0))).chain(q.swell.iter().map(|v| (v.0, y_of(v.1)))).chain([(q.length.max(q.swell.last().map_or(0.0, |v| v.0)), y(1e9))]).map(|(b, y)| pos2(x_of(b), y)).collect();
+        p.add(epaint::PathShape::line(line, Stroke::new(1.8, color)));
+        let over = x.hover_pos().and_then(near);
+        for (i, v) in q.swell.iter().enumerate() {
+            let at = pos2(x_of(v.0), y_of(v.1));
+            dot(&p, at, if over == Some(i) { 5.0 } else { 3.6 }, color);
+            if over == Some(i) { label(&p, format!("{:+.1} dB", v.1), at + vec2(9.0, if at.y < r.center().y { 9.0 } else { -9.0 }), Align2::LEFT_CENTER, 11.0, false, t.text, 80.0); }
+        }
+    }
+    let Some(at) = x.interact_pointer_pos() else { app.view(s).roll.point = None; return };
+    app.focus = Focus::Roll;
+    if x.secondary_clicked() {
+        if let Some(i) = near(at) { let mut l = q.swell.clone(); l.remove(i); put(app, l); }
+        return;
+    }
+    if !ui.input(|i| i.pointer.primary_down()) { app.view(s).roll.point = None; return }
+    let held = app.view(s).roll.point;
+    let mut l = q.swell.clone();
+    let i = match held {
+        Some(i) if i < l.len() => i,
+        _ => match near(at) {
+            // Taking hold of a point does not move it yet.
+            Some(i) => { app.view(s).roll.point = Some(i); return }
+            None => { let v = place(at); let i = l.partition_point(|p| p.0 <= v.0); l.insert(i, v); i }
+        },
+    };
+    app.view(s).roll.point = Some(i);
+    let mut v = place(at);
+    // Points stay in their order.
+    if i > 0 { v.0 = v.0.max(l[i - 1].0) }
+    if let Some(n) = l.get(i + 1) { v.0 = v.0.min(n.0) }
+    if held.is_some() && ui.input(|i| i.pointer.delta() == Vec2::ZERO) { return }
+    l[i] = v;
+    if l != q.swell { put(app, l); }
 }

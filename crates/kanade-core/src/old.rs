@@ -85,7 +85,7 @@ pub fn upgrade(mut o: Song) -> Project {
             let id = if i == 0 { q.id } else { new_id() };
             let voice = o.channels.iter().find(|x| x.id == *c).map_or("", |c| c.name.as_str());
             let notes = q.notes.iter().filter(|n| n.channel == *c).map(|n| Note::new(n.start, n.length, n.pitch, n.velocity)).collect();
-            patterns.push(Arc::new(Pattern { id, name: if many { format!("{} {voice}", q.name) } else { q.name.clone() }, length: q.length, notes, theme: None }));
+            patterns.push(Arc::new(Pattern { id, name: if many { format!("{} {voice}", q.name) } else { q.name.clone() }, length: q.length, notes, swell: vec![], theme: None }));
             parts.entry(q.id).or_default().push((*c, id));
         }
     }

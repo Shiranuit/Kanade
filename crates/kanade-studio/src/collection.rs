@@ -43,6 +43,9 @@ pub struct Theme {
     pub length: f64,
     /// One note a line: start, length, pitch, strength.
     pub notes: Vec<String>,
+    /// How its loudness moves, as beats and dB.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub loudness: Vec<(f64, f32)>,
 }
 
 /// What the songs of a mood or a place have in common.
@@ -127,7 +130,7 @@ impl Theme {
         let key = p.key.or_else(|| theory::guess_keys(&q.notes).first().map(|k| k.0));
         let flats = key.is_some_and(|k| k.flats());
         let row = |n: &Note| format!("{} {} {} {} {}", exact(n.start), exact(n.length), theory::note_name(n.pitch, flats), n.velocity, n.bend.word()).trim_end().to_owned();
-        Ok(Self { name: name.into(), about: String::new(), key: key.map(|k| k.name()), bpm: p.bpm(), beats_per_bar: p.beats_per_bar, length: q.length, notes: q.notes.iter().map(row).collect() })
+        Ok(Self { name: name.into(), about: String::new(), key: key.map(|k| k.name()), bpm: p.bpm(), beats_per_bar: p.beats_per_bar, length: q.length, notes: q.notes.iter().map(row).collect(), loudness: q.swell.clone() })
     }
     pub fn read_notes(&self) -> Result<Vec<Note>> {
         self.notes.iter().map(|l| {
@@ -397,6 +400,7 @@ impl Studio {
             let id = p.add_pattern(&p.free_name(&t.name), length);
             let q = p.pattern_mut(id)?;
             (q.notes, q.theme) = (notes, Some(t.name.clone()));
+            q.set_swell(t.loudness.iter().map(|x| (x.0 * stretch, x.1)).collect())?;
             q.sort();
             let clip = p.add_clip(track, beat, length, Content::Pattern { pattern: id })?;
             Ok((id, clip))

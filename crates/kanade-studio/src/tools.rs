@@ -39,7 +39,7 @@ Chord rows: `chords`, such as Am F C G, with a `style`; `compose` suggests some 
 Drum text: `X..x o...`, one character per step: X accent, x normal, o soft, `.` nothing.
 
 GOOD HABITS
-Read the song with song_read before changing it. Check harmony with `harmony`, and find faults with `check`. Look closer with `listen`: it measures loudness and tone balance and returns a picture of the sound. Every change is one undoable step. Before larger changes keep a `version`; offer several ideas for a part as `alternatives`. For many similar changes or calculated notes and curves write a `script`; a `patch` makes a sound of your own. `compare` measures the song beside a piece the user likes; `origins` keeps the makers and licences of its sounds. Real instruments need varied strength, breathing space and small timing differences (pattern_shape humanize). Give each instrument its own register, and place it near or far with level, EQ and a send to a shared reverb. The user can leave comments on parts of the song: song_read lists the open ones, comments_read shows the notes they are about. Do what they ask, answer with comment_write what you changed, and leave closing them to the user. You can also leave comments yourself, to ask or to point something out. Save with song_save; unsaved work is only kept as a recovery copy.
+Read the song with song_read before changing it. Check harmony with `harmony`, and find faults with `check`. Try every new sound with `sound_try`: it says whether it is in tune and what a listener would notice, such as a wobble. Set how loud and how near tracks are with `balance` instead of guessing faders, and see with `sections_listen` how sections differ. Look closer with `listen`: it measures loudness and tone balance and returns a picture of the sound. Every change is one undoable step. Before larger changes keep a `version`; offer several ideas for a part as `alternatives`. For many similar changes or calculated notes and curves write a `script`; a `patch` makes a sound of your own. `compare` measures the song beside a piece the user likes; `origins` keeps the makers and licences of its sounds. Real instruments need varied strength, breathing space and small timing differences (pattern_shape humanize). Give each instrument its own register, and place it near or far with level, EQ and a send to a shared reverb. The user can leave comments on parts of the song: song_read lists the open ones, comments_read shows the notes they are about. Do what they ask, answer with comment_write what you changed, and leave closing them to the user. You can also leave comments yourself, to ask or to point something out. Save with song_save; unsaved work is only kept as a recovery copy.
 Long work, such as an export: give any tool `background`: true and it answers at once with a job number for `jobs`, so other work can go on.
 Plugins may take a while to load. If one waits for the user, open its window with plugin_window and tell the user.";
 
@@ -390,6 +390,8 @@ pub enum ScriptDo {
     Read,
     /// Keep `text` as `name`.
     Save,
+    /// How the data of a song is built that `kanade.song()` gives: of `song`, or in general.
+    Data,
     Remove,
 }
 
@@ -402,7 +404,7 @@ pub struct ScriptArgs {
     /// Name of a kept script, or what to call the `text`.
     pub name: Option<String>,
     /// Luau code. All tools are there as functions with the same arguments, for example `local text, id = kanade.track_add{name = "Lead", kind = "synth"}`; `song` is filled in. A failing tool ends the script unless caught with pcall.
-    /// `kanade.song()` gives the whole song as a table, `kanade.set(song)` puts it back changed; `kanade.pitch("C4")`, `kanade.name(60)`; `kanade.curve(from, to, step, function(x, beat) return value end)` makes points for automation_set. `args` and `seed` are what you gave. print and return are answered.
+    /// `kanade.song()` gives the whole song as a table, `kanade.set(song)` puts it back changed (action `data` tells how it is built); `kanade.use("Name")` runs a kept script and gives what it returns, so that scripts can share functions; `kanade.pitch("C4")`, `kanade.name(60)`; `kanade.curve(from, to, step, function(x, beat) return value end)` makes points for automation_set. `args` and `seed` are what you gave. print and return are answered.
     /// First lines such as `-- @much = 0.5  How much` name its args and their usual values.
     pub text: Option<String>,
     pub args: Option<Map<String, Value>>,
@@ -590,7 +592,7 @@ pub struct Sound {
     pub path: Option<PathBuf>,
     /// Single recordings as a drum kit: the first is played by C2 (36), the next by C#2 and so on, each to its end.
     pub files: Option<Vec<PathBuf>>,
-    /// Corrects recordings that sound higher (1) or lower (-1) than their names say.
+    /// Corrects recordings that sound higher (1) or lower (-1) than their names say. Without it, Kanade listens and finds out.
     pub octaves: Option<i32>,
     pub bank: Option<u8>,
     pub program: Option<u8>,
@@ -611,6 +613,41 @@ pub struct TrackAdd {
     pub pan: Option<f32>,
     /// Layer to put it in. Made when none has this name.
     pub layer: Option<String>,
+    /// How far away it stands: 0 right in front, 0.3 in the middle of the stage, 1 lost in the distance. Sets its send to a shared reverb, which is made when there is none. For a send of your own choice use `sends`.
+    pub far: Option<f32>,
+    /// Sends to shared tracks.
+    #[serde(default)]
+    pub sends: Vec<SendTo>,
+    /// Shared track it plays into instead of Master.
+    pub output: Option<Which>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct BalanceTo {
+    pub track: Which,
+    /// How loud it should be, in dB compared with the track the others are measured by. 0 is as loud, -10 half as loud to the ear.
+    pub level: Option<f32>,
+    /// How far away: 0 right in front, 0.3 in the middle of the stage, 1 lost in the distance.
+    pub far: Option<f32>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct Balance {
+    pub song: SongId,
+    /// Where each track should stand. Without any, tells how they stand now.
+    #[serde(default)]
+    pub tracks: Vec<BalanceTo>,
+    /// The track that others are measured by; its own fader moves only if it has a `level` other than 0. Without it, the one with the highest `level`.
+    pub against: Option<Which>,
+    /// Measure only from this beat...
+    pub from: Option<f64>,
+    /// ...to this one, for example where all of them play.
+    pub to: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct Sections {
+    pub song: SongId,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -674,8 +711,17 @@ pub struct Part {
     pub chords: Option<String>,
     /// Beats per chord. One bar unless given.
     pub chord_beats: Option<f64>,
-    /// How to play them: held, pulse, broken, strum, bass. held unless given.
+    /// How to play them. held unless given; pulse, offbeat (between the beats), waltz (bass, then chords), broken (up and down under one hand), rocking (low, high, middle, high), wave (from the bass over two octaves and back, for harp or piano), roll (rolled upwards and held), shimmer (quickly repeated, for strings), strum, bass.
     pub style: Option<String>,
+    /// Beats between the notes of a style, such as 1 for a calm `wave`. What is usual for it unless given.
+    pub every: Option<f64>,
+    /// Voices above the bass, 1 to 6. As many as the chord has notes unless given.
+    pub voices: Option<usize>,
+    /// Write only this voice of the chords as a line of long notes, 1 being the highest. So violins, violas and cellos can each play one: write the same `chords`, `voices`, `middle` and `open` for each, with another `voice`. They move by small steps.
+    pub voice: Option<usize>,
+    /// Voices far apart, as in an orchestra, instead of close under one hand.
+    #[serde(default)]
+    pub open: bool,
     /// Key the hand stays near, 60 unless given.
     pub middle: Option<u8>,
     /// Beats per drum step. 0.25 unless given.
@@ -688,6 +734,8 @@ pub struct Part {
     /// Semitones.
     #[serde(default)]
     pub transpose: i32,
+    /// How its loudness moves: points of [beat, dB], such as [[0, -9], [6, 0], [8, -4]]. 0 is as loud as without. It belongs to the pattern, so it goes along to every place, copy and alternative. [] takes it away; left out, it stays.
+    pub loudness: Option<Vec<[f64; 2]>>,
     /// Keep the pattern's earlier notes instead of replacing them. Use it for a second voice.
     #[serde(default)]
     pub add: bool,
@@ -749,6 +797,8 @@ pub struct PatternShape {
     pub strength: Option<f64>,
     /// Strengths grow or fade from the first to the last note, as [first, last] factors.
     pub swell: Option<[f64; 2]>,
+    /// How the loudness of the whole pattern moves, even within held notes: points of [beat, dB], as in pattern_write. [] takes it away.
+    pub loudness: Option<Vec<[f64; 2]>>,
     /// Moves starts to multiples of this many beats.
     pub quantize: Option<f64>,
     /// Makes timing and strength slightly uneven, like a person. 0.3 subtle, 1 loose.
@@ -778,7 +828,10 @@ pub struct Place {
     pub pattern: Option<Which>,
     /// Sound file to place instead of a pattern.
     pub audio: Option<PathBuf>,
-    pub start: f64,
+    /// Beat of the song where it begins.
+    pub start: Option<f64>,
+    /// Instead of `start`, for sound files: the beat on which their loudest moment falls, such as the crash after a long rise.
+    pub loudest_at: Option<f64>,
     /// Beats. Without it, the whole content. A longer clip repeats its pattern.
     pub length: Option<f64>,
     /// Beats to skip at the beginning of the content.
@@ -1213,6 +1266,37 @@ pub struct Listen {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct SoundTry {
+    pub song: Option<SongId>,
+    /// Track whose instrument is tried.
+    pub track: Option<Which>,
+    /// Notes to play one after another, such as ["C4", "A4"]. Some of those it plays in the song, unless given.
+    #[serde(default)]
+    pub notes: Vec<String>,
+    /// How long each is held. 2 unless given.
+    pub seconds: Option<f64>,
+    /// How hard, 1 to 127. 90 unless given.
+    pub strength: Option<u8>,
+    /// With the effects of its track. Without, the instrument alone.
+    #[serde(default)]
+    pub effects: bool,
+    /// First listen to all its recordings and correct those that are out of tune or an octave off.
+    #[serde(default)]
+    pub tune: bool,
+    /// First make all its recordings equally loud for the same strength.
+    #[serde(default)]
+    pub even: bool,
+    /// First leave out slow beginnings of its recordings, so that notes speak on time. Good for melodies.
+    #[serde(default)]
+    pub prompt: bool,
+    /// A sound file instead of a track.
+    pub path: Option<PathBuf>,
+    /// Only a part of the file, in seconds.
+    pub from: Option<f64>,
+    pub to: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct Compare {
     pub song: SongId,
     /// Sound file of the other piece: .wav, .flac, .mp3, .ogg or .m4a.
@@ -1411,7 +1495,7 @@ macro_rules! tools {
         }
     };
 }
-tools!(songs_list song_create song_open song_save song_close song_read song_change track_add track_change pattern_write pattern_read pattern_shape clips_place clips_change effect_add effect_change layer_change collection collection_change collection_place collection_export version alternatives proposal origins scene_change scene_run section_order automation_set plugins_list plugin_params plugin_set plugin_window harmony playback record compose settings show comments_read comment_write listen compare check jobs export history midi_import midi_export sounds_find script);
+tools!(balance sections_listen songs_list song_create song_open song_save song_close song_read song_change track_add track_change pattern_write pattern_read pattern_shape clips_place clips_change effect_add effect_change layer_change collection collection_change collection_place collection_export version alternatives proposal origins scene_change scene_run section_order automation_set plugins_list plugin_params plugin_set plugin_window harmony playback record compose settings show comments_read comment_write listen sound_try compare check jobs export history midi_import midi_export sounds_find script);
 
 impl Server {
     /// Does the tool only look?
@@ -1631,7 +1715,7 @@ fn sound_from(s: &Studio, a: &Sound) -> Result<(Instrument, String)> {
                     let _ = write!(about, "{}", if sure { format!("Sounds like {} (key {:.2}). ", theory::note_name(z.root.round() as u8, false), z.root) } else { "No clear note was heard, so it plays unchanged on C4. ".into() });
                     vec![z]
                 }
-                None => mapping::from_folder(&path()?, a.octaves.unwrap_or(0))?,
+                None => { let (z, said) = mapping::from_folder_heard(&path()?, a.octaves)?; about += &said; z }
             };
             let Some(first) = zones.first() else { return fail("No recordings were given") };
             // Finds unreadable files now rather than as silence later.
@@ -1674,6 +1758,23 @@ fn join(p: &mut Project, track: Id, name: &str) -> Result<()> {
 }
 
 /// Refuses connections that would let sound run in a circle, or into a track that plays by itself.
+/// Where the sound of a track goes.
+fn route(p: &mut Project, id: Id, output: Option<&Which>, sends: &[SendTo]) -> Result<()> {
+    if let Some(o) = output {
+        let to = track(p, o)?;
+        joins(p, id, to)?;
+        p.track_mut(id)?.output = Some(to);
+    }
+    for x in sends {
+        let to = track(p, &x.to)?;
+        if x.gain_db.is_some() { joins(p, id, to)? }
+        let sends = &mut p.track_mut(id)?.sends;
+        sends.retain(|s| s.to != to);
+        sends.extend(x.gain_db.map(|gain_db| kanade_core::Send { to, gain_db: gain_db.min(24.0) }));
+    }
+    Ok(())
+}
+
 fn joins(p: &Project, from: Id, to: Id) -> Result<()> {
     if !p.track(to)?.is_bus() {
         return fail(format!("{} is not a shared track. Make one with track_add", p.track(to)?.name));
@@ -1830,6 +1931,8 @@ impl Server {
                 t.gain_db = a.gain_db.unwrap_or(0.0).min(24.0);
                 t.pan = a.pan.unwrap_or(0.0).clamp(-1.0, 1.0);
                 if let Some(l) = &a.layer { join(p, id, l)? }
+                if let Some(f) = a.far { crate::mix::set_far(p, id, f)? }
+                route(p, id, a.output.as_ref(), &a.sends)?;
                 Ok(id)
             })?;
             let t = format!("Track [{id}] {}. {about}", a.name);
@@ -1853,18 +1956,7 @@ impl Server {
                     p.set_sound(id, sound)?;
                     about = x;
                 }
-                if let Some(o) = a.output {
-                    let to = track(p, &o)?;
-                    joins(p, id, to)?;
-                    p.track_mut(id)?.output = Some(to);
-                }
-                for x in a.sends.unwrap_or_default() {
-                    let to = track(p, &x.to)?;
-                    if x.gain_db.is_some() { joins(p, id, to)? }
-                    let sends = &mut p.track_mut(id)?.sends;
-                    sends.retain(|s| s.to != to);
-                    sends.extend(x.gain_db.map(|gain_db| kanade_core::Send { to, gain_db: gain_db.min(24.0) }));
-                }
+                route(p, id, a.output.as_ref(), &a.sends.unwrap_or_default())?;
                 if a.settings.is_some() || a.program.is_some() || a.bank.is_some() {
                     match p.sound_mut(id)? {
                         Instrument::Synth(x) => *x = merge(x, a.settings.unwrap_or_default(), "the synth")?,
@@ -1890,12 +1982,12 @@ impl Server {
                     t.frozen = x;
                 }
                 if let Some(x) = a.rename { t.name = x }
-                if let Some(x) = a.gain_db { t.gain_db = x.min(24.0) }
                 if let Some(x) = a.pan { t.pan = x.clamp(-1.0, 1.0) }
                 if let Some(x) = a.mute { t.mute = x }
                 if let Some(x) = a.solo { t.solo = x }
                 if let Some([r, g, b]) = a.color { t.color = kanade_core::Color(r, g, b) }
                 if let Some(x) = a.position { p.move_track(id, x)? }
+                if let Some(x) = a.gain_db { p.set_level(id, x)? }
                 p.tidy();
                 Ok(format!("Track [{id}] {} is set. {about}", p.track(id)?.name))
             })?;
@@ -1940,7 +2032,7 @@ impl Server {
                     }
                     if let Some(row) = &part.chords {
                         let row = chord_row(row)?;
-                        let mut n = compose::play_chords(&row, part.style.as_deref().unwrap_or("held"), part.chord_beats.unwrap_or(bar), part.middle.unwrap_or(60).clamp(24, 108), v)?;
+                        let mut n = compose::play_chords(&row, &compose::Playing { style: part.style.as_deref().unwrap_or("held"), beats: part.chord_beats.unwrap_or(bar), middle: part.middle.unwrap_or(60).clamp(24, 108), velocity: v, every: part.every, voices: part.voices, voice: part.voice, open: part.open })?;
                         n.iter_mut().for_each(|n| n.start += part.start);
                         fresh.extend(n);
                     }
@@ -1966,6 +2058,7 @@ impl Server {
                         Some(_) => return fail("`length` must be above 0"),
                         None => q.length.max(((end / bar - 1e-6).ceil() * bar).max(bar)),
                     };
+                    if let Some(l) = &part.loudness { q.set_swell(l.iter().map(|x| (x[0], x[1] as f32)).collect())? }
                     let (name, length) = (q.name.clone(), q.length);
                     let _ = write!(t, "[{id}] {name}: {} notes, {} beats long", q.notes.len(), num(length));
                     if end > length + 1e-6 {
@@ -2004,6 +2097,7 @@ impl Server {
             for line in text::melody(q, p.beats_per_bar, p.key.is_some_and(|k| k.flats())) {
                 let _ = writeln!(t, "{line}");
             }
+            if !q.swell.is_empty() { let _ = writeln!(t, "loudness: {}", text::points(&q.swell)); }
             Ok(t.into())
         })
         .await
@@ -2087,7 +2181,11 @@ impl Server {
                         to.check()?;
                     }
                 }
-                if let (Some(x), true) = (a.stretch, all) { q.length *= x }
+                if let (Some(x), true) = (a.stretch, all) {
+                    q.length *= x;
+                    q.swell.iter_mut().for_each(|p| p.0 *= x);
+                }
+                if let Some(l) = &a.loudness { q.set_swell(l.iter().map(|x| (x[0], x[1] as f32)).collect())? }
                 if let Some(l) = a.length { q.length = positive(l, "length")? }
                 if let Some(n) = a.rename { q.name = n }
                 q.sort();
@@ -2106,14 +2204,27 @@ impl Server {
             let mut lengths = std::collections::HashMap::new();
             for f in a.clips.iter().filter_map(|c| c.audio.as_ref()) {
                 if !lengths.contains_key(f) {
-                    lengths.insert(f.clone(), Sample::read(f)?.seconds());
+                    let x = Sample::read(f)?;
+                    let at = |c: &Place| crate::mix::loudest_at(&x, c.semitones.unwrap_or(0.0), c.reverse);
+                    let peaks: Vec<(u32, bool, f64)> = a.clips.iter().filter(|c| c.audio.as_ref() == Some(f) && c.loudest_at.is_some()).map(|c| (c.semitones.unwrap_or(0.0).to_bits(), c.reverse, at(c))).collect();
+                    lengths.insert(f.clone(), (x.seconds(), peaks));
                 }
             }
             let ids = s.edit(a.song, by, "Place clips", |p| {
                 let mut ids = vec![];
                 for c in a.clips {
-                    finite(&[Some(c.start), c.length, Some(c.offset), c.fade_in, c.fade_out])?;
-                    if c.start < 0.0 || c.offset < 0.0 || c.length.is_some_and(|l| l <= 0.0) {
+                    finite(&[c.start, c.loudest_at, c.length, Some(c.offset), c.fade_in, c.fade_out])?;
+                    let start = match (c.start, c.loudest_at, &c.audio) {
+                        (Some(x), None, _) => x,
+                        (None, Some(b), Some(f)) => {
+                            let kind = (c.semitones.unwrap_or(0.0).to_bits(), c.reverse);
+                            let peak = lengths[f].1.iter().find(|x| (x.0, x.1) == kind).map_or(0.0, |x| x.2);
+                            crate::mix::begin_for(p, b, peak, c.offset)?
+                        }
+                        (None, Some(_), None) => return fail("`loudest_at` is for sound files. Give patterns a `start`"),
+                        _ => return fail("Give each clip either `start` or, for a sound file, `loudest_at`"),
+                    };
+                    if start < 0.0 || c.offset < 0.0 || c.length.is_some_and(|l| l <= 0.0) {
                         return fail("start and offset must be 0 or more, and length above 0");
                     }
                     let place = match (track(p, &c.track), &c.track) {
@@ -2127,15 +2238,15 @@ impl Server {
                             (Content::Pattern { pattern: id }, p.pattern(id)?.length)
                         }
                         (None, Some(path)) => {
-                            let seconds = lengths[&path];
+                            let seconds = lengths[&path].0;
                             let semitones = c.semitones.unwrap_or(0.0);
                             let clock = p.clock();
-                            let whole = clock.beat(clock.seconds(c.start) + seconds / 2f64.powf(semitones as f64 / 12.0)) - c.start;
+                            let whole = clock.beat(clock.seconds(start) + seconds / 2f64.powf(semitones as f64 / 12.0)) - start;
                             (Content::Audio { path, seconds, gain_db: c.gain_db.unwrap_or(0.0), fade_in: c.fade_in.unwrap_or(0.0).max(0.0), fade_out: c.fade_out.unwrap_or(0.0).max(0.0), semitones, reverse: c.reverse, effects: vec![] }, whole)
                         }
                         _ => return fail("Each clip needs either `pattern` or `audio`"),
                     };
-                    let id = p.add_clip(place, c.start, c.length.unwrap_or((whole - c.offset).max(0.01)), content)?;
+                    let id = p.add_clip(place, start, c.length.unwrap_or((whole - c.offset).max(0.01)), content)?;
                     p.clip_mut(id)?.offset = c.offset;
                     ids.push(id);
                 }
@@ -2269,9 +2380,9 @@ impl Server {
                     p.tracks.iter_mut().filter(|t| t.layer == Some(id)).for_each(|t| t.layer = None);
                     for t in ids { p.set_layer(t, Some(id))? }
                 }
+                if let Some(x) = a.gain_db { p.set_layer_level(id, x)? }
                 let l = p.layer_mut(id)?;
                 if let Some(x) = a.rename { l.name = x }
-                if let Some(x) = a.gain_db { l.gain_db = x.min(24.0) }
                 if let Some(x) = a.mute { l.mute = x }
                 if let Some(x) = a.solo { l.solo = x }
                 if let Some(x) = a.needed { l.needed = x }
@@ -2557,6 +2668,7 @@ impl Server {
                 ScriptDo::List => s.scripts().iter().map(line).collect::<String>().into(),
                 ScriptDo::Read => s.script(named()?)?.text.into(),
                 ScriptDo::Save => { s.save_script(named()?, a.text.as_deref().ok_or_else(|| Error("Give `text`".into()))?)?; "Kept".into() }
+                ScriptDo::Data => match a.song { Some(x) => crate::shape::of_song(&*s.song(x)?.project())?, None => crate::shape::of_any_song()? }.into(),
                 ScriptDo::Remove => { s.remove_script(named()?)?; "Removed".into() }
                 ScriptDo::Run => {
                     let x = match &a.text { Some(t) => Script::new(a.name.as_deref().unwrap_or("Script"), t, false), None => s.script(named()?)? };
@@ -3111,6 +3223,65 @@ impl Server {
             }
             let pictures = if a.no_picture { vec![] } else { vec![kanade_export::listen::picture(&r.sound, r.rate, 1000, 420)?] };
             Ok(Reply { text: t, pictures })
+        })
+        .await
+    }
+
+    #[tool(description = "How loud and how near the tracks are beside each other, measured while each plays; and to set that in one step: say how loud (dB compared with the leading track) and how far away each should be. Faders, moving levels and echo follow. Much quicker than guessing faders")]
+    async fn balance(&self, Parameters(a): Parameters<Balance>, call: Call) -> Out {
+        self.run(call, move |s, by| {
+            finite(&[a.from, a.to])?;
+            let p = s.song(a.song)?.project();
+            let range = part(&p, a.from, a.to)?;
+            let against = a.against.as_ref().map(|w| track(&p, w)).transpose()?;
+            let name = |id: Id| p.track(id).map_or(String::new(), |t| t.name.clone());
+            if a.tracks.is_empty() {
+                let l = s.places(a.song, range)?;
+                let lead = match against { Some(x) => x, None => crate::mix::leader(&l, &[]).ok_or_else(|| Error("Everything is silent here".into()))? };
+                let Some(zero) = l.iter().find(|x| x.track == lead).and_then(|x| x.loudness) else { return fail(format!("{} is silent here", name(lead))) };
+                let mut t = format!("Compared with {} at {zero:.1} LUFS; far from 0 (front) to 1:", name(lead));
+                for x in &l { let _ = write!(t, "\n  {}: {}, far {:.2}", x.name, x.loudness.map_or("silent".into(), |l| format!("{:+.1} dB", l - zero)), x.far); }
+                return Ok(t.into());
+            }
+            let wishes = a.tracks.iter().map(|x| Ok(crate::mix::Wish { track: track(&p, &x.track)?, level: x.level, far: x.far })).collect::<Result<Vec<_>>>()?;
+            let (lead, moved) = s.balance(a.song, range, against, &wishes, &by)?;
+            let mut t = if wishes.iter().any(|w| w.level.is_some()) { format!("Measured by {}:", name(lead)) } else { "Set:".to_owned() };
+            for m in &moved {
+                let mut what = vec![];
+                if m.by.abs() >= 0.05 { what.push(format!("fader {:+.1} dB", m.by)) }
+                if let Some(f) = m.far { what.push(format!("far {f:.2}")) }
+                if let Some(r) = &m.remark { what.push(r.clone()) }
+                let _ = write!(t, "\n  {}: {}", name(m.track), if what.is_empty() { "was right already".into() } else { what.join(", ") });
+            }
+            Ok(t.into())
+        })
+        .await
+    }
+
+    #[tool(description = "One table of how the song moves from section to section: loudness, tone, width and how many tracks play in each, with what sounds too much alike. Shows whether a climax really is one", annotations(read_only_hint = true))]
+    async fn sections_listen(&self, Parameters(a): Parameters<Sections>, call: Call) -> Out {
+        self.run(call, move |s, _| Ok(crate::mix::table(&s.scenery(a.song)?).into())).await
+    }
+
+    #[tool(description = "Play single notes of an instrument, unheard, and say what a listener would notice: in tune and even or not, a plain tone or full of air, vibrato and wobble, how it begins and ends, dark or bright. Do this with every new sound, above all your own patches. Can also correct recordings that are out of tune, uneven or late, or describe a sound file")]
+    async fn sound_try(&self, Parameters(a): Parameters<SoundTry>, call: Call) -> Out {
+        self.run(call, move |s, by| {
+            finite(&[a.seconds, a.from, a.to])?;
+            if let Some(f) = &a.path {
+                if a.track.is_some() { return fail("Give `track` or `path`, not both") }
+                let Some(x) = crate::timbre::of_file(f, a.from, a.to)? else { return Ok("Silent".into()) };
+                let note = x.note.map_or("No clear pitch".into(), |n| { let k = n.round().clamp(0.0, 127.0); format!("Sounds like {}{}", theory::note_name(k as u8, false), crate::timbre::off(k, n).map_or(String::new(), |t| format!(", {t}"))) });
+                return Ok(format!("{note}{}", x.traits().iter().map(|t| format!("\n- {}", crate::timbre::said(t))).collect::<String>()).into());
+            }
+            let (Some(song), Some(which)) = (a.song, &a.track) else { return fail("Give `song` and `track`, or `path`") };
+            let id = track(&s.song(song)?.project(), which)?;
+            let mut t = String::new();
+            let m = crate::timbre::Mend { tune: a.tune, even: a.even, prompt: a.prompt };
+            if m != Default::default() { t = format!("Corrected: {}\n", s.mend(song, id, m, &by)?.join("; ")) }
+            let keys = a.notes.iter().map(|n| theory::parse_note(n)).collect::<Result<Vec<_>>>()?;
+            let l = s.try_sound(song, id, &crate::timbre::Trial { keys, seconds: a.seconds.unwrap_or(2.0), velocity: a.strength.unwrap_or(90), effects: a.effects })?;
+            t += &crate::timbre::words(&l);
+            Ok(t.into())
         })
         .await
     }

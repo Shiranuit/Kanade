@@ -12,6 +12,9 @@ A music studio that people and AI assistants can use together. *Kanade* (奏で)
 - **One track, one instrument.** Add a track, choose its sound, write its notes in the piano roll, press Space. A new song shows the way.
 - **Samples.** Put several on one track. Cut, trim, turn round, retune and rearrange them, and give a single piece effects of its own.
 - **Comments.** Choose part of a track, or some notes, and say what should change. Your assistant reads it, answers in the thread and does the work.
+- **Notes that sing.** Notes can slide into each other, fall away and have vibrato, in every instrument. Whole patterns swell and fade, also within held notes.
+- **What a sound is like.** Kanade tries an instrument and says what a listener would notice: out of tune, uneven, late, wavering. It can put recordings right.
+- **Balance.** Kanade listens to each track on its own. Then pull each to where you want it, louder or softer, nearer or further away. A table shows how the song moves from section to section.
 - **Sounds.** A built-in synth, SoundFonts, folders of recordings, drum kits and VST3 plugins. Plugins are sorted by kind and show their interface inside Kanade. Each runs in a process of its own, so a crash does not take your song with it. Any single sound can become an instrument: its note is recognized.
 - **Recording.** From a microphone or from what the computer plays, alone or in time with the song.
 - **Layers, scenes and sections.** Tracks form layers that can play together or alone. A scene remembers which of them are heard and how loud. Sections can loop, lead on, or be played in another order. All of it can be exported ready for a game engine.
@@ -22,7 +25,7 @@ A music studio that people and AI assistants can use together. *Kanade* (奏で)
 - **Scripts.** Small programs in [Luau](https://luau.org) change songs, draw automation and build instruments and effects from simple parts. They can use every tool, run as one undoable step, and touch files only if you allow it.
 - **Songs as text.** Save a song as a folder with one readable file per track and pattern, for git.
 - **Where sounds come from.** Kanade reads licences beside your samples, warns about unknown ones and writes the credits.
-- **Help with composing.** Chord rows by mood, what could come next, chords for a melody, and a look over your notes.
+- **Help with composing.** Chord rows by mood, what could come next, chords for a melody, many ways to play them, voices that move by small steps, and a look over your notes.
 - **Your arrangement.** Drag the parts of the window where you like, or give them windows of their own.
 - **Harmony.** Chord names above the notes, scale shading, key guessing, clash checks. Japanese scales are included.
 - **Mixing and mastering.** EQ, compressor, limiter, reverb, delay, saturator, chorus, stereo width, sends, automation, loudness targets.

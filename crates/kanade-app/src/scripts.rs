@@ -25,6 +25,8 @@ pub struct Scripts {
     said: Option<(bool, String)>,
     /// The patch that is being written: of a track or an effect, its text, and what is wrong with it.
     patch: Option<(Id, String, Option<String>)>,
+    /// How the data of the song is built, while it is shown.
+    shape: Option<String>,
 }
 
 impl Scripts {
@@ -139,8 +141,18 @@ fn one(app: &mut App, ui: &mut Ui, x: &Script, s: &Shown) {
         Some(text) => {
             if ui.button("Save").on_hover_text("Ctrl+S in the text").clicked() { keep(app, &x.name, text) }
             if ui.button("Cancel").clicked() { app.scripts.text = None }
+            if ui.button("How a song is built").on_hover_text("The names of everything that kanade.song() gives, with examples from this song").clicked() {
+                match kanade_studio::shape::of_song(&s.p) { Ok(t) => app.scripts.shape = Some(t), Err(e) => app.toast(e.0, true) }
+            }
         }
     });
+    if let Some(x) = &app.scripts.shape {
+        let mut open = true;
+        Window::new("How a song is built").open(&mut open).default_size(vec2(640.0, 520.0)).default_pos(ui.ctx().content_rect().center() - vec2(320.0, 280.0)).collapsible(false).show(ui.ctx(), |ui| {
+            ScrollArea::both().auto_shrink(false).show(ui, |ui| ui.add(Label::new(RichText::new(x.as_str()).monospace().size(12.0)).selectable(true).extend()));
+        });
+        if !open { app.scripts.shape = None }
+    }
     match &mut app.scripts.text {
         Some(text) => {
             let e = ui.add(TextEdit::multiline(text).code_editor().desired_rows(16).desired_width(f32::INFINITY));

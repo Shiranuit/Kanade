@@ -8,6 +8,8 @@
 
 mod app;
 mod beside;
+mod ear;
+mod weigh;
 mod browser;
 mod collection;
 mod comments;

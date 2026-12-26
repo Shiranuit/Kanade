@@ -74,12 +74,34 @@ pub struct Pattern {
     pub name: String,
     pub length: f64,
     pub notes: Vec<Note>,
+    /// How much louder (dB) it gets over its beats, in straight lines between points. It goes wherever the notes go.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub swell: Vec<(f64, f32)>,
     /// The theme of the collection it was made from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub theme: Option<String>,
 }
 
+/// The value of a curve at a place, in straight lines between points that lie in order.
+pub fn along(points: &[(f64, f32)], beat: f64) -> Option<f32> {
+    let i = points.partition_point(|p| p.0 <= beat);
+    match (i.checked_sub(1).map(|i| points[i]), points.get(i)) {
+        (None, None) => None,
+        (Some(a), None) => Some(a.1),
+        (None, Some(b)) => Some(b.1),
+        (Some(a), Some(b)) => Some(a.1 + (b.1 - a.1) * ((beat - a.0) / (b.0 - a.0)) as f32),
+    }
+}
+
 impl Pattern {
+    /// Gives it another swell, put in order and kept within reason.
+    pub fn set_swell(&mut self, mut points: Vec<(f64, f32)>) -> Result<()> {
+        if points.iter().any(|p| !p.0.is_finite() || !p.1.is_finite() || p.0 < 0.0) { return fail("A swell needs beats from 0 on, and levels in dB") }
+        points.iter_mut().for_each(|p| p.1 = p.1.clamp(-60.0, 24.0));
+        points.sort_by(|a, b| a.0.total_cmp(&b.0));
+        self.swell = points;
+        Ok(())
+    }
     pub fn sort(&mut self) {
         self.notes.sort_by(|a, b| a.start.total_cmp(&b.start).then(a.pitch.cmp(&b.pitch)));
     }
@@ -117,11 +139,14 @@ pub struct Zone {
     pub loop_range: Option<(f32, f32)>,
     /// Plays to its end no matter when the key is released.
     pub one_shot: bool,
+    /// Seconds of the recording to leave out at its beginning.
+    #[serde(default, skip_serializing_if = "nothing")]
+    pub skip: f32,
 }
 
 impl Default for Zone {
     fn default() -> Self {
-        Self { path: PathBuf::new(), low_key: 0, high_key: 127, low_velocity: 0, high_velocity: 127, root: 60.0, gain_db: 0.0, pan: 0.0, loop_range: None, one_shot: false }
+        Self { path: PathBuf::new(), low_key: 0, high_key: 127, low_velocity: 0, high_velocity: 127, root: 60.0, gain_db: 0.0, pan: 0.0, loop_range: None, one_shot: false, skip: 0.0 }
     }
 }
 
@@ -190,6 +215,10 @@ pub struct PluginRef {
     pub wheel: f32,
     #[serde(skip)]
     pub state: Arc<PluginBlob>,
+}
+
+fn nothing(x: &f32) -> bool {
+    *x == 0.0
 }
 
 fn two() -> f32 {
@@ -513,13 +542,7 @@ pub struct Automation {
 
 impl Automation {
     pub fn at(&self, beat: f64) -> Option<f32> {
-        let i = self.points.partition_point(|p| p.0 <= beat);
-        match (i.checked_sub(1).map(|i| self.points[i]), self.points.get(i)) {
-            (None, None) => None,
-            (Some(a), None) => Some(a.1),
-            (None, Some(b)) => Some(b.1),
-            (Some(a), Some(b)) => Some(a.1 + (b.1 - a.1) * ((beat - a.0) / (b.0 - a.0)) as f32),
-        }
+        along(&self.points, beat)
     }
 }
 
@@ -776,6 +799,24 @@ impl Project {
         p
     }
 
+    /// Sets the level of a track. A curve that moves the level goes along, so that it is heard.
+    pub fn set_level(&mut self, track: Id, db: f32) -> Result<()> {
+        let db = db.min(24.0);
+        let by = db - std::mem::replace(&mut self.track_mut(track)?.gain_db, db);
+        self.shift(Target::TrackGain { track }, by);
+        Ok(())
+    }
+    /// The same for a layer.
+    pub fn set_layer_level(&mut self, layer: Id, db: f32) -> Result<()> {
+        let db = db.min(24.0);
+        let by = db - std::mem::replace(&mut self.layer_mut(layer)?.gain_db, db);
+        self.shift(Target::LayerGain { layer }, by);
+        Ok(())
+    }
+    fn shift(&mut self, target: Target, by: f32) {
+        if by.is_finite() { self.automation.iter_mut().filter(|a| a.target == target).flat_map(|a| &mut a.points).for_each(|p| p.1 += by) }
+    }
+
     /// Gives a track another instrument. Its notes, level and effects stay.
     pub fn set_sound(&mut self, track: Id, instrument: Instrument) -> Result<()> {
         *self.sound_mut(track)? = instrument;
@@ -807,7 +848,7 @@ impl Project {
 
     pub fn add_pattern(&mut self, name: &str, length: f64) -> Id {
         let id = self.new_id();
-        self.patterns.push(Arc::new(Pattern { id, name: name.into(), length, notes: vec![], theme: None }));
+        self.patterns.push(Arc::new(Pattern { id, name: name.into(), length, notes: vec![], swell: vec![], theme: None }));
         id
     }
     /// `name`, or `name 2` and so on when that is taken.

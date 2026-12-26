@@ -181,40 +181,147 @@ pub fn harmonize(notes: &[Note], key: Key, length: f64, grid: f64) -> Vec<Chord>
     out
 }
 
-pub const STYLES: [(&str, &str); 5] = [("held", "Long chords"), ("pulse", "Steady pulse"), ("broken", "One note after another"), ("strum", "Strummed"), ("bass", "Only the bass")];
+pub const STYLES: [(&str, &str); 11] = [
+    ("held", "Long chords"), ("pulse", "Steady pulse"), ("offbeat", "Between the beats"), ("waltz", "Bass, then chords"),
+    ("broken", "One note after another"), ("rocking", "Low, high, middle, high"), ("wave", "Wide waves, up and down"), ("roll", "Rolled upwards, then held"),
+    ("shimmer", "Trembling, quickly repeated"), ("strum", "Strummed"), ("bass", "Only the bass"),
+];
 
-/// Notes that play a row of chords, each `beats` long, moving the hand as little as possible.
-pub fn play_chords(chords: &[Chord], style: &str, beats: f64, middle: u8, velocity: u8) -> Result<Vec<Note>> {
+/// How a row of chords is played.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Playing<'a> {
+    /// One of [`STYLES`].
+    pub style: &'a str,
+    /// How long each chord lasts.
+    pub beats: f64,
+    /// Key the hand stays near.
+    pub middle: u8,
+    pub velocity: u8,
+    /// Beats between notes that follow each other. Without it, what is usual for the style.
+    pub every: Option<f64>,
+    /// How many voices the chords have above the bass. Without it, as many as the chord has notes.
+    pub voices: Option<usize>,
+    /// Only this voice as a line of its own, 1 being the highest. Its notes go on where they do not change.
+    pub voice: Option<usize>,
+    /// The voices lie far apart, as in an orchestra, instead of under one hand.
+    pub open: bool,
+}
+
+impl Default for Playing<'_> {
+    fn default() -> Self {
+        Self { style: "held", beats: 4.0, middle: 60, velocity: 90, every: None, voices: None, voice: None, open: false }
+    }
+}
+
+/// Lays a row of chords out for voices, lowest first, so that each moves as little as possible.
+pub fn lead(chords: &[Chord], voices: Option<usize>, middle: u8, open: bool) -> Vec<Vec<u8>> {
+    let reach = if open { 17 } else { 11 };
+    let window: Vec<u8> = (middle.saturating_sub(reach)..=middle.saturating_add(reach).min(127)).collect();
+    let mut out: Vec<Vec<u8>> = vec![];
+    for c in chords {
+        let mut classes = c.classes();
+        let n = voices.unwrap_or(classes.len().min(4)).clamp(1, 6);
+        // With few voices the fifth goes first, as it says least.
+        while classes.len() > n.max(1) { let at = if classes.len() > 2 { 2 } else { 1 }; classes.remove(at); }
+        let keys: Vec<u8> = window.iter().copied().filter(|p| classes.contains(&(p % 12))).collect();
+        let before = out.last().filter(|b| b.len() == n).cloned();
+        let third = classes.get(1).copied();
+        let cost = |w: &[u8]| -> f64 {
+            let missing = classes.iter().filter(|k| !w.iter().any(|p| p % 12 == **k)).count() as f64 * 60.0;
+            let centre = (w.iter().map(|p| *p as f64).sum::<f64>() / n as f64 - middle as f64).abs();
+            let gaps: f64 = w.windows(2).map(|g| { let g = g[1] as f64 - g[0] as f64; if open { (4.0 - g).max(0.0) * 2.0 + (g - 12.0).max(0.0) * 2.0 } else { (g - 7.0).max(0.0) * 1.5 } }).sum();
+            // A third that is doubled sticks out.
+            let double = third.map_or(0.0, |k| (w.iter().filter(|p| **p % 12 == k).count() as f64 - 1.0).max(0.0) * 3.0);
+            let Some(b) = &before else { return missing + centre * 1.5 + gaps + double };
+            let steps: f64 = w.iter().zip(b).map(|(x, y)| { let d = (*x as f64 - *y as f64).abs(); d + (d - 4.0).max(0.0) * 1.5 }).sum();
+            // Two voices that stay a fifth or an octave apart while both move melt into one.
+            let mut same = 0.0;
+            for i in 0..n { for k in i + 1..n { if w[i] != b[i] && w[k] as i32 - w[i] as i32 == b[k] as i32 - b[i] as i32 && matches!((w[k] - w[i]) % 12, 0 | 7) { same += 4.0 } } }
+            missing + steps + same + gaps + double + (centre - 3.0).max(0.0) * 1.2
+        };
+        let mut best: (f64, Vec<u8>) = (f64::INFINITY, vec![]);
+        // All ways to choose that many keys, in rising order.
+        let mut at: Vec<usize> = (0..n).collect();
+        while n <= keys.len() {
+            let w: Vec<u8> = at.iter().map(|i| keys[*i]).collect();
+            let x = cost(&w);
+            if x < best.0 { best = (x, w) }
+            let Some(i) = (0..n).rev().find(|i| at[*i] < keys.len() - n + i) else { break };
+            at[i] += 1;
+            for k in i + 1..n { at[k] = at[k - 1] + 1 }
+        }
+        out.push(best.1);
+    }
+    out
+}
+
+/// Notes that play a row of chords, moving each voice as little as possible.
+pub fn play_chords(chords: &[Chord], how: &Playing) -> Result<Vec<Note>> {
+    let &Playing { style, beats, middle, velocity, .. } = how;
     if !(0.25..=64.0).contains(&beats) { return fail("A chord lasts between 0.25 and 64 beats") }
     if !STYLES.iter().any(|s| s.0 == style) { return fail(format!("There is no style \"{style}\". There are: {}", STYLES.map(|s| s.0).join(", "))) }
-    let mut out = vec![];
-    let mut hand: Vec<u8> = vec![];
-    let mut add = |start: f64, length: f64, pitch: u8, velocity: u8| out.push(Note::new(start, length, pitch.min(127), velocity));
-    for (i, c) in chords.iter().enumerate() {
+    if how.every.is_some_and(|e| !(0.05..=16.0).contains(&e)) { return fail("Notes follow each other after 0.05 to 16 beats") }
+    if how.voices.is_some_and(|v| !(1..=6).contains(&v)) { return fail("There can be 1 to 6 voices") }
+    let hands = lead(chords, how.voices, middle, how.open);
+    let mut out: Vec<Note> = vec![];
+    if let Some(v) = how.voice {
+        let most = hands.iter().map(Vec::len).max().unwrap_or(0);
+        if v == 0 || v > most { return fail(format!("There is no voice {v}. The highest is 1, the lowest {most}")) }
+        if hands.iter().any(|h| h.len() < v) { return fail("Not every chord has that many notes. Give `voices`, so that all have the same") }
+        for (i, h) in hands.iter().enumerate() {
+            let (at, pitch) = (i as f64 * beats, h[h.len() - v]);
+            match out.last_mut() { Some(l) if l.pitch == pitch => l.length += beats, _ => out.push(Note::new(at, beats, pitch, velocity)) }
+        }
+        return Ok(out);
+    }
+    let mut add = |start: f64, length: f64, pitch: u8, velocity: u8| if length > 0.01 { out.push(Note::new(start, length, pitch.min(127), velocity)) };
+    for (i, (c, hand)) in chords.iter().zip(&hands).enumerate() {
         let at = i as f64 * beats;
         let low = middle.saturating_sub(12).max(12);
         let bass = { let b = c.bass.unwrap_or(c.root); low - 12 + (b + 144 - (low - 12)) % 12 };
-        let mut classes = c.classes();
-        classes.truncate(4);
-        // All ways to stack the chord near the middle; the closest to the hand's place wins.
-        let ways = (middle.saturating_sub(9)..middle.saturating_add(4)).filter(|p| classes.contains(&(p % 12))).map(|p| c.voicing(p, classes.len()));
-        let far = |w: &Vec<u8>| if hand.is_empty() { w.iter().map(|p| (*p as i32 - middle as i32).abs()).sum::<i32>() } else { w.iter().map(|p| hand.iter().map(|h| (*h as i32 - *p as i32).abs()).min().unwrap_or(0)).sum::<i32>() * 4 + (w[0] as i32 - middle as i32).abs() / 3 };
-        hand = ways.min_by_key(far).unwrap_or_default();
-        let soft = (velocity as f64 * 0.8) as u8;
+        let soft = (velocity as f64 * 0.8).max(1.0) as u8;
+        // The places of notes that follow each other, and how long each has.
+        let places = |usual: f64| { let e = how.every.unwrap_or(usual); let n = ((beats / e + 1e-6).floor() as usize).max(1); (0..n).map(move |k| (k, k as f64 * e, e.min(beats - k as f64 * e))) };
+        let all: Vec<u8> = std::iter::once(bass).chain(hand.iter().copied()).collect();
+        let run = |order: &[u8], usual: f64, add: &mut dyn FnMut(f64, f64, u8, u8)| for (k, t, l) in places(usual) { add(at + t, l, order[k % order.len()], if k % 4 == 0 { velocity } else { soft }) };
         match style {
             "bass" => add(at, beats, bass, velocity),
             "pulse" => {
                 add(at, beats, bass, velocity);
-                for k in 0..beats.floor().max(1.0) as usize { hand.iter().for_each(|p| add(at + k as f64, 0.5, *p, if k == 0 { velocity } else { soft })) }
+                for (k, t, l) in places(1.0) { hand.iter().for_each(|p| add(at + t, l * 0.5, *p, if k == 0 { velocity } else { soft })) }
             }
+            "offbeat" => {
+                add(at, beats, bass, velocity);
+                for (_, t, l) in places(1.0) { hand.iter().for_each(|p| add(at + t + l * 0.5, l * 0.4, *p, soft)) }
+            }
+            "waltz" => for (k, t, l) in places(1.0) {
+                if k == 0 { add(at, l, bass, velocity) } else { hand.iter().for_each(|p| add(at + t, l * 0.7, *p, soft)) }
+            },
             "broken" => {
                 add(at, beats, bass, velocity);
                 let up: Vec<u8> = hand.iter().copied().chain([hand.first().map_or(60, |p| p.saturating_add(12))]).collect();
                 let order: Vec<u8> = up.iter().copied().chain(up.iter().rev().skip(1).take(up.len().saturating_sub(2)).copied()).collect();
-                for k in 0..(beats * 2.0).floor().max(1.0) as usize { add(at + k as f64 * 0.5, 0.5, order[k % order.len()], if k % 4 == 0 { velocity } else { soft }) }
+                run(&order, 0.5, &mut add);
             }
-            "strum" => std::iter::once(bass).chain(hand.iter().copied()).enumerate().for_each(|(k, p)| { let late = k as f64 * 0.04; add(at + late, beats - late, p, velocity) }),
-            _ => std::iter::once(bass).chain(hand.iter().copied()).for_each(|p| add(at, beats, p, velocity)),
+            "rocking" => {
+                add(at, beats, bass, velocity);
+                let (first, last) = (hand.first().copied().unwrap_or(60), hand.last().copied().unwrap_or(60));
+                run(&[first, last, hand.get(1).copied().unwrap_or(first), last], 0.5, &mut add);
+            }
+            "wave" => {
+                // From the bass over two octaves and back.
+                let up: Vec<u8> = all.iter().copied().chain(hand.iter().map(|p| p.saturating_add(12)).filter(|p| Some(p) != hand.last().as_ref().copied())).collect();
+                let order: Vec<u8> = up.iter().copied().chain(up.iter().rev().skip(1).take(up.len().saturating_sub(2)).copied()).collect();
+                run(&order, 0.5, &mut add);
+            }
+            "shimmer" => for (k, t, l) in places(0.25) { hand.iter().for_each(|p| add(at + t, l, *p, if k % 4 == 0 { soft } else { (soft as f64 * 0.85) as u8 })) },
+            "strum" | "roll" => {
+                // A roll takes its time and reaches an octave higher.
+                let e = how.every.unwrap_or(if style == "roll" { 0.125 } else { 0.04 }).min(beats / 10.0);
+                let more: Vec<u8> = if style == "roll" { hand.iter().map(|p| p.saturating_add(12)).collect() } else { vec![] };
+                all.iter().chain(&more).enumerate().for_each(|(k, p)| add(at + k as f64 * e, beats - k as f64 * e, *p, velocity));
+            }
+            _ => all.iter().for_each(|p| add(at, beats, *p, velocity)),
         }
     }
     Ok(out)
@@ -352,12 +459,53 @@ mod tests {
     fn played_chords_hold_their_notes_and_stay_close() {
         let row: Vec<Chord> = ["Am", "F", "C", "G7"].map(|c| Chord::parse(c).unwrap()).to_vec();
         for (s, _) in STYLES {
-            let n = play_chords(&row, s, 4.0, 62, 90).unwrap();
+            let how = Playing { style: s, middle: 62, ..Default::default() };
+            let n = play_chords(&row, &how).unwrap();
             assert!(n.iter().all(|n| n.end() <= 16.001 && row[(n.start / 4.0) as usize].classes().contains(&(n.pitch % 12))), "{s}");
         }
-        let held = play_chords(&row, "held", 4.0, 62, 90).unwrap();
+        let held = play_chords(&row, &Playing { middle: 62, ..Default::default() }).unwrap();
         assert!(held.iter().filter(|n| n.pitch > 50).all(|n| (50..=78).contains(&n.pitch)), "{held:?}");
-        assert!(play_chords(&row, "loud", 4.0, 62, 90).is_err());
+        assert!(play_chords(&row, &Playing { style: "loud", ..Default::default() }).is_err());
+    }
+
+    #[test]
+    fn voices_move_by_small_steps() {
+        let row: Vec<Chord> = ["Dm", "Bb", "F", "C", "Gm", "A7", "Dm", "Bb", "C", "Dm"].map(|c| Chord::parse(c).unwrap()).to_vec();
+        for (voices, open, most) in [(3, false, 2.6), (4, false, 2.6), (4, true, 3.0), (5, true, 3.0)] {
+            let l = lead(&row, Some(voices), 62, open);
+            for (c, w) in row.iter().zip(&l) {
+                assert!(w.len() == voices && w.windows(2).all(|g| g[0] < g[1]), "{w:?}");
+                assert!(w.iter().all(|p| c.classes().contains(&(p % 12))), "{w:?}");
+                // The tones that make the chord what it is are all there.
+                assert!(c.classes().iter().take(2).all(|k| w.iter().any(|p| p % 12 == *k)), "{w:?}");
+            }
+            let steps: Vec<i32> = l.windows(2).flat_map(|w| w[0].iter().zip(&w[1]).map(|(a, b)| (*a as i32 - *b as i32).abs()).collect::<Vec<_>>()).collect();
+            let mean = steps.iter().sum::<i32>() as f64 / steps.len() as f64;
+            assert!(mean < most && steps.iter().all(|s| *s <= 9), "{voices} {open}: {mean} {l:?}");
+            if open { assert!(l.iter().all(|w| w[voices - 1] - w[0] >= 12), "{l:?}") }
+        }
+        // Each voice as a line of its own; together they are the chords.
+        let how = Playing { voices: Some(4), open: true, middle: 62, ..Default::default() };
+        let hands = lead(&row, Some(4), 62, true);
+        for v in 1..=4 {
+            let line = play_chords(&row, &Playing { voice: Some(v), ..how.clone() }).unwrap();
+            assert!((line.iter().map(|n| n.length).sum::<f64>() - 40.0).abs() < 1e-9);
+            for (i, h) in hands.iter().enumerate() { let at = i as f64 * 4.0; assert_eq!(line.iter().find(|n| n.start <= at && n.end() > at).unwrap().pitch, h[4 - v]) }
+        }
+        assert!(play_chords(&row, &Playing { voice: Some(5), ..how.clone() }).is_err() && play_chords(&row, &Playing { voices: Some(9), ..how }).is_err());
+        // Any chord anywhere can be laid out.
+        for m in [24, 40, 100, 108] { assert!(lead(&row, None, m, false).iter().all(|w| w.len() >= 3), "{m}") }
+    }
+
+    #[test]
+    fn styles_keep_the_pace_they_are_given() {
+        let row = [Chord::parse("Dm").unwrap()];
+        let starts = |style, every| { let mut l: Vec<f64> = play_chords(&row, &Playing { style, every, ..Default::default() }).unwrap().iter().map(|n| n.start).collect(); l.sort_by(f64::total_cmp); l.dedup(); l };
+        assert_eq!(starts("broken", Some(1.0)), [0.0, 1.0, 2.0, 3.0]);
+        assert_eq!(starts("offbeat", None), [0.0, 0.5, 1.5, 2.5, 3.5]);
+        assert_eq!(starts("waltz", Some(1.0)).len(), 4);
+        assert_eq!(starts("shimmer", None).len(), 16);
+        assert!(starts("roll", None).len() == 7);
     }
 
     #[test]

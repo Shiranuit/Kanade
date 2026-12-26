@@ -159,3 +159,36 @@ fn the_library_works() {
     drop(a);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn scripts_share_code_and_know_how_a_song_is_built() {
+    let (channel, dir, studio) = setup("scripts-share");
+    serve::start(studio.clone(), channel.clone()).unwrap();
+    let mut a = Agent::new(&channel, "Sharing");
+    let s = song(&mut a, json!({"name": "Shared"}));
+    let save = |a: &mut Agent, name: &str, text: &str| a.ok("script", json!({"action": "save", "name": name, "text": text}));
+    save(&mut a, "Helpers", "local n = 0\nreturn { count = function() n += 1 return n end, lead = function(name) return kanade.track_add{name = name, kind = 'synth'} end }");
+    save(&mut a, "Round", "return kanade.use('Trip')");
+    save(&mut a, "Trip", "return kanade.use('Round')");
+    save(&mut a, "Nothing", "local x = 1");
+    // It is run once, however often it is asked for, and has the same tools.
+    let t = a.ok("script", json!({"song": s, "text": "local h = kanade.use('helpers')\nh.count()\nh.lead('From afar')\nreturn kanade.use('Helpers').count()"}));
+    assert!(t.contains('2'), "{t}");
+    assert!(a.ok("song_read", json!({"song": s})).contains("From afar"));
+    assert!(a.no("script", json!({"song": s, "text": "kanade.use('Round')"})).contains("uses itself"));
+    assert!(a.no("script", json!({"song": s, "text": "kanade.use('Nothing')"})).contains("returns nothing"));
+    assert!(a.no("script", json!({"song": s, "text": "kanade.use('Nobody')"})).contains("There are: "));
+
+    // One of everything is in the example, so everything is told.
+    let p = kanade_studio::shape::example().unwrap();
+    kanade_core::file::valid(&p).unwrap();
+    let t = a.ok("script", json!({"action": "data"}));
+    for x in ["beats_per_bar: 4", "low_velocity", "threshold_db", "vibrato", "swell?: [[0,-9],[4,0]]", "next_id", "loop_range: [0,4]", "type \"reverb\" {", "bend?: {"] { assert!(t.contains(x), "{x} is missing in\n{t}") }
+    for (k, v) in serde_json::to_value(&p).unwrap().as_object().unwrap() { assert!(t.contains(&format!("\n  {k}: ")), "{k}: {v}") }
+    assert!(t.len() < 7000, "{} characters", t.len());
+    println!("{t}");
+    let t = a.ok("script", json!({"action": "data", "song": s}));
+    assert!(t.contains("\"Shared\"") && !t.contains("low_velocity"), "{t}");
+    drop(a);
+    std::fs::remove_dir_all(dir).unwrap();
+}

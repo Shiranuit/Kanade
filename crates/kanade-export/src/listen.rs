@@ -30,6 +30,23 @@ fn power(sound: &Stereo, columns: usize) -> Vec<Vec<f32>> {
         .collect()
 }
 
+/// Average power of a mono sound in each narrow band, and how many Hz lie between two of them.
+pub fn spectrum(x: &[f32], rate: u32) -> (Vec<f32>, f32) {
+    let size = x.len().next_power_of_two().clamp(2048, 32768);
+    let size = if size > x.len() && size > 2048 { size / 2 } else { size };
+    let fft = FftPlanner::new().plan_fft_forward(size);
+    let mut sum = vec![0f32; size / 2];
+    let last = x.len().saturating_sub(size);
+    let count = last / (size / 2) + 1;
+    for c in 0..count {
+        let from = if count > 1 { last * c / (count - 1) } else { 0 };
+        let mut b: Vec<Complex<f32>> = (0..size).map(|i| Complex::new(x.get(from + i).copied().unwrap_or(0.0) * (0.5 - 0.5 * (i as f32 * std::f32::consts::TAU / size as f32).cos()), 0.0)).collect();
+        fft.process(&mut b);
+        for (s, v) in sum.iter_mut().zip(&b) { *s += v.norm_sqr() / count as f32 }
+    }
+    (sum, rate as f32 / size as f32)
+}
+
 /// Share of the energy in each of [`REGIONS`], in dB below the whole.
 pub fn balance(sound: &Stereo, rate: u32) -> [f32; 7] {
     let columns = (sound[0].len() / SIZE).clamp(1, 400);

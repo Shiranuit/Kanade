@@ -274,3 +274,32 @@ fn moving_pitch_is_written_and_read_the_same_everywhere() {
     assert_eq!(serde_json::to_string(&n[4]).unwrap(), r#"{"start":4.0,"length":0.5,"pitch":74,"velocity":90}"#);
     assert_eq!(serde_json::from_str::<Note>(&serde_json::to_string(&n[0]).unwrap()).unwrap(), n[0]);
 }
+
+#[test]
+fn a_moving_level_goes_along_with_the_fader() {
+    let mut p = Project::default();
+    let t = p.add_track("A", Source::Recordings);
+    p.automation.push(Automation { id: 90, target: Target::TrackGain { track: t }, points: vec![(0.0, -10.0), (4.0, 0.0)] });
+    p.automation.push(Automation { id: 91, target: Target::TrackPan { track: t }, points: vec![(0.0, -1.0)] });
+    p.set_level(t, -6.0).unwrap();
+    assert_eq!(p.track(t).unwrap().gain_db, -6.0);
+    assert_eq!((p.automation[0].points.clone(), p.automation[1].points[0].1), (vec![(0.0, -16.0), (4.0, -6.0)], -1.0));
+    let l = p.add_layer("L");
+    p.automation.push(Automation { id: 92, target: Target::LayerGain { layer: l }, points: vec![(0.0, 1.0)] });
+    p.set_layer_level(l, 2.0).unwrap();
+    assert_eq!(p.automation[2].points[0].1, 3.0);
+}
+
+#[test]
+fn a_swell_is_kept_in_order_and_with_its_notes() {
+    let mut p = Project::default();
+    let id = p.add_pattern("q", 4.0);
+    let q = p.pattern_mut(id).unwrap();
+    // Patterns without one are stored as before.
+    assert!(!serde_json::to_string(q).unwrap().contains("swell"));
+    assert!(q.set_swell(vec![(-1.0, 0.0)]).is_err() && q.set_swell(vec![(0.0, f32::NAN)]).is_err());
+    q.set_swell(vec![(4.0, 90.0), (0.0, -12.0)]).unwrap();
+    assert_eq!(q.swell, [(0.0, -12.0), (4.0, 24.0)]);
+    assert_eq!((along(&q.swell, 2.0), along(&q.swell, 9.0), along(&[], 0.0)), (Some(6.0), Some(24.0), None));
+    assert_eq!(serde_json::from_str::<Pattern>(&serde_json::to_string(q).unwrap()).unwrap(), *q);
+}

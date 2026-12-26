@@ -18,12 +18,22 @@ pub struct Helper {
     row: Vec<Chord>,
     mood: usize,
     style: usize,
+    /// Voices far apart, as in an orchestra.
+    open: bool,
+    /// Which voice is written: 0 for all, 1 for the highest of four.
+    voice: usize,
+    /// Place in [`PACES`].
+    pace: usize,
     /// For the pattern and version of the song they were made from.
     advice: Option<(Id, u64, Arc<Vec<Advice>>)>,
     /// The last look over the song, and the version it was about.
     found: Option<(SongId, u64, Arc<Vec<Finding>>)>,
     checking: Option<Arc<AtomicU32>>,
 }
+
+/// Beats between the notes of a style.
+const PACES: [(&str, Option<f64>); 6] = [("Usual pace", None), ("4 notes a beat", Some(0.25)), ("3 notes a beat", Some(1.0 / 3.0)), ("2 notes a beat", Some(0.5)), ("1 note a beat", Some(1.0)), ("1 note in 2 beats", Some(2.0))];
+const VOICES: [&str; 5] = ["All voices", "Highest voice only", "Second voice only", "Third voice only", "Lowest voice only"];
 
 /// Looks the whole song over, and shows here what stands out.
 pub fn check(app: &mut App, s: &Shown) {
@@ -72,7 +82,7 @@ fn hear(s: &Shown, track: Id, chords: Vec<Chord>, seconds: f64) {
     let live = s.live.clone();
     if live.status().playing { live.stop() }
     std::thread::spawn(move || {
-        let Ok(notes) = compose::play_chords(&chords, "held", 1.0, 60, 84) else { return };
+        let Ok(notes) = compose::play_chords(&chords, &compose::Playing { beats: 1.0, velocity: 84, ..Default::default() }) else { return };
         for i in 0..chords.len() {
             let now: Vec<u8> = notes.iter().filter(|n| n.start as usize == i).map(|n| n.pitch).collect();
             now.iter().for_each(|p| live.key(track, *p, Some(0.66)));
@@ -160,6 +170,12 @@ pub fn show(app: &mut App, ui: &mut Ui, r: Rect, s: &Shown) {
                 if ui.button("Clear").clicked() { app.helper.row.clear() }
             });
             ComboBox::from_id_salt("style").width(ui.available_width() - 12.0).selected_text(compose::STYLES[app.helper.style].1).show_ui(ui, |ui| for (i, x) in compose::STYLES.iter().enumerate() { ui.selectable_value(&mut app.helper.style, i, x.1); });
+            let h = &mut app.helper;
+            if h.voice == 0 && !matches!(compose::STYLES[h.style].0, "held" | "bass" | "strum") {
+                ComboBox::from_id_salt("pace").width(ui.available_width() - 12.0).selected_text(PACES[h.pace].0).show_ui(ui, |ui| for (i, x) in PACES.iter().enumerate() { ui.selectable_value(&mut h.pace, i, x.0); });
+            }
+            ComboBox::from_id_salt("voice").width(ui.available_width() - 12.0).selected_text(VOICES[h.voice]).show_ui(ui, |ui| for (i, x) in VOICES.iter().enumerate() { ui.selectable_value(&mut h.voice, i, *x); }).response.on_hover_text("One voice of the chords as a line of long notes. Write the highest for violins, the next for violas and so on: together they are the chords");
+            ui.checkbox(&mut h.open, "Spread wide").on_hover_text("The notes of each chord lie far apart, as in an orchestra, instead of under one hand");
             if let Some(c) = channel {
                 let name = s.p.track(c).map_or("", |c| c.name.as_str());
                 let b = Button::new(RichText::new(format!("Write it for {name}")).color(th().on_accent).family(bold())).fill(th().accent).min_size(vec2(ui.available_width(), 28.0)).truncate();
@@ -201,13 +217,15 @@ pub fn show(app: &mut App, ui: &mut Ui, r: Rect, s: &Shown) {
 }
 
 fn write(app: &mut App, s: &Shown, own: bool, bar: f64) {
-    let (row, style) = (app.helper.row.clone(), compose::STYLES[app.helper.style].0);
+    let row = app.helper.row.clone();
+    let voice = (app.helper.voice > 0).then_some(app.helper.voice);
+    let how = compose::Playing { style: compose::STYLES[app.helper.style].0, beats: bar, velocity: 80, open: app.helper.open, voice, voices: voice.map(|_| 4), every: PACES[app.helper.pace].1, ..Default::default() };
     let now = app.view(s).pattern.filter(|q| !own && s.p.pattern(*q).is_ok());
     let on = app.player(s).filter(|_| !own);
     // Beside what one is working on.
     let start = app.view(s).pattern.and_then(|q| s.p.clips.iter().find(|c| c.pattern() == Some(q))).map_or(0.0, |c| c.start);
     let done = app.edit(s, "Write chords", |p| {
-        let notes = compose::play_chords(&row, style, bar, 60, 80)?;
+        let notes = compose::play_chords(&row, &how)?;
         let length = row.len() as f64 * bar;
         let track = match on { Some(t) => t, None => p.add_instrument("Chords", Instrument::Synth(Synth::default())) };
         let pattern = match now {

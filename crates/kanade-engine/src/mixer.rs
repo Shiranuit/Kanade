@@ -169,6 +169,7 @@ impl Mixer {
             for t in &mut new.tracks {
                 let Some(o) = old.tracks.iter_mut().find(|o| o.id == t.id) else { continue };
                 t.now = o.now;
+                t.swell.1 = o.swell.1;
                 for e in &mut t.edges {
                     if let Some(o) = o.edges.iter_mut().find(|o| o.to_id == e.to_id) {
                         e.now = o.now;
@@ -358,6 +359,9 @@ impl Mixer {
                 }
             }
             let layer = t.layer.map_or((1.0, 0.0), |l| { let l = &plan.layers[l]; (l.from, l.step) });
+            let (from, to) = (layer.0 * t.swell.1, (layer.0 + layer.1 * n as f32) * t.swell.0);
+            let layer = (from, (to - from) / n as f32);
+            t.swell.1 = t.swell.0;
             for side in 0..2 {
                 let step = (t.target[side] - t.now[side]) / n as f32;
                 let mut whole = layer.0;
@@ -450,6 +454,7 @@ impl Mixer {
             let pan = |t: [f32; 2]| if t[0] >= t[1] { if t[0] > 0.0 { t[1] / t[0] - 1.0 } else { 0.0 } } else { 1.0 - t[0] / t[1] };
             match a.target {
                 AutoTarget::TrackGain(i) => plan.tracks[i].target = balance(gain(value), pan(plan.tracks[i].target)),
+                AutoTarget::Swell(i) => plan.tracks[i].swell.0 = gain(value),
                 AutoTarget::TrackPan(i) => plan.tracks[i].target = balance(level(plan.tracks[i].target), value),
                 AutoTarget::Layer(i) => plan.layers[i].target = gain(value),
                 AutoTarget::Edge(i, e) => plan.tracks[i].edges[e].target = gain(value),

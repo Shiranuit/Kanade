@@ -55,6 +55,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
         if r.intersects(strips) { strip(app, &mut inner, r, m, s) }
     }
     if button(&inner, Rect::from_min_size(pos2(x, strips.top()), vec2(80.0, 30.0)), "add", "+ Shared", Kind::Ghost, 12.0).on_hover_text("A track that others can send sound to, for example one reverb for all of them").clicked() { sound::add_empty(app, s, "Shared", Source::Bus) }
+    if button(&inner, Rect::from_min_size(pos2(x, strips.top() + 36.0), vec2(80.0, 30.0)), "weigh", "Balance...", Kind::Plain, 12.0).on_hover_text("Listens to every track on its own, then lets you say how loud and how near each should be beside the others").clicked() { crate::weigh::balance(app, s) }
     let v = app.view(s);
     let Ok(m) = s.p.track(v.track) else { return };
     let owner = Owner { id: m.id, name: m.name.clone(), color: if m.id == MASTER { t.accent } else { col(m.color) }, effects: &m.effects, track: Some(m) };
@@ -93,7 +94,7 @@ fn strip(app: &mut App, ui: &mut Ui, r: Rect, m: &Track, s: &Shown) {
     let mut db = m.gain_db.max(-60.0);
     if track.height() > 20.0 {
         if fader(ui, ("gain", m.id), track, &mut db, c).changed() {
-            app.drag(s, &format!("gain {}", m.id), &format!("Set the level of {}", m.name), |p| { p.track_mut(m.id)?.gain_db = db; Ok(()) });
+            app.drag(s, &format!("gain {}", m.id), &format!("Set the level of {}", m.name), |p| { p.set_level(m.id, db) });
         }
         let l = app.levels.get(&m.id).copied().unwrap_or_default();
         meter(&p, Rect::from_min_max(pos2(r.left() + 60.0, track.top()), pos2(r.left() + 72.0, track.bottom())), l.now, l.hold);

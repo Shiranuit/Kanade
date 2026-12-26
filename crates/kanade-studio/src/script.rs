@@ -131,6 +131,7 @@ impl Studio {
                     Ok((r.text, id))
                 })?)?;
             }
+            sharing(lua, kanade, self.scripts())?;
             let w = work.clone();
             kanade.set("song", lua.create_function(move |lua, ()| table(lua, &w.read().map_err(|e| mlua::Error::runtime(e.0))?))?)?;
             let w = work.clone();
@@ -151,8 +152,27 @@ impl Studio {
     pub fn reshape(&self, name: &str, value: &Value) -> Result<Value> {
         let s = self.script(name)?;
         let args = match value { Value::Object(o) => o.clone(), v => Map::from_iter([("value".to_owned(), v.clone())]) };
-        run(name, &s.text, &Given { args, seed: 1, files: false }, &Rc::default(), |_, _| Ok(()))
+        run(name, &s.text, &Given { args, seed: 1, files: false }, &Rc::default(), |lua, kanade| sharing(lua, kanade, self.scripts()))
     }
+}
+
+/// `kanade.use("Name")` runs another kept script once and gives what it returns, usually a table of functions.
+fn sharing(lua: &Lua, kanade: &Table, all: Vec<Script>) -> mlua::Result<()> {
+    let known = lua.create_table()?;
+    let begun = RefCell::new(vec![]);
+    kanade.set("use", lua.create_function(move |lua, name: String| {
+        let Some(s) = all.iter().find(|s| s.name.eq_ignore_ascii_case(name.trim())) else { return Err(mlua::Error::runtime(format!("There is no script \"{name}\" to use. There are: {}", all.iter().map(|s| s.name.as_str()).collect::<Vec<_>>().join(", ")))) };
+        let old: Lv = known.get(s.name.as_str())?;
+        if !old.is_nil() { return Ok(old) }
+        if begun.borrow().contains(&s.name) { return Err(mlua::Error::runtime(format!("{} uses itself, over others or directly", s.name))) }
+        begun.borrow_mut().push(s.name.clone());
+        let v = lua.load(s.text.as_str()).set_name(s.name.as_str()).eval::<Lv>();
+        begun.borrow_mut().retain(|n| n != &s.name);
+        let v = v?;
+        if v.is_nil() { return Err(mlua::Error::runtime(format!("{} returns nothing, so there is nothing to use. End it with `return` and a table of functions", s.name))) }
+        known.set(s.name.as_str(), v.clone())?;
+        Ok(v)
+    })?)
 }
 
 /// Looks for writing mistakes without running anything.

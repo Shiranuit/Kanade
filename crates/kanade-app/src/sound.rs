@@ -152,7 +152,7 @@ pub fn add_sound(app: &mut App, file: PathBuf) {
 }
 
 fn recorded(folder: &Path) -> Result<(String, Instrument)> {
-    let zones = mapping::from_folder(folder, 0)?;
+    let zones = mapping::from_folder_heard(folder, None)?.0;
     // "Violin Section/susVib" says more than "susVib".
     let part = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
     let name = folder.parent().map_or(part(folder), |up| format!("{} {}", part(up), part(folder)));
@@ -185,7 +185,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
     let cell = |i: f32| Rect::from_min_size(head.min + vec2(11.0, 10.0 + i * 92.0), vec2(74.0, 84.0));
     let a = named_knob(ui, ("level", c.id), cell(0.0), "Level", &mut db, &Range::new(-60.0, 12.0, 0.0, write_db), color).changed();
     let b = named_knob(ui, ("cpan", c.id), cell(1.0), "Pan", &mut pan, &PAN, color).changed();
-    if a || b { app.drag(s, &format!("level {}", c.id), &format!("Set the level of {}", c.name), |p| { let x = p.track_mut(c.id)?; (x.gain_db, x.pan) = (db, pan); Ok(()) }); }
+    if a || b { app.drag(s, &format!("level {}", c.id), &format!("Set the level of {}", c.name), |p| { p.track_mut(c.id)?.pan = pan; p.set_level(c.id, db) }); }
     let Source::Instrument(sound) = &c.source else {
         if c.source == Source::Recordings { return recordings(app, ui, main, c, s) }
         let about = if c.id == MASTER { "The whole song passes through Master. Its effects are in the mixer" } else { "A shared track has no sound of its own. It collects what other tracks send to it, and its effects are in the mixer" };
@@ -196,7 +196,8 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
     if button(ui, Rect::from_min_size(rect.right_top() + vec2(-142.0, 8.0), vec2(130.0, 26.0)), "write", "Write notes", Kind::Accent, 12.5).on_hover_text("Open the piano roll for this track").clicked() { write_notes(app, s, c.id) }
     let change = button(ui, Rect::from_min_size(rect.right_top() + vec2(-280.0, 8.0), vec2(130.0, 26.0)), "change", "Change sound", Kind::Plain, 12.5).on_hover_text("Another instrument for this track. The notes stay");
     Popup::menu(&change).width(220.0).show(|ui| choices(app, ui, s, Some(c.id)));
-    label(&p, "To hear it, press the piano keys in the piano roll", pos2(name.right() + 20.0, rect.top() + 21.0), Align2::LEFT_CENTER, 12.0, false, t.faint, (rect.right() - 300.0 - name.right()).max(1.0));
+    if button(ui, Rect::from_min_size(rect.right_top() + vec2(-428.0, 8.0), vec2(140.0, 26.0)), "ear", "What is it like?", Kind::Plain, 12.5).on_hover_text("Kanade tries a few notes and says what a listener would notice: whether it is in tune, wavers, comes late or is uneven").clicked() { crate::ear::listen(app, s, c.id) }
+    label(&p, "To hear it, press the piano keys in the piano roll", pos2(name.right() + 20.0, rect.top() + 21.0), Align2::LEFT_CENTER, 12.0, false, t.faint, (rect.right() - 450.0 - name.right()).max(1.0));
     match &**sound {
         Instrument::Synth(x) => synth(app, ui, main, c, x, s),
         Instrument::Patch(x) => patch(app, ui, main, c, x, s),

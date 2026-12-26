@@ -10,12 +10,15 @@ pub mod jobs;
 pub mod kept;
 pub mod live;
 pub mod mapping;
+pub mod mix;
 pub mod origins;
 pub mod script;
+pub mod shape;
 pub mod serve;
 pub mod settings;
 pub mod tools;
 pub mod text;
+pub mod timbre;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};

@@ -226,7 +226,7 @@ impl SamplerUnit {
                     let voice = SamplerVoice {
                         id,
                         sample: s.clone(),
-                        at: 0.0,
+                        at: (z.skip.max(0.0) * self.rate) as f64,
                         step: 2f64.powf((pitch as f64 - z.root as f64) / 12.0),
                         gain: [g * (1.0 - z.pan.max(0.0)), g * (1.0 + z.pan.min(0.0))],
                         looped: z.loop_range.map(|(a, b)| ((a * self.rate) as f64, (b * self.rate) as f64)).filter(|(a, b)| *b > *a + 8.0),

@@ -255,6 +255,29 @@ fn automation_loops_and_edits_while_playing() {
     assert!(step < 0.01 && l[999] == 0.0, "largest jump {step}, end {}", l[999]);
 }
 
+/// The loudness of a pattern moves within held notes, goes to each place it is put, and leaves other patterns alone.
+#[test]
+fn a_swell_belongs_to_its_pattern() {
+    let mut p = with_audio("none".into(), 1.0).0;
+    p.clips.clear();
+    let t = p.add_track("A", Source::Instrument(Arc::new(Instrument::Sampler { zones: vec![Zone { path: wav("steady", RATE, &sine(RATE, 440.0, 6.0, 0.2)), root: 69.0, ..Default::default() }], envelope: Envelope { attack: 0.001, decay: 0.0, sustain: 1.0, release: 0.01 } })));
+    p.track_mut(t).unwrap().output = Some(MASTER);
+    let mut put = |swell: Vec<(f64, f32)>, at: &[f64]| {
+        let q = p.add_pattern("q", 4.0);
+        let x = p.pattern_mut(q).unwrap();
+        x.notes.push(Note::new(0.0, 4.0, 69, 127));
+        x.set_swell(swell).unwrap();
+        at.iter().for_each(|b| { p.add_clip(t, *b, 4.0, Content::Pattern { pattern: q }).unwrap(); });
+    };
+    put(vec![(3.0, 0.0), (0.0, -24.0)], &[0.0, 8.0]);
+    put(vec![], &[4.0]);
+    let x = &play(&p).sound[0];
+    let at = |s: f64| db(rms(&x[(s * RATE as f64) as usize - 1200..][..2400]));
+    let full = at(6.0);
+    for start in [0.0, 8.0] { for (beat, want) in [(1.5, -12.0), (2.25, -6.0), (3.4, 0.0)] { near(at(start + beat) - full, want, 0.4, "the swell") } }
+    near(at(4.6), full, 0.2, "a pattern without one");
+}
+
 #[test]
 fn missing_files_and_plugins_are_reported_not_fatal() {
     let (mut p, a) = with_audio("C:/nowhere/x.wav".into(), 1.0);
@@ -384,7 +407,7 @@ fn pitch(x: &[f32], at: f32) -> f32 {
 #[test]
 fn notes_slide_fall_and_waver_in_every_instrument() {
     let e = plain().amp;
-    let zone = Zone { path: wav("bend", RATE, &sine(RATE, 440.0, 12.0, 0.5)), low_key: 0, high_key: 127, low_velocity: 0, high_velocity: 127, root: 69.0, gain_db: 0.0, pan: 0.0, loop_range: None, one_shot: false };
+    let zone = Zone { path: wav("bend", RATE, &sine(RATE, 440.0, 12.0, 0.5)), low_key: 0, high_key: 127, low_velocity: 0, high_velocity: 127, root: 69.0, gain_db: 0.0, pan: 0.0, loop_range: None, one_shot: false, skip: 0.0 };
     let patch: Patch = serde_json::from_value(serde_json::json!({"name": "Tone", "voices": 4, "parts": [{"name": "e", "part": "envelope", "attack": 0.001, "decay": 0.1, "sustain": 1, "release": 0.02}, {"name": "w", "part": "wave", "shape": "sine", "hz": "hz"}], "out": "w * e"})).unwrap();
     for (what, i) in [("synth", Instrument::Synth(plain())), ("sampler", Instrument::Sampler { zones: vec![zone], envelope: e }), ("patch", Instrument::Patch(patch)), ("font", Instrument::SoundFont { path: font(), bank: 0, program: 0 })] {
         let mut p = Project { tempo: vec![TempoPoint { beat: 0.0, bpm: 60.0 }], ..Default::default() };
