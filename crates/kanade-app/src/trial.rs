@@ -313,7 +313,8 @@ fn a_person_can_make_a_song_and_a_random_one_breaks_nothing() {
     h.drag(from, to);
     h.frame(vec![]);
     h.rest();
-    h.click(to + vec2(100.0, 30.0));
+    // (The question may stand a little higher near the edge of the window.)
+    h.click(to + vec2(100.0, 21.0));
     h.rest();
     let x = patch(&mut h).unwrap();
     assert!(x.out.text().contains(&new) && x.out.names().len() > 1, "both are heard: {}", x.out.text());

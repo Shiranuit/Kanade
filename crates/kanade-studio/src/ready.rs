@@ -170,6 +170,7 @@ pub fn describe(x: &Patch, effect: bool, key: u8, seconds: f32) -> Result<String
         let _ = writeln!(t, "{}: {kind} {{{}}} {}{}", p.name, values.join(", "), given(i), if wires.iter().any(|w| kanade_core::graph::owner(&w.from) == p.name) { "" } else { ". NOT CONNECTED to anything" });
     }
     let _ = write!(t, "out: {}{} {}", x.out.text(), x.right.as_ref().map_or(String::new(), |r| format!(" on the left, {} on the right;", r.text())), given(x.parts.len()));
+    if let Some(r) = x.room { let _ = write!(t, "\nroom {{amount = {}, seconds = {}, soft = {}}}", r.amount, r.seconds, r.soft); }
     Ok(t)
 }
 

@@ -27,6 +27,9 @@ pub struct Patch {
     pub out: Formula,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub right: Option<Formula>,
+    /// The place it is played in. All notes share it. Only for instruments.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub room: Option<Room>,
     /// What it is good for.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub about: String,
@@ -35,6 +38,28 @@ pub struct Patch {
     /// Where boxes stand in the editor, by their names. What is not listed finds a place by itself.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub places: BTreeMap<String, [f32; 2]>,
+}
+
+/// A room around an instrument: how much of it is heard, how long it rings and how dull it is.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Room {
+    /// 0 to 1.
+    pub amount: f32,
+    pub seconds: f32,
+    /// 0 to 1: from bare stone to heavy curtains.
+    pub soft: f32,
+}
+impl Default for Room {
+    fn default() -> Self {
+        Self { amount: 0.25, seconds: 1.0, soft: 0.45 }
+    }
+}
+impl Room {
+    pub fn fit(self) -> Self {
+        let ok = |x: f32, low, high, or: f32| if x.is_finite() { x.clamp(low, high) } else { or };
+        Self { amount: ok(self.amount, 0.0, 1.0, 0.0), seconds: ok(self.seconds, 0.1, 12.0, 1.0), soft: ok(self.soft, 0.0, 1.0, 0.45) }
+    }
 }
 
 impl Patch {
@@ -49,7 +74,7 @@ impl Patch {
 
 impl Default for Patch {
     fn default() -> Self {
-        Self { name: "Patch".into(), voices: 12, knobs: vec![], parts: vec![], out: Formula::Number(0.0), right: None, about: String::new(), tags: vec![], places: BTreeMap::new() }
+        Self { name: "Patch".into(), voices: 12, knobs: vec![], parts: vec![], out: Formula::Number(0.0), right: None, room: None, about: String::new(), tags: vec![], places: BTreeMap::new() }
     }
 }
 
@@ -68,6 +93,8 @@ fn one() -> f32 { 1.0 }
 fn many() -> u8 { 7 }
 fn n(x: f32) -> Formula { Formula::Number(x) }
 fn f_one() -> Formula { n(1.0) }
+fn f_zero() -> Formula { n(0.0) }
+fn f_three() -> Formula { n(3.0) }
 fn f_half() -> Formula { n(0.5) }
 fn f_spread() -> Formula { n(18.0) }
 fn f_ring() -> Formula { n(3.0) }
@@ -92,6 +119,22 @@ pub enum Pass {
     Band,
 }
 
+/// An envelope whose times may depend on the note, such as a softer beginning when it is played softly.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Times {
+    pub attack: Formula,
+    pub decay: Formula,
+    pub sustain: Formula,
+    pub release: Formula,
+}
+impl Default for Times {
+    fn default() -> Self { Envelope::default().into() }
+}
+impl From<Envelope> for Times {
+    fn from(e: Envelope) -> Self { Self { attack: n(e.attack), decay: n(e.decay), sustain: n(e.sustain), release: n(e.release) } }
+}
+
 /// What a `table` moves through.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -103,6 +146,21 @@ pub enum Table {
 }
 /// Ready-made rows of waves.
 pub const TABLES: [&str; 6] = ["bright", "organ", "voice", "glass", "reed", "hollow"];
+
+/// Which instrument's wood a `body` is.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Wood {
+    #[default]
+    Violin,
+    Cello,
+    Guitar,
+    /// A long hollow board, as of a koto.
+    Koto,
+    Harp,
+    /// Skin over a small frame or bowl, as of a shamisen or erhu.
+    Skin,
+}
 
 /// What rings in a `metal`.
 #[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
@@ -140,7 +198,7 @@ pub enum PartKind {
     /// A new random value from -1 to 1, `hz` times a second. With 0 it is another one for each note.
     Random { hz: Formula },
     /// 0 to 1, begins with each note. Times in seconds.
-    Envelope(Envelope),
+    Envelope(Times),
     /// `resonance` from 0 to 1.
     Filter { #[serde(default)] shape: Pass, input: Formula, hz: Formula, #[serde(default)] resonance: Formula },
     /// `feedback` brings back what comes out, `damping` (0 to 1) makes that darker each time. `longest` is the most `seconds` can be.
@@ -162,7 +220,7 @@ pub enum PartKind {
     /// A cloud of tiny pieces from a recording, each `size` seconds long, `many` a second, cut out around `place` (0 to 1).
     Grains { file: PathBuf, place: Formula, #[serde(default = "f_one")] speed: Formula, #[serde(default = "f_size")] size: Formula, #[serde(default = "f_many")] many: Formula, #[serde(default = "f_few")] scatter: Formula, #[serde(default = "f_one")] width: Formula },
     /// A string that `input` sets in motion: a short noise plucks it. `ring` in seconds, `bright` and `stiff` from 0 to 1.
-    String { input: Formula, hz: Formula, #[serde(default = "f_ring")] ring: Formula, #[serde(default = "f_half")] bright: Formula, #[serde(default)] stiff: Formula },
+    String { input: Formula, hz: Formula, #[serde(default = "f_ring")] ring: Formula, #[serde(default = "f_half")] bright: Formula, #[serde(default)] stiff: Formula, #[serde(default)] at: Formula },
     /// A string under a bow. `speed` is how fast the bow moves, `force` how hard it presses, both 0 to 1.
     Bow { hz: Formula, speed: Formula, #[serde(default = "f_half")] force: Formula, #[serde(default = "f_half")] bright: Formula },
     /// A pipe with air blown into it. `breath` from 0 to 1, `air` is how much of the breath is heard.
@@ -170,6 +228,12 @@ pub enum PartKind {
     /// Metal, glass or skin that `input` strikes. `ring` in seconds.
     Metal { #[serde(default)] shape: Metal, input: Formula, hz: Formula, #[serde(default = "f_ring")] ring: Formula, #[serde(default = "f_half")] bright: Formula },
     /// Colours `input` like a mouth. `place` goes from a (0) over e, i and o to u (4), `size` 1 is a grown voice.
+    /// The wood behind a string: many resonances that stay where they are, whatever is played. `size` 2 is twice as large.
+    Body { #[serde(default)] shape: Wood, input: Formula, #[serde(default = "f_one")] size: Formula },
+    /// Louder or quieter by dB around 150, 400, 1000, 2500 and 7000 Hz.
+    Tone { input: Formula, #[serde(default = "f_zero")] deep: Formula, #[serde(default = "f_zero")] warm: Formula, #[serde(default = "f_zero")] middle: Formula, #[serde(default = "f_zero")] clear: Formula, #[serde(default = "f_zero")] air: Formula },
+    /// Wanders between -1 and 1, to a new place about `hz` times a second.
+    Drift { #[serde(default = "f_three")] hz: Formula },
     Vowel { input: Formula, #[serde(default)] place: Formula, #[serde(default = "f_one")] size: Formula },
     /// Sound maths from an extension.
     Extension { extension: String, #[serde(default)] inputs: BTreeMap<String, Formula> },
@@ -207,7 +271,7 @@ pub struct Sort {
 const fn sort(key: &'static str, group: &'static str, title: &'static str, about: &'static str) -> Sort { Sort { key, group, title, about } }
 
 /// Every kind of part but those of extensions.
-pub const SORTS: [Sort; 20] = [
+pub const SORTS: [Sort; 23] = [
     sort("wave", "Tones", "Wave", "A plain tone: sine, triangle, saw or square"),
     sort("stack", "Tones", "Stack of waves", "Many waves at once, slightly apart. Wide and rich"),
     sort("table", "Tones", "Changing wave", "A tone whose colour moves through a row of waves"),
@@ -219,10 +283,13 @@ pub const SORTS: [Sort; 20] = [
     sort("recording", "Recordings", "Recording", "Plays a sound file with each note"),
     sort("grains", "Recordings", "Grains", "A cloud of tiny pieces cut from a sound file"),
     sort("filter", "Change a sound", "Filter", "Keeps the low, high or middle part of a sound"),
+    sort("body", "Change a sound", "Wooden body", "The wood or skin that makes a string sound like a violin, a cello, a guitar, a koto or a harp"),
+    sort("tone", "Change a sound", "Tone balance", "More or less of the deep, warm, middle, clear and airy parts of a sound"),
     sort("vowel", "Change a sound", "Vowel", "Colours a sound like a mouth: a, e, i, o, u"),
     sort("delay", "Change a sound", "Echo", "Brings a sound back later, again and again"),
     sort("envelope", "Movement", "Envelope", "How something begins, holds and ends with each note"),
     sort("random", "Movement", "Random", "A new value now and then, or another one for each note"),
+    sort("drift", "Movement", "Drift", "Wanders without a plan and without jumps, as a hand or breath does"),
     sort("slow", "Movement", "Slow", "Follows something smoothly, without jumps"),
     sort("level", "Movement", "Loudness", "How loud something is, to steer something else"),
     sort("value", "Calculate", "Formula", "Any calculation with what the other boxes give"),
@@ -239,7 +306,7 @@ impl PartKind {
             "wave" => K::Wave { shape: Wave::Sine, hz: hz(), turn: n(0.0) },
             "noise" => K::Noise,
             "random" => K::Random { hz: n(4.0) },
-            "envelope" => K::Envelope(Envelope { attack: 0.01, decay: 0.4, sustain: 0.6, release: 0.3 }),
+            "envelope" => K::Envelope(Envelope { attack: 0.01, decay: 0.4, sustain: 0.6, release: 0.3 }.into()),
             "filter" => K::Filter { shape: Pass::Low, input: n(0.0), hz: n(1200.0), resonance: n(0.2) },
             "delay" => K::Delay { input: n(0.0), seconds: n(0.3), feedback: n(0.4), damping: n(0.2), longest: 1.0 },
             "slow" => K::Slow { input: n(0.0), seconds: n(0.1) },
@@ -249,10 +316,13 @@ impl PartKind {
             "table" => K::Table { table: bright(), file: None, hz: hz(), place: n(0.3) },
             "recording" => K::Recording { file: PathBuf::new(), speed: "hz / note(60)".into(), begin: 0.0, again: false },
             "grains" => K::Grains { file: PathBuf::new(), place: n(0.3), speed: "hz / note(60)".into(), size: f_size(), many: f_many(), scatter: f_few(), width: n(1.0) },
-            "string" => K::String { input: n(0.0), hz: hz(), ring: f_ring(), bright: f_half(), stiff: n(0.0) },
+            "string" => K::String { input: n(0.0), hz: hz(), ring: f_ring(), bright: f_half(), stiff: n(0.0), at: n(0.0) },
             "bow" => K::Bow { hz: hz(), speed: f_strong(), force: f_half(), bright: f_half() },
             "pipe" => K::Pipe { shape: Pipe::Open, hz: hz(), breath: f_strong(), bright: f_half(), air: f_few() },
             "metal" => K::Metal { shape: Metal::Bar, input: n(0.0), hz: hz(), ring: f_ring(), bright: f_half() },
+            "body" => K::Body { shape: Wood::Violin, input: n(0.0), size: n(1.0) },
+            "tone" => K::Tone { input: n(0.0), deep: n(0.0), warm: n(0.0), middle: n(0.0), clear: n(0.0), air: n(0.0) },
+            "drift" => K::Drift { hz: n(3.0) },
             "vowel" => K::Vowel { input: n(0.0), place: n(0.0), size: n(1.0) },
             _ => return None,
         })
@@ -263,7 +333,7 @@ impl PartKind {
         match self {
             K::Wave { .. } => "wave", K::Noise => "noise", K::Random { .. } => "random", K::Envelope(_) => "envelope", K::Filter { .. } => "filter", K::Delay { .. } => "delay",
             K::Slow { .. } => "slow", K::Level { .. } => "level", K::Value { .. } => "value", K::Stack { .. } => "stack", K::Table { .. } => "table", K::Recording { .. } => "recording",
-            K::Grains { .. } => "grains", K::String { .. } => "string", K::Bow { .. } => "bow", K::Pipe { .. } => "pipe", K::Metal { .. } => "metal", K::Vowel { .. } => "vowel", K::Extension { .. } => "extension",
+            K::Grains { .. } => "grains", K::String { .. } => "string", K::Bow { .. } => "bow", K::Pipe { .. } => "pipe", K::Metal { .. } => "metal", K::Body { .. } => "body", K::Tone { .. } => "tone", K::Drift { .. } => "drift", K::Vowel { .. } => "vowel", K::Extension { .. } => "extension",
         }
     }
     /// Does it give a left and a right side?
@@ -289,7 +359,8 @@ impl PartKind {
         let bright = |about| socket("bright", Share, 0.5, 0.0, 1.0, about);
         let ring = || socket("ring", Seconds, 3.0, 0.02, 20.0, "How long it sounds, in seconds");
         match self {
-            K::Noise | K::Envelope(_) => vec![],
+            K::Noise => vec![],
+            K::Envelope(_) => vec![socket("attack", Seconds, 0.002, 0.0, 10.0, "How long it rises. A calculation such as 0.1 - velocity * 0.08 makes soft notes begin softly"), socket("decay", Seconds, 0.1, 0.0, 10.0, "How long it sinks after that"), socket("sustain", Share, 1.0, 0.0, 1.0, "Where it stays while the key is down"), socket("release", Seconds, 0.15, 0.0, 10.0, "How long it fades once the key is let go")],
             K::Wave { .. } => vec![hz("How often it swings in a second: its pitch, or its pace"), socket("turn", Plain, 0.0, -1.0, 1.0, "Moves its place, in whole turns. With another wave it gives bell-like sounds")],
             K::Random { .. } => vec![hz("New values in a second. 0 gives each note its own")],
             K::Filter { .. } => vec![sound("The sound to change"), hz("Where it cuts, in Hz"), socket("resonance", Share, 0.0, 0.0, 1.0, "How much it whistles at the cut")],
@@ -301,10 +372,16 @@ impl PartKind {
             K::Table { .. } => vec![hz("The pitch"), socket("place", Share, 0.0, 0.0, 1.0, "Which wave: 0 is the first, 1 the last")],
             K::Recording { .. } => vec![socket("speed", Plain, 1.0, 0.0, 4.0, "1 is as recorded, 2 an octave higher")],
             K::Grains { .. } => vec![socket("place", Share, 0.0, 0.0, 1.0, "Where in the recording: 0 is its beginning, 1 its end"), socket("speed", Plain, 1.0, 0.0, 4.0, "The pitch: 1 is as recorded, 2 an octave higher"), socket("size", Seconds, 0.12, 0.005, 1.0, "How long a piece is"), socket("many", Plain, 24.0, 0.5, 200.0, "Pieces in a second"), socket("scatter", Share, 0.2, 0.0, 1.0, "How far from `place` they may be cut"), socket("width", Share, 1.0, 0.0, 1.0, "From the middle to far left and right")],
-            K::String { .. } => vec![sound("What sets it in motion, such as a short noise"), hz("The pitch"), ring(), bright("From dull to clear"), socket("stiff", Share, 0.0, 0.0, 1.0, "From a gut string to a piano wire")],
+            K::String { .. } => vec![sound("What sets it in motion, such as a short noise"), hz("The pitch"), ring(), bright("From dull to clear"), socket("stiff", Share, 0.0, 0.0, 1.0, "From a gut string to a piano wire"), socket("at", Share, 0.0, 0.0, 0.5, "Where it is plucked: 0.5 in the middle, round and hollow; 0.1 near the end, thin and bright. Overtones with a node there stay silent. 0 leaves all of them")],
             K::Bow { .. } => vec![hz("The pitch"), socket("speed", Share, 0.0, 0.0, 1.0, "How fast the bow moves: its loudness"), socket("force", Share, 0.5, 0.0, 1.0, "How hard it presses: from airy to rough"), bright("From dull to clear")],
             K::Pipe { .. } => vec![hz("The pitch"), socket("breath", Share, 0.0, 0.0, 1.0, "How strongly it is blown"), bright("From dull to clear"), socket("air", Share, 0.2, 0.0, 1.0, "How much of the breath is heard")],
             K::Metal { .. } => vec![sound("What strikes it, such as a short noise or a click"), hz("The pitch"), ring(), bright("From dull to clear")],
+            K::Body { .. } => vec![sound("The string, or several of them"), socket("size", Plain, 1.0, 0.5, 2.0, "Below 1 a smaller instrument, above 1 a larger one")],
+            K::Tone { .. } => {
+                let db = |name, about| socket(name, Plain, 0.0, -24.0, 24.0, about);
+                vec![sound("The sound to change"), db("deep", "Below 200 Hz, in dB"), db("warm", "Around 400 Hz, in dB"), db("middle", "Around 1000 Hz, in dB. Too much sounds nasal"), db("clear", "Around 2500 Hz, in dB. Too much sounds sharp"), db("air", "Above 6000 Hz, in dB")]
+            }
+            K::Drift { .. } => vec![socket("hz", Hz, 3.0, 0.05, 40.0, "How often it turns somewhere else, each second")],
             K::Vowel { .. } => vec![sound("The sound to colour. Rich ones suit best"), socket("place", Plain, 0.0, 0.0, 4.0, "a is 0, e 1, i 2, o 3, u 4, and everything between"), socket("size", Plain, 1.0, 0.5, 2.0, "Below 1 a giant, above 1 a child")],
             K::Extension { extension, inputs } => match extension::find(extension) {
                 Some(e) => e.about.inputs.iter().map(|i| Socket { name: i.name.clone().into(), about: i.about.clone().into(), unit: match i.name.as_str() { "input" => Sound, "hz" => Hz, _ => Plain }, empty: i.value, low: i.low, high: i.high }).collect(),
@@ -316,7 +393,8 @@ impl PartKind {
     fn all_mut(&mut self) -> Vec<(&'static str, &mut Formula)> {
         use PartKind as K;
         match self {
-            K::Noise | K::Envelope(_) | K::Extension { .. } => vec![],
+            K::Noise | K::Extension { .. } => vec![],
+            K::Envelope(e) => vec![("attack", &mut e.attack), ("decay", &mut e.decay), ("sustain", &mut e.sustain), ("release", &mut e.release)],
             K::Wave { hz, turn, .. } => vec![("hz", hz), ("turn", turn)],
             K::Random { hz } => vec![("hz", hz)],
             K::Filter { input, hz, resonance, .. } => vec![("input", input), ("hz", hz), ("resonance", resonance)],
@@ -328,10 +406,13 @@ impl PartKind {
             K::Table { hz, place, .. } => vec![("hz", hz), ("place", place)],
             K::Recording { speed, .. } => vec![("speed", speed)],
             K::Grains { place, speed, size, many, scatter, width, .. } => vec![("place", place), ("speed", speed), ("size", size), ("many", many), ("scatter", scatter), ("width", width)],
-            K::String { input, hz, ring, bright, stiff } => vec![("input", input), ("hz", hz), ("ring", ring), ("bright", bright), ("stiff", stiff)],
+            K::String { input, hz, ring, bright, stiff, at } => vec![("input", input), ("hz", hz), ("ring", ring), ("bright", bright), ("stiff", stiff), ("at", at)],
             K::Bow { hz, speed, force, bright } => vec![("hz", hz), ("speed", speed), ("force", force), ("bright", bright)],
             K::Pipe { hz, breath, bright, air, .. } => vec![("hz", hz), ("breath", breath), ("bright", bright), ("air", air)],
             K::Metal { input, hz, ring, bright, .. } => vec![("input", input), ("hz", hz), ("ring", ring), ("bright", bright)],
+            K::Body { input, size, .. } => vec![("input", input), ("size", size)],
+            K::Tone { input, deep, warm, middle, clear, air } => vec![("input", input), ("deep", deep), ("warm", warm), ("middle", middle), ("clear", clear), ("air", air)],
+            K::Drift { hz } => vec![("hz", hz)],
             K::Vowel { input, place, size } => vec![("input", input), ("place", place), ("size", size)],
         }
     }
@@ -441,7 +522,7 @@ impl Patch {
     }
     /// Sounds the same but for where its knobs stand, so a running one need not begin anew.
     pub fn same_build(&self, other: &Self) -> bool {
-        self.voices == other.voices && self.parts == other.parts && self.out == other.out && self.right == other.right && self.knobs.len() == other.knobs.len() && self.knobs.iter().zip(&other.knobs).all(|(a, b)| a.name == b.name && a.low == b.low && a.high == b.high)
+        self.voices == other.voices && self.room == other.room && self.parts == other.parts && self.out == other.out && self.right == other.right && self.knobs.len() == other.knobs.len() && self.knobs.iter().zip(&other.knobs).all(|(a, b)| a.name == b.name && a.low == b.low && a.high == b.high)
     }
     /// The extensions it needs.
     pub fn extensions(&self) -> impl Iterator<Item = &str> {
@@ -473,7 +554,7 @@ impl Maker<'_> {
         match &p.kind {
             PartKind::Envelope(e) => {
                 if effect { return fail(format!("\"{n}\": envelopes belong to instruments. In an effect, `level` follows how loud the sound is")) }
-                times(&[e.attack, e.decay, e.sustain, e.release])?;
+                times(&[&e.attack, &e.decay, &e.sustain, &e.release].iter().filter_map(|f| if let Formula::Number(x) = f { Some(*x) } else { None }).collect::<Vec<_>>())?;
             }
             PartKind::Level { attack, release, .. } => times(&[*attack, *release])?,
             PartKind::Recording { begin, .. } => times(&[*begin])?,

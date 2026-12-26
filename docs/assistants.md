@@ -51,7 +51,7 @@ Assistants learn the details by themselves. This list shows what is possible.
 | Sounds | `sounds_find` `sound_try` `sound_keep` `origins` `plugins_list` `plugin_params` `plugin_set` `plugin_window` |
 | Building sounds | `patch_look` `patch_change` `extensions` |
 | Mixing | `effect_add` `effect_change` `balance` |
-| Listening | `listen` `check` `compare` `sections_listen` `playback` `record` |
+| Listening | `listen` `check` `compare` `sections_listen` `covered` `playback` `record` |
 | Ideas | `version` `alternatives` `proposal` |
 | Scenes | `scene_change` `scene_run` |
 | Collections | `collection` `collection_change` `collection_place` `collection_export` |
@@ -59,3 +59,7 @@ Assistants learn the details by themselves. This list shows what is possible.
 | Export and more | `export` `script` `jobs` `settings` |
 
 Any tool can run in the background: it answers at once with a job number for `jobs`.
+
+## A skill for composing
+
+[`skills/composing-with-kanade`](../skills/composing-with-kanade/SKILL.md) tells an assistant how to plan a piece, write a tune, use Japanese scales, build a string section and make a synthetic instrument convincing, with the studies behind it. For Claude Code, copy the folder to `~/.claude/skills`.

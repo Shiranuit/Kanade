@@ -70,6 +70,8 @@ fn everything_that_sounds_is_in_tune() {
         ("dull string", pluck(json!({"name": "it", "part": "string", "input": "hiss * hit", "hz": "hz", "ring": 4, "bright": 0.1}))),
         ("stiff string", pluck(json!({"name": "it", "part": "string", "input": "hiss * hit", "hz": "hz", "ring": 6, "stiff": 0.6}))),
         ("bow", patch(json!({"parts": [{"name": "it", "part": "bow", "hz": "hz", "speed": 0.6}], "out": "it"}))),
+        ("violin", patch(json!({"parts": [{"name": "bow", "part": "bow", "hz": "hz", "speed": 0.6}, {"name": "it", "part": "body", "input": "bow"}], "out": "it"}))),
+        ("skin", patch(json!({"parts": [{"name": "bow", "part": "bow", "hz": "hz", "speed": 0.6}, {"name": "it", "part": "body", "shape": "skin", "input": "bow", "size": 1.4}], "out": "it"}))),
         ("flute", patch(json!({"parts": [{"name": "it", "part": "pipe", "hz": "hz", "breath": 0.7}], "out": "it"}))),
         ("soft flute", patch(json!({"parts": [{"name": "it", "part": "pipe", "hz": "hz", "breath": 0.3, "bright": 0.2}], "out": "it"}))),
         ("clarinet", patch(json!({"parts": [{"name": "it", "part": "pipe", "shape": "closed", "hz": "hz", "breath": 0.7}], "out": "it"}))),
@@ -146,6 +148,62 @@ fn boxes_can_be_looked_at() {
     // An effect gets something to work on.
     let e = patch(json!({"parts": [{"name": "cut", "part": "filter", "input": "input", "hz": 500}], "out": "cut"}));
     assert!(look(&e, true, 57, 0.5, |_| Ok(recording())).unwrap().read(1).range().1 > 0.02);
+}
+
+#[test]
+fn a_room_a_tone_and_a_hand_that_wanders() {
+    let env = json!({"name": "env", "part": "envelope", "attack": 0.002, "decay": 0.1, "sustain": 1, "release": 0.03});
+    let tone = json!({"name": "tone", "part": "wave", "shape": "sine", "hz": "hz"});
+    let made = |room: Value| patch(json!({"parts": [env, tone], "out": "tone * env", "room": room}));
+    // How loud it still is a third of a second after the key was let go.
+    let after = |p: &Patch| {
+        let mut u = unit(p);
+        on(&mut u, 69);
+        run(&mut u, 0.5);
+        u.event(0, Event::Off { pitch: 69, id: 69 });
+        run(&mut u, 0.3);
+        (loud(&run(&mut u, 0.2)), loud(&{ run(&mut u, 6.0); run(&mut u, 0.2) }))
+    };
+    let (dry, wet) = (after(&made(Value::Null)), after(&made(json!({"amount": 0.4, "seconds": 1.5, "soft": 0.4}))));
+    assert!(dry.0 < 1e-5 && wet.0 > 1e-3 && wet.1 < 1e-5, "{dry:?} {wet:?}");
+    assert!(!made(Value::Null).same_build(&made(json!({"amount": 0.4}))));
+
+    let at = |what: &str, db: f32, key: u8| { let mut t = json!({"name": "it", "part": "tone", "input": "tone"}); t[what] = json!(db); let mut u = unit(&patch(json!({"parts": [tone, t], "out": "it"}))); on(&mut u, key); run(&mut u, 0.3); 20.0 * loud(&run(&mut u, 0.5)).log10() };
+    // A5 is 880 Hz, A2 110 Hz.
+    assert!((at("middle", 12.0, 81) - at("middle", 0.0, 81) - 11.0).abs() < 2.0 && (at("middle", 12.0, 45) - at("middle", 0.0, 45)).abs() < 1.5);
+    assert!((at("deep", -12.0, 45) - at("deep", 0.0, 45) + 10.0).abs() < 2.5);
+
+    let mut u = unit(&patch(json!({"parts": [{"name": "it", "part": "drift", "hz": 5}], "out": "it"})));
+    on(&mut u, 60);
+    let x = run(&mut u, 3.0);
+    let (low, high) = x.iter().fold((9f32, -9f32), |(a, b), v| (a.min(*v), b.max(*v)));
+    assert!(jump(&x) < 0.001 && high - low > 0.2, "{low} {high} {}", jump(&x));
+}
+
+#[test]
+fn a_string_is_plucked_somewhere() {
+    // Plucked in the middle, the second overtone has nowhere to move; at a third, the third.
+    let level = |at: f32, times: f32| {
+        let mut u = unit(&pluck(json!({"name": "it", "part": "string", "input": "hiss * hit", "hz": "hz", "ring": 4, "bright": 0.8, "at": at})));
+        on(&mut u, 45);
+        run(&mut u, 0.1);
+        let x = run(&mut u, 0.8);
+        let (mut a, mut b) = (0f32, 0f32);
+        for (i, v) in x.iter().enumerate() { let (s, c) = (std::f32::consts::TAU * 110.0 * times * i as f32 / RATE as f32).sin_cos(); a += v * c; b += v * s }
+        10.0 * (a * a + b * b).log10()
+    };
+    assert!(level(0.5, 2.0) < level(0.0, 2.0) - 12.0 && level(0.5, 1.0) > level(0.5, 2.0) + 12.0, "{} {} {}", level(0.0, 2.0), level(0.5, 2.0), level(0.5, 1.0));
+    assert!(level(1.0 / 3.0, 3.0) < level(0.0, 3.0) - 9.0, "{} {}", level(1.0 / 3.0, 3.0), level(0.0, 3.0));
+}
+
+#[test]
+fn an_envelope_can_depend_on_the_note() {
+    let p = patch(json!({"parts": [{"name": "env", "part": "envelope", "attack": "0.4 - velocity * 0.38", "decay": 0.1, "sustain": 1, "release": 0.1}, {"name": "tone", "part": "wave", "shape": "sine", "hz": "hz"}], "out": "tone * env"}));
+    let begins = |velocity: f32| { let mut u = unit(&p); u.event(0, Event::On { pitch: 69, velocity, id: 1, bends: false }); loud(&run(&mut u, 0.05)) };
+    assert!(begins(1.0) > begins(0.2) * 4.0, "{} {}", begins(1.0), begins(0.2));
+    // Plain numbers are read and written as before.
+    let t = serde_json::to_string(&p).unwrap();
+    assert!(t.contains("\"decay\":0.1") && serde_json::from_str::<Patch>(&t).unwrap() == p, "{t}");
 }
 
 /// A program that multiplies its two inputs, and can be told to misbehave.

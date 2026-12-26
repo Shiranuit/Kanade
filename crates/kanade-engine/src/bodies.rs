@@ -3,9 +3,9 @@
 
 use std::f32::consts::TAU;
 
-use kanade_core::patch::Metal as Shape;
+use kanade_core::patch::{Metal as Shape, Wood};
 
-use crate::dsp::cubic;
+use crate::dsp::{Biquad, cubic};
 use crate::patch::Row;
 
 /// What a delay lasts at `w` (radians per sample) through `y += (x - y) * (1 - dark)`.
@@ -53,6 +53,8 @@ const LOWEST: f32 = 18.0;
 #[derive(Clone)]
 pub struct StringBody {
     line: Line,
+    /// What set it in motion a moment ago: it runs both ways, and comes back turned over from the nearer end.
+    pluck: Line,
     low: f32,
     stiff: [[f32; 2]; 4],
     /// The steady part, which must not go round.
@@ -63,14 +65,16 @@ pub struct StringBody {
 
 impl StringBody {
     pub fn new(rate: f32) -> Self {
-        Self { line: Line::new((rate / LOWEST) as usize + 8), low: 0.0, stiff: [[0.0; 2]; 4], still: 0.0, back: 0.0 }
+        Self { line: Line::new((rate / LOWEST) as usize + 8), pluck: Line::new((rate / LOWEST * 0.5) as usize + 8), low: 0.0, stiff: [[0.0; 2]; 4], still: 0.0, back: 0.0 }
     }
     pub fn start(&mut self) {
         self.line.clear();
+        self.pluck.clear();
         (self.low, self.stiff, self.still, self.back) = (0.0, [[0.0; 2]; 4], 0.0, 0.0);
     }
-    pub fn run(&mut self, [x, hz, ring, bright, stiff]: [&Row; 5], out: &mut [f32], rate: f32) {
+    pub fn run(&mut self, [x, hz, ring, bright, stiff, at]: [&Row; 6], out: &mut [f32], rate: f32) {
         let n = out.len();
+        let at = at[0].clamp(0.0, 0.5);
         let hz = hz[n - 1].clamp(LOWEST, rate * 0.2);
         let w = TAU * hz / rate;
         // High strings would lose everything to the same darkening, so it follows the pitch a little.
@@ -95,7 +99,12 @@ impl StringBody {
                 }
             }
             self.still += (z - self.still) * w * 0.02;
-            self.line.write(x[i] + (z - self.still) * keep);
+            let mut push = x[i];
+            if at > 0.0 {
+                push = (push - self.pluck.read((self.back * at).clamp(3.0, self.pluck.most()))) * 0.75;
+                self.pluck.write(x[i]);
+            }
+            self.line.write(push + (z - self.still) * keep);
             out[i] = y * 1.6;
         }
         self.back = goal;
@@ -320,6 +329,96 @@ impl MetalBody {
             let g = 0.11 * loud * at.max(1.0).powf(1.1 * bright - 0.9);
             for i in 0..n { out[i] += m.step(x[i] * g, c * keep, s * keep) }
             if !(m.re + m.im).is_finite() { *m = Mode::default() }
+        }
+    }
+}
+
+const PEAKS: usize = 32;
+
+/// The wood behind a string. Its resonances stay where they are while the pitch moves across them,
+/// so that vibrato makes every overtone swell and fade in its own way.
+#[derive(Clone)]
+pub struct WoodBody {
+    /// Hz, strength and sharpness of each resonance.
+    peaks: [(f32, f32, f32); PEAKS],
+    /// What the strings give besides the resonances.
+    bare: f32,
+    re: [f32; PEAKS],
+    im: [f32; PEAKS],
+}
+
+impl WoodBody {
+    pub fn new(wood: Wood) -> Self {
+        // The known lowest resonances, then where the crowd above begins and ends, where it is strongest, and how wide that hill is (octaves).
+        let (known, (from, to, hill, wide), sharp, bare): (&[(f32, f32)], _, f32, f32) = match wood {
+            Wood::Violin => (&[(275.0, 0.8), (405.0, 0.35), (460.0, 0.9), (550.0, 1.0), (700.0, 0.4)], (820.0, 7200.0, 2500.0, 1.1), 36.0, 0.1),
+            Wood::Cello => (&[(95.0, 0.7), (150.0, 0.45), (185.0, 0.9), (220.0, 1.0), (310.0, 0.55), (400.0, 0.5)], (480.0, 5200.0, 1100.0, 1.4), 32.0, 0.1),
+            Wood::Guitar => (&[(100.0, 1.0), (200.0, 0.95), (260.0, 0.4), (375.0, 0.5), (430.0, 0.45)], (520.0, 6000.0, 900.0, 1.7), 24.0, 0.3),
+            Wood::Koto => (&[(88.0, 0.45), (170.0, 0.7), (265.0, 0.9), (345.0, 0.8), (480.0, 0.8)], (600.0, 8000.0, 1500.0, 1.8), 26.0, 0.42),
+            Wood::Harp => (&[(120.0, 0.6), (165.0, 0.8), (240.0, 1.0), (330.0, 0.8), (440.0, 0.7)], (540.0, 6500.0, 700.0, 1.8), 18.0, 0.4),
+            Wood::Skin => (&[(270.0, 0.8), (430.0, 1.0), (680.0, 0.9)], (850.0, 7500.0, 1900.0, 1.4), 18.0, 0.2),
+        };
+        let mut seed = 77 + wood as u32 * 1013;
+        let mut peaks = [(0.0, 0.0, 0.0); PEAKS];
+        for (p, &(f, g)) in peaks.iter_mut().zip(known) { *p = (f, g, sharp * 0.8) }
+        let many = PEAKS - known.len();
+        for (i, p) in peaks[known.len()..].iter_mut().enumerate() {
+            let mut any = || crate::patch::noise(&mut seed);
+            let f: f32 = from * f32::powf(to / from, (i as f32 + 0.5 + any() * 0.42) / many as f32);
+            let g = (-(f32::log2(f / hill) / wide).powi(2)).exp() * (0.6 + 0.4 * any());
+            // Half of them push the other way, which leaves gaps between.
+            *p = (f, if i % 2 == 0 { g } else { -g }, sharp * (1.0 + 0.4 * any()));
+        }
+        Self { peaks, bare, re: [0.0; PEAKS], im: [0.0; PEAKS] }
+    }
+    pub fn start(&mut self) {
+        (self.re, self.im) = ([0.0; PEAKS], [0.0; PEAKS]);
+    }
+    pub fn run(&mut self, [x, size]: [&Row; 2], out: &mut [f32], rate: f32) {
+        let size = size[0].clamp(0.25, 4.0);
+        let (mut c, mut s, mut g) = ([0.0f32; PEAKS], [0.0f32; PEAKS], [0.0f32; PEAKS]);
+        for (i, &(f, loud, sharp)) in self.peaks.iter().enumerate() {
+            let f = f / size;
+            if f > rate * 0.45 { continue }
+            let keep = (-std::f32::consts::PI * f / sharp / rate).exp();
+            let (sin, cos) = (TAU * f / rate).sin_cos();
+            (c[i], s[i], g[i]) = (cos * keep, sin * keep, loud * (1.0 - keep) * 2.0);
+        }
+        for (o, &x) in out.iter_mut().zip(x.iter()) {
+            let mut sum = [0.0f32; 8];
+            for i in 0..PEAKS {
+                let re = self.re[i] * c[i] - self.im[i] * s[i] + x * g[i];
+                self.im[i] = self.re[i] * s[i] + self.im[i] * c[i];
+                self.re[i] = re;
+                sum[i % 8] += self.im[i];
+            }
+            *o = sum.iter().sum::<f32>() + x * self.bare;
+        }
+        if !self.re.iter().chain(&self.im).all(|v| v.is_finite()) { self.start() }
+    }
+}
+
+/// Five regions of a sound, each louder or quieter.
+#[derive(Clone, Default)]
+pub struct ToneBody {
+    set: Option<[f32; 5]>,
+    bands: [Biquad; 5],
+    state: [[f64; 2]; 5],
+}
+
+impl ToneBody {
+    pub fn run(&mut self, [x, deep, warm, middle, clear, air]: [&Row; 6], out: &mut [f32], rate: f32) {
+        let set = [deep[0], warm[0], middle[0], clear[0], air[0]].map(|v| if v.is_finite() { v.clamp(-30.0, 30.0) } else { 0.0 });
+        if self.set != Some(set) {
+            use kanade_core::{Band, Shape::*};
+            let at = [(LowShelf, 190.0, 0.7), (Bell, 400.0, 0.8), (Bell, 1000.0, 0.8), (Bell, 2500.0, 0.8), (HighShelf, 5200.0, 0.7)];
+            for (b, ((shape, hz, q), gain_db)) in self.bands.iter_mut().zip(at.into_iter().zip(set)) { *b = Biquad::new(&Band { shape, hz, gain_db, q }, rate) }
+            self.set = Some(set);
+        }
+        for (o, x) in out.iter_mut().zip(x.iter()) {
+            let mut y = if x.is_finite() { *x } else { 0.0 };
+            for (b, s) in self.bands.iter().zip(&mut self.state) { y = b.run(s, y) }
+            *o = y;
         }
     }
 }

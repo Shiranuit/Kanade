@@ -10,7 +10,7 @@ pub const REGIONS: [(&str, f32, f32); 7] = [("sub", 20.0, 60.0), ("bass", 60.0, 
 const SIZE: usize = 8192;
 
 /// Power in each bin for `columns` moments spread over the piece.
-fn power(sound: &Stereo, columns: usize) -> Vec<Vec<f32>> {
+pub fn power(sound: &Stereo, columns: usize) -> Vec<Vec<f32>> {
     let fft = FftPlanner::new().plan_fft_forward(SIZE);
     let window: Vec<f32> = (0..SIZE).map(|i| 0.5 - 0.5 * (i as f32 * std::f32::consts::TAU / SIZE as f32).cos()).collect();
     let n = sound[0].len();

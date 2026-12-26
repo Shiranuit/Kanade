@@ -116,10 +116,10 @@ fn settings(k: &PartKind) -> Vec<Setting> {
     match k {
         PartKind::Wave { .. } => vec![s("shape", "Shape", What::Choice(waves(), now("shape")))],
         PartKind::Stack { voices, .. } => vec![s("shape", "Shape", What::Choice(waves(), now("shape"))), s("voices", "Waves", What::Whole(*voices, 1, 16))],
-        PartKind::Envelope(e) => vec![s("attack", "Attack", time(e.attack, 0.01)), s("decay", "Decay", time(e.decay, 0.4)), s("sustain", "Sustain", What::Number(e.sustain, Range::new(0.0, 1.0, 0.6, write_part))), s("release", "Release", time(e.release, 0.3))],
         PartKind::Level { attack, release, .. } => vec![s("attack", "Attack", time(*attack, 0.01)), s("release", "Release", time(*release, 0.2))],
         PartKind::Filter { .. } => vec![s("shape", "Keeps", What::Choice(vec!["low", "high", "band"], now("shape")))],
         PartKind::Pipe { .. } => vec![s("shape", "Pipe", What::Choice(vec!["open", "closed"], now("shape")))],
+        PartKind::Body { .. } => vec![s("shape", "Wood", What::Choice(vec!["violin", "cello", "guitar", "koto", "harp", "skin"], now("shape")))],
         PartKind::Metal { .. } => vec![s("shape", "Shape", What::Choice(vec!["bar", "bell", "bowl", "plate", "gong", "drum", "tuned", "xylo"], now("shape")))],
         PartKind::Table { table, file, .. } => {
             let mut all = vec![];
@@ -213,8 +213,15 @@ fn boxes(x: &Patch, effect: bool) -> Vec<Boxed> {
     let socket = |name: &str, title: &str, f: &Formula| Socket { name: name.into(), title: title.into(), about: "What is heard".into(), range: Range::new(-1.0, 1.0, 0.0, write_short), now: f.clone() };
     let mut sockets = vec![socket("left", if x.right.is_some() { "Left" } else { "Both sides" }, &x.out)];
     if let Some(r) = &x.right { sockets.push(socket("right", "Right", r)) }
-    let size = sizes(0, sockets.len(), 0, true, false);
-    out.push(Boxed { name: OUT.into(), title: "What you hear".into(), kind: String::new(), color: Color32::from_rgb(200, 198, 194), sockets, settings: vec![], outs: vec![], screen: Some(x.parts.len()), knob: None, rect: Rect::from_min_size(Pos2::ZERO, size) });
+    let mut set = vec![];
+    if !effect {
+        let r = x.room.unwrap_or(kanade_core::patch::Room { amount: 0.0, ..Default::default() });
+        let part = |field, title, v, start| Setting { field, title, what: What::Number(v, Range::new(0.0, 1.0, start, write_part)) };
+        set.push(part("room", "Room", r.amount, 0.0));
+        if x.room.is_some() { set.extend([Setting { field: "room_seconds", title: "It rings", what: What::Number(r.seconds, Range::log(0.1, 12.0, 1.0, write_seconds)) }, part("room_soft", "How soft", r.soft, 0.45)]) }
+    }
+    let size = sizes(0, sockets.len(), set.len(), true, false);
+    out.push(Boxed { name: OUT.into(), title: "What you hear".into(), kind: String::new(), color: Color32::from_rgb(200, 198, 194), sockets, settings: set, outs: vec![], screen: Some(x.parts.len()), knob: None, rect: Rect::from_min_size(Pos2::ZERO, size) });
     let size: HashMap<String, [f32; 2]> = out.iter().map(|b| (b.name.clone(), b.rect.size().into())).collect();
     let places = x.arrange(|n| size.get(n).copied().unwrap_or([194.0, 100.0]));
     for b in &mut out { if let Some(p) = places.get(&b.name) { b.rect = Rect::from_min_size(pos2(p[0], p[1]), b.rect.size()) } }

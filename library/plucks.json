@@ -9,43 +9,80 @@
     ],
     "parts": [
       {"name": "hiss", "part": "noise"},
-      {"name": "nail", "part": "envelope", "attack": 0.0004, "decay": 0.003, "sustain": 0, "release": 0.01},
-      {"name": "pick", "part": "filter", "shape": "low", "input": "nail + hiss * nail * 0.35", "hz": "1100 + hz * (3 + 9 * velocity)", "resonance": 0},
-      {"name": "pull", "part": "envelope", "attack": 0.001, "decay": 0.09, "sustain": 0, "release": 0.05},
-      {"name": "sway", "part": "wave", "shape": "sine", "hz": 5.4, "turn": 0},
-      {"name": "later", "part": "envelope", "attack": 0.6, "decay": 0.1, "sustain": 1, "release": 0.3},
-      {"name": "string", "part": "string", "input": "pick", "hz": "hz * up(pull * velocity * 0.025 + sway * later * vibrato / 1200)", "ring": "3.4 * up((60 - pitch) / 24)", "bright": 0.78, "stiff": 0.04},
-      {"name": "wood1", "part": "filter", "shape": "band", "input": "string", "hz": 310, "resonance": 0.5},
-      {"name": "wood2", "part": "filter", "shape": "band", "input": "string", "hz": 720, "resonance": 0.45},
-      {"name": "hand", "part": "envelope", "attack": 0.001, "decay": 0.1, "sustain": 1, "release": 0.15},
-      {"name": "touch", "part": "envelope", "attack": 0.0005, "decay": 0.045, "sustain": 0, "release": 0.03},
-      {"name": "scratch", "part": "filter", "shape": "high", "input": "hiss * touch", "hz": "min(hz * 2, 3000)", "resonance": 0},
-      {"name": "air", "part": "delay", "input": "string", "seconds": 0.011, "feedback": 0.0, "damping": 0.3, "longest": 0.027}
+      {"name": "motion", "part": "drift", "hz": 1.7},
+      {"name": "nail", "part": "envelope", "attack": 0.0003, "decay": 0.003, "sustain": 0, "release": 0.01},
+      {"name": "pick", "part": "filter", "shape": "low", "input": "(nail * 0.5 + hiss * nail) * 0.9", "hz": "min(15500, 1750 + hz * (3 + 10 * velocity))", "resonance": 0},
+      {"name": "there", "part": "delay", "input": "pick", "seconds": "(0.144 - 0.024 * velocity + 0.009 * motion) / hz", "feedback": 0, "damping": 0, "longest": 0.01},
+      {"name": "pull", "part": "envelope", "attack": 0.0007, "decay": 0.078, "sustain": 0, "release": 0.06},
+      {"name": "settle", "part": "envelope", "attack": 0.044, "decay": 0.19, "sustain": 0, "release": 0.15},
+      {"name": "sway", "part": "wave", "shape": "sine", "hz": "4.9 + 0.65 * motion", "turn": 0},
+      {"name": "later", "part": "envelope", "attack": 0.52, "decay": 0.35, "sustain": 0.82, "release": 0.48},
+      {"name": "tune", "part": "value", "value": "hz * up(((7 + 27 * velocity) * pull - 4 * velocity * settle + later * vibrato * (0.78 * sway + 0.32 * motion)) / 1200)"},
+      {"name": "life", "part": "value", "value": "5.35 * up((60 - pitch) / 26)"},
+      {"name": "string", "part": "string", "input": "pick - there * 0.8", "hz": "tune", "ring": "life", "bright": "0.61 + 0.085 * velocity", "stiff": 0.04},
+      {"name": "across", "part": "string", "input": "pick * 0.7 - there * 0.52", "hz": "tune * up(min(3.9, 1650 / hz) / 1200)", "ring": "life * 0.64", "bright": "0.71 + 0.105 * velocity", "stiff": 0.065},
+      {"name": "answer", "part": "string", "input": "pick - there * 0.82", "hz": "tune * 1.9986", "ring": "life * 1.06", "bright": 0.48, "stiff": 0.025},
+      {"name": "bloom", "part": "envelope", "attack": 0.052, "decay": 0.85, "sustain": 0.68, "release": 0.85},
+      {"name": "sympathy", "part": "value", "value": "answer * bloom * clamp((94 - pitch) / 16, 0, 1) * (0.21 + 0.1 * velocity)"},
+      {"name": "touch", "part": "envelope", "attack": 0.0004, "decay": 0.011, "sustain": 0, "release": 0.015},
+      {"name": "scratch", "part": "filter", "shape": "high", "input": "hiss * (touch + 0.095 * pull * velocity) + abs(string) * pull * velocity * 1.2", "hz": 3400, "resonance": 0},
+      {"name": "hand", "part": "envelope", "attack": 0.001, "decay": 0.1, "sustain": 1, "release": 1.18},
+      {"name": "both", "part": "value", "value": "(string + across * 0.7 + sympathy) * hand"},
+      {"name": "wood", "part": "body", "shape": "koto", "input": "both + hiss * touch * (0.64 + 0.29 * velocity)", "size": 1},
+      {"name": "whole", "part": "tone", "input": "wood + both * 0.28", "deep": 1, "warm": 2.5, "middle": 5.2, "clear": -2.4, "air": 0.5},
+      {"name": "side", "part": "value", "value": "(string - across * 1.35) * hand * 0.075"},
+      {"name": "air", "part": "delay", "input": "whole", "seconds": 0.0125, "feedback": 0, "damping": 0.38, "longest": 0.027},
+      {"name": "gain", "part": "value", "value": "velocity ^ 1.4"}
     ],
-    "out": "((string + wood1 * 0.35 + wood2 * 0.25 + scratch * 0.012) * hand * velocity ^ 1.4) * 1.05",
-    "right": "((string * 0.8 + air * 0.3 + wood1 * 0.35 + wood2 * 0.25 + scratch * 0.012) * hand * velocity ^ 1.4) * 1.05"
+    "out": "((whole + side + scratch * 0.13 + air * 0.055) * gain) * 1.01",
+    "right": "((whole * 0.91 - side + scratch * 0.12 + air * 0.24) * gain) * 1.01",
+    "room": {"amount": 0.245, "seconds": 1.22, "soft": 0.53}
   },
   {
     "name": "Shamisen",
     "about": "Three strings over skin, struck by a wide plectrum: short, sharp and buzzing",
     "tags": ["japanese", "lively", "battle", "melody"],
-    "voices": 8,
+    "voices": 16,
     "knobs": [
-      {"name": "sawari", "value": 0.45, "low": 0, "high": 1}
+      {"name": "sawari", "value": 0.5, "low": 0, "high": 1}
     ],
     "parts": [
       {"name": "hiss", "part": "noise"},
-      {"name": "nail", "part": "envelope", "attack": 0.0003, "decay": 0.004, "sustain": 0, "release": 0.01},
-      {"name": "pick", "part": "filter", "shape": "low", "input": "nail + hiss * nail * 0.5", "hz": "900 + hz * (2 + 8 * velocity)", "resonance": 0},
-      {"name": "string", "part": "string", "input": "pick", "hz": "hz", "ring": "2.1 * up((60 - pitch) / 30)", "bright": 0.72, "stiff": 0.03},
-      {"name": "buzz", "part": "value", "value": "tanh(string * (4 + 10 * sawari)) * 0.25"},
-      {"name": "rattle", "part": "filter", "shape": "high", "input": "buzz", "hz": 1400, "resonance": 0.2},
-      {"name": "skin", "part": "metal", "shape": "drum", "input": "hiss * nail * 0.5", "hz": 235, "ring": 0.09, "bright": 0.5},
-      {"name": "body", "part": "filter", "shape": "band", "input": "string", "hz": 860, "resonance": 0.5},
-      {"name": "hand", "part": "envelope", "attack": 0.001, "decay": 0.1, "sustain": 1, "release": 0.07}
+      {"name": "wander", "part": "drift", "hz": 4.3},
+      {"name": "snap", "part": "envelope", "attack": 0.0004, "decay": 0.038, "sustain": 0, "release": 0.025},
+      {"name": "tuning", "part": "value", "value": "hz * (1 + 0.0022 * velocity * snap + 0.00055 * wander)"},
+      {"name": "nail", "part": "envelope", "attack": 0.00016, "decay": 0.00145, "sustain": 0, "release": 0.012},
+      {"name": "touch", "part": "envelope", "attack": 0.00032, "decay": 0.0085, "sustain": 0, "release": 0.015},
+      {"name": "pick", "part": "filter", "shape": "low", "input": "nail * (0.72 + hiss * (0.65 + 0.55 * velocity))", "hz": "min(15000, 3100 + hz * 4 + 5200 * velocity)", "resonance": 0.08},
+      {"name": "strike", "part": "delay", "input": "pick", "seconds": 0.0022, "feedback": 0, "damping": 0, "longest": 0.006},
+      {"name": "there", "part": "delay", "input": "strike", "seconds": "0.105 / hz", "feedback": 0, "damping": 0, "longest": 0.01},
+      {"name": "string", "part": "string", "input": "strike - there * 0.84", "hz": "tuning", "ring": 6.8, "bright": "0.69 + 0.16 * velocity", "stiff": 0.014},
+      {"name": "across", "part": "string", "input": "strike * 0.62 - there * 0.42", "hz": "tuning * 1.00075", "ring": 2.8, "bright": "0.76 + 0.12 * velocity", "stiff": 0.021},
+      {"name": "pair", "part": "value", "value": "string + across * 0.58"},
+      {"name": "strength", "part": "level", "input": "pair", "attack": 0.0025, "release": 0.055},
+      {"name": "rub", "part": "value", "value": "pair / (0.045 + 0.82 * strength)"},
+      {"name": "rattle", "part": "filter", "shape": "high", "input": "tanh(rub * (1.35 + 1.85 * sawari) + 0.42) - 0.397", "hz": 1120, "resonance": 0.16},
+      {"name": "buzz", "part": "value", "value": "rattle * sawari * (0.095 + 0.72 * strength) * min(1, 1250 / hz) * (1 + 0.085 * wander)"},
+      {"name": "bloom", "part": "envelope", "attack": 0.007, "decay": 3.1, "sustain": 0, "release": 0.46},
+      {"name": "first", "part": "wave", "shape": "sine", "hz": "tuning"},
+      {"name": "second", "part": "wave", "shape": "sine", "hz": "tuning * 2.0003"},
+      {"name": "third", "part": "wave", "shape": "sine", "hz": "tuning * 3.0008"},
+      {"name": "fourth", "part": "wave", "shape": "sine", "hz": "tuning * 4.0016"},
+      {"name": "fifth", "part": "wave", "shape": "sine", "hz": "tuning * 5.0028"},
+      {"name": "partials", "part": "value", "value": "first * 0.88 + second * 0.73 + third * (0.77 + 0.18 * sawari) + fourth * (0.46 + 0.13 * velocity) + fifth * 0.36 * min(1, 1700 / hz)"},
+      {"name": "sing", "part": "filter", "shape": "low", "input": "partials * (0.061 * bloom + 0.32 * strength) * (0.92 + 0.08 * wander)", "hz": "min(12500, 2850 + 1550 * velocity + hz * 1.35 + 1800 * snap)", "resonance": 0.08},
+      {"name": "scratch", "part": "filter", "shape": "high", "input": "hiss * touch", "hz": 2150, "resonance": 0.08},
+      {"name": "clack", "part": "filter", "shape": "band", "input": "touch * hiss + nail * 0.48", "hz": "1450 + 550 * velocity", "resonance": 0.43},
+      {"name": "drum", "part": "metal", "shape": "drum", "input": "nail * (0.48 + hiss * 0.85)", "hz": "465 + 48 * velocity", "ring": 0.085, "bright": 0.82},
+      {"name": "hand", "part": "envelope", "attack": 0.00035, "decay": 0.1, "sustain": 1, "release": 0.42},
+      {"name": "strings", "part": "value", "value": "pair + sing + buzz"},
+      {"name": "skin", "part": "body", "shape": "skin", "input": "strings + clack * 1.45 + drum * 0.64 + hiss * touch * 0.47", "size": 0.88},
+      {"name": "whole", "part": "tone", "input": "(skin + strings * 0.38 + clack * 0.51 + scratch * (0.09 + 0.17 * velocity) + drum * 0.23) * hand", "deep": 0, "warm": -3.8, "middle": 7, "clear": 1.8, "air": 1.5},
+      {"name": "early", "part": "delay", "input": "whole", "seconds": 0.0086, "feedback": 0, "damping": 0.42, "longest": 0.018}
     ],
-    "out": "((string + rattle * sawari + skin * 0.8 + body * 0.5) * hand * velocity ^ 1.3) * 1.14",
-    "right": "((string * 0.85 + rattle * sawari + skin * 0.9 + body * 0.6) * hand * velocity ^ 1.3) * 1.14"
+    "out": "(whole * velocity ^ 1.13) * 0.685",
+    "right": "((whole * 0.91 + early * 0.15) * velocity ^ 1.13) * 0.685",
+    "room": {"amount": 0.13, "seconds": 0.62, "soft": 0.54}
   },
   {
     "name": "Nylon guitar",
@@ -55,18 +92,22 @@
     "knobs": [],
     "parts": [
       {"name": "hiss", "part": "noise"},
-      {"name": "nail", "part": "envelope", "attack": 0.0004, "decay": 0.005, "sustain": 0, "release": 0.01},
-      {"name": "pick", "part": "filter", "shape": "low", "input": "nail + hiss * nail * 0.35", "hz": "350 + hz * (1.5 + 5 * velocity)", "resonance": 0},
-      {"name": "string", "part": "string", "input": "pick", "hz": "hz", "ring": "3.2 * up((55 - pitch) / 30)", "bright": 0.56, "stiff": 0.03},
-      {"name": "wood1", "part": "filter", "shape": "band", "input": "string", "hz": 105, "resonance": 0.6},
-      {"name": "wood2", "part": "filter", "shape": "band", "input": "string", "hz": 215, "resonance": 0.5},
-      {"name": "hand", "part": "envelope", "attack": 0.001, "decay": 0.1, "sustain": 1, "release": 0.15},
-      {"name": "touch", "part": "envelope", "attack": 0.0005, "decay": 0.045, "sustain": 0, "release": 0.03},
-      {"name": "scratch", "part": "filter", "shape": "high", "input": "hiss * touch", "hz": "min(hz * 2, 3000)", "resonance": 0},
-      {"name": "air", "part": "delay", "input": "string", "seconds": 0.011, "feedback": 0.0, "damping": 0.3, "longest": 0.027}
+      {"name": "nail", "part": "envelope", "attack": 0.0003, "decay": 0.005, "sustain": 0, "release": 0.01},
+      {"name": "pick", "part": "filter", "shape": "low", "input": "(nail * 0.5 + hiss * nail) * 0.9", "hz": "350 + hz * (1.5 + 5 * velocity)", "resonance": 0},
+      {"name": "there", "part": "delay", "input": "pick", "seconds": "0.2 / hz", "feedback": 0, "damping": 0, "longest": 0.01},
+      {"name": "string", "part": "string", "input": "pick - there * 0.8", "hz": "hz", "ring": "3.2 * up((55 - pitch) / 30)", "bright": 0.68, "stiff": 0.03},
+      {"name": "across", "part": "string", "input": "pick * 0.7 - there * 0.5", "hz": "(hz) * 1.0006", "ring": "3.2 * up((55 - pitch) / 30) * 0.3", "bright": "min(0.68 + 0.12, 0.97)", "stiff": 0.03},
+      {"name": "touch", "part": "envelope", "attack": 0.0004, "decay": 0.011, "sustain": 0, "release": 0.01},
+      {"name": "scratch", "part": "filter", "shape": "high", "input": "hiss * touch", "hz": 1400, "resonance": 0},
+      {"name": "hand", "part": "envelope", "attack": 0.001, "decay": 0.1, "sustain": 1, "release": 0.45},
+      {"name": "both", "part": "value", "value": "(string + across * 0.7) * hand"},
+      {"name": "wood", "part": "body", "shape": "guitar", "input": "both + hiss * touch * 0.25", "size": 1},
+      {"name": "whole", "part": "tone", "input": "wood + both * 0.25", "deep": 0, "warm": 0, "middle": 0, "clear": 0, "air": 0},
+      {"name": "air", "part": "delay", "input": "whole", "seconds": 0.011, "feedback": 0.0, "damping": 0.3, "longest": 0.027}
     ],
-    "out": "((string + wood1 * 0.5 + wood2 * 0.4 + scratch * 0.012) * hand * velocity ^ 1.4) * 1.12",
-    "right": "((string * 0.8 + air * 0.3 + wood1 * 0.5 + wood2 * 0.4 + scratch * 0.012) * hand * velocity ^ 1.4) * 1.12"
+    "out": "((whole + scratch * 0.02) * velocity ^ 1.4) * 2.43",
+    "right": "((whole * 0.8 + air * 0.35 + scratch * 0.02) * velocity ^ 1.4) * 2.43",
+    "room": {"amount": 0.22, "seconds": 0.9, "soft": 0.5}
   },
   {
     "name": "Steel guitar",
@@ -76,18 +117,22 @@
     "knobs": [],
     "parts": [
       {"name": "hiss", "part": "noise"},
-      {"name": "nail", "part": "envelope", "attack": 0.0004, "decay": 0.003, "sustain": 0, "release": 0.01},
-      {"name": "pick", "part": "filter", "shape": "low", "input": "nail + hiss * nail * 0.35", "hz": "800 + hz * (3 + 10 * velocity)", "resonance": 0},
-      {"name": "string", "part": "string", "input": "pick", "hz": "hz", "ring": "5 * up((55 - pitch) / 30)", "bright": 0.78, "stiff": 0.09},
-      {"name": "wood1", "part": "filter", "shape": "band", "input": "string", "hz": 110, "resonance": 0.6},
-      {"name": "wood2", "part": "filter", "shape": "band", "input": "string", "hz": 230, "resonance": 0.5},
-      {"name": "hand", "part": "envelope", "attack": 0.001, "decay": 0.1, "sustain": 1, "release": 0.15},
-      {"name": "touch", "part": "envelope", "attack": 0.0005, "decay": 0.045, "sustain": 0, "release": 0.03},
-      {"name": "scratch", "part": "filter", "shape": "high", "input": "hiss * touch", "hz": "min(hz * 2, 3000)", "resonance": 0},
-      {"name": "air", "part": "delay", "input": "string", "seconds": 0.011, "feedback": 0.0, "damping": 0.3, "longest": 0.027}
+      {"name": "nail", "part": "envelope", "attack": 0.0003, "decay": 0.003, "sustain": 0, "release": 0.01},
+      {"name": "pick", "part": "filter", "shape": "low", "input": "(nail * 0.5 + hiss * nail) * 0.9", "hz": "800 + hz * (3 + 10 * velocity)", "resonance": 0},
+      {"name": "there", "part": "delay", "input": "pick", "seconds": "0.14 / hz", "feedback": 0, "damping": 0, "longest": 0.01},
+      {"name": "string", "part": "string", "input": "pick - there * 0.8", "hz": "hz", "ring": "5 * up((55 - pitch) / 30)", "bright": 0.84, "stiff": 0.09},
+      {"name": "across", "part": "string", "input": "pick * 0.7 - there * 0.5", "hz": "(hz) * 1.0006", "ring": "5 * up((55 - pitch) / 30) * 0.3", "bright": "min(0.84 + 0.12, 0.97)", "stiff": 0.09},
+      {"name": "touch", "part": "envelope", "attack": 0.0004, "decay": 0.011, "sustain": 0, "release": 0.01},
+      {"name": "scratch", "part": "filter", "shape": "high", "input": "hiss * touch", "hz": 1400, "resonance": 0},
+      {"name": "hand", "part": "envelope", "attack": 0.001, "decay": 0.1, "sustain": 1, "release": 0.45},
+      {"name": "both", "part": "value", "value": "(string + across * 0.7) * hand"},
+      {"name": "wood", "part": "body", "shape": "guitar", "input": "both + hiss * touch * 0.25", "size": 1},
+      {"name": "whole", "part": "tone", "input": "wood + both * 0.25", "deep": 0, "warm": 0, "middle": 0, "clear": 0, "air": 0},
+      {"name": "air", "part": "delay", "input": "whole", "seconds": 0.011, "feedback": 0.0, "damping": 0.3, "longest": 0.027}
     ],
-    "out": "((string + wood1 * 0.4 + wood2 * 0.35 + scratch * 0.012) * hand * velocity ^ 1.4) * 1.02",
-    "right": "((string * 0.8 + air * 0.3 + wood1 * 0.4 + wood2 * 0.35 + scratch * 0.012) * hand * velocity ^ 1.4) * 1.02"
+    "out": "((whole + scratch * 0.05) * velocity ^ 1.4) * 1.84",
+    "right": "((whole * 0.8 + air * 0.35 + scratch * 0.05) * velocity ^ 1.4) * 1.84",
+    "room": {"amount": 0.2, "seconds": 0.9, "soft": 0.45}
   },
   {
     "name": "Harp",
@@ -97,18 +142,22 @@
     "knobs": [],
     "parts": [
       {"name": "hiss", "part": "noise"},
-      {"name": "nail", "part": "envelope", "attack": 0.0004, "decay": 0.004, "sustain": 0, "release": 0.01},
-      {"name": "pick", "part": "filter", "shape": "low", "input": "nail + hiss * nail * 0.35", "hz": "120 + hz * (0.6 + 1.6 * velocity)", "resonance": 0},
-      {"name": "string", "part": "string", "input": "pick", "hz": "hz", "ring": "5.5 * up((60 - pitch) / 26)", "bright": 0.52, "stiff": 0.01},
-      {"name": "wood1", "part": "filter", "shape": "band", "input": "string", "hz": 180, "resonance": 0.5},
-      {"name": "wood2", "part": "filter", "shape": "band", "input": "string", "hz": 410, "resonance": 0.4},
-      {"name": "hand", "part": "envelope", "attack": 0.001, "decay": 0.1, "sustain": 1, "release": 1.4},
-      {"name": "touch", "part": "envelope", "attack": 0.0005, "decay": 0.045, "sustain": 0, "release": 0.03},
-      {"name": "scratch", "part": "filter", "shape": "high", "input": "hiss * touch", "hz": "min(hz * 2, 3000)", "resonance": 0},
-      {"name": "air", "part": "delay", "input": "string", "seconds": 0.011, "feedback": 0.0, "damping": 0.3, "longest": 0.027}
+      {"name": "nail", "part": "envelope", "attack": 0.0003, "decay": 0.004, "sustain": 0, "release": 0.01},
+      {"name": "pick", "part": "filter", "shape": "low", "input": "(nail * 0.5 + hiss * nail) * 0.9", "hz": "350 + hz * (1.2 + 3.5 * velocity)", "resonance": 0},
+      {"name": "there", "part": "delay", "input": "pick", "seconds": "0.35 / hz", "feedback": 0, "damping": 0, "longest": 0.01},
+      {"name": "string", "part": "string", "input": "pick - there * 0.8", "hz": "hz", "ring": "6 * up((60 - pitch) / 26)", "bright": 0.48, "stiff": 0.01},
+      {"name": "across", "part": "string", "input": "pick * 0.7 - there * 0.5", "hz": "(hz) * 1.0006", "ring": "6 * up((60 - pitch) / 26) * 0.3", "bright": "min(0.48 + 0.12, 0.97)", "stiff": 0.01},
+      {"name": "touch", "part": "envelope", "attack": 0.0004, "decay": 0.011, "sustain": 0, "release": 0.01},
+      {"name": "scratch", "part": "filter", "shape": "high", "input": "hiss * touch", "hz": 1400, "resonance": 0},
+      {"name": "hand", "part": "envelope", "attack": 0.001, "decay": 0.1, "sustain": 1, "release": 3.5},
+      {"name": "both", "part": "value", "value": "(string + across * 0.7) * hand"},
+      {"name": "wood", "part": "body", "shape": "harp", "input": "both + hiss * touch * 0.3", "size": 1},
+      {"name": "whole", "part": "tone", "input": "wood + both * 0.25", "deep": 1, "warm": 7, "middle": -1, "clear": -2, "air": 0},
+      {"name": "air", "part": "delay", "input": "whole", "seconds": 0.011, "feedback": 0.0, "damping": 0.3, "longest": 0.027}
     ],
-    "out": "((string + wood1 * 0.35 + wood2 * 0.2 + scratch * 0.012) * hand * velocity ^ 1.4) * 1.3",
-    "right": "((string * 0.8 + air * 0.3 + wood1 * 0.35 + wood2 * 0.2 + scratch * 0.012) * hand * velocity ^ 1.4) * 1.3"
+    "out": "((whole + scratch * 0.006) * velocity ^ 1.4) * 1.22",
+    "right": "((whole * 0.8 + air * 0.35 + scratch * 0.006) * velocity ^ 1.4) * 1.22",
+    "room": {"amount": 0.34, "seconds": 1.6, "soft": 0.5}
   },
   {
     "name": "Pizzicato",
@@ -118,18 +167,22 @@
     "knobs": [],
     "parts": [
       {"name": "hiss", "part": "noise"},
-      {"name": "nail", "part": "envelope", "attack": 0.0004, "decay": 0.004, "sustain": 0, "release": 0.01},
-      {"name": "pick", "part": "filter", "shape": "low", "input": "nail + hiss * nail * 0.35", "hz": "300 + hz * (1.2 + 3 * velocity)", "resonance": 0},
-      {"name": "string", "part": "string", "input": "pick", "hz": "hz", "ring": "1.5 * up((60 - pitch) / 26)", "bright": 0.55, "stiff": 0.0},
-      {"name": "wood1", "part": "filter", "shape": "band", "input": "string", "hz": 290, "resonance": 0.55},
-      {"name": "wood2", "part": "filter", "shape": "band", "input": "string", "hz": 480, "resonance": 0.5},
-      {"name": "hand", "part": "envelope", "attack": 0.001, "decay": 0.1, "sustain": 1, "release": 0.25},
-      {"name": "touch", "part": "envelope", "attack": 0.0005, "decay": 0.045, "sustain": 0, "release": 0.03},
-      {"name": "scratch", "part": "filter", "shape": "high", "input": "hiss * touch", "hz": "min(hz * 2, 3000)", "resonance": 0},
-      {"name": "air", "part": "delay", "input": "string", "seconds": 0.011, "feedback": 0.0, "damping": 0.3, "longest": 0.027}
+      {"name": "nail", "part": "envelope", "attack": 0.0003, "decay": 0.004, "sustain": 0, "release": 0.01},
+      {"name": "pick", "part": "filter", "shape": "low", "input": "(nail * 0.5 + hiss * nail) * 0.9", "hz": "300 + hz * (1.2 + 3 * velocity)", "resonance": 0},
+      {"name": "there", "part": "delay", "input": "pick", "seconds": "0.2 / hz", "feedback": 0, "damping": 0, "longest": 0.01},
+      {"name": "string", "part": "string", "input": "pick - there * 0.8", "hz": "hz", "ring": "1.5 * up((60 - pitch) / 26)", "bright": 0.6, "stiff": 0.0},
+      {"name": "across", "part": "string", "input": "pick * 0.7 - there * 0.5", "hz": "(hz) * 1.0006", "ring": "1.5 * up((60 - pitch) / 26) * 0.3", "bright": "min(0.6 + 0.12, 0.97)", "stiff": 0.0},
+      {"name": "touch", "part": "envelope", "attack": 0.0004, "decay": 0.011, "sustain": 0, "release": 0.01},
+      {"name": "scratch", "part": "filter", "shape": "high", "input": "hiss * touch", "hz": 1400, "resonance": 0},
+      {"name": "hand", "part": "envelope", "attack": 0.001, "decay": 0.1, "sustain": 1, "release": 0.3},
+      {"name": "both", "part": "value", "value": "(string + across * 0.7) * hand"},
+      {"name": "wood", "part": "body", "shape": "violin", "input": "both + hiss * touch * 0.3", "size": 1},
+      {"name": "whole", "part": "tone", "input": "wood + both * 0.25", "deep": 0, "warm": 0, "middle": 0, "clear": 0, "air": 0},
+      {"name": "air", "part": "delay", "input": "whole", "seconds": 0.011, "feedback": 0.0, "damping": 0.3, "longest": 0.027}
     ],
-    "out": "((string + wood1 * 0.7 + wood2 * 0.4 + scratch * 0.012) * hand * velocity ^ 1.4) * 1.19",
-    "right": "((string * 0.8 + air * 0.3 + wood1 * 0.7 + wood2 * 0.4 + scratch * 0.012) * hand * velocity ^ 1.4) * 1.19"
+    "out": "((whole + scratch * 0.012) * velocity ^ 1.4) * 3.31",
+    "right": "((whole * 0.8 + air * 0.35 + scratch * 0.012) * velocity ^ 1.4) * 3.31",
+    "room": {"amount": 0.36, "seconds": 1.3, "soft": 0.5}
   },
   {
     "name": "Oud",
@@ -139,18 +192,22 @@
     "knobs": [],
     "parts": [
       {"name": "hiss", "part": "noise"},
-      {"name": "nail", "part": "envelope", "attack": 0.0004, "decay": 0.004, "sustain": 0, "release": 0.01},
-      {"name": "pick", "part": "filter", "shape": "low", "input": "nail + hiss * nail * 0.35", "hz": "150 + hz * (1 + 3 * velocity)", "resonance": 0},
-      {"name": "string", "part": "string", "input": "pick", "hz": "hz", "ring": "1.8 * up((55 - pitch) / 30)", "bright": 0.55, "stiff": 0.02},
-      {"name": "wood1", "part": "filter", "shape": "band", "input": "string", "hz": 130, "resonance": 0.6},
-      {"name": "wood2", "part": "filter", "shape": "band", "input": "string", "hz": 350, "resonance": 0.5},
-      {"name": "hand", "part": "envelope", "attack": 0.001, "decay": 0.1, "sustain": 1, "release": 0.15},
-      {"name": "touch", "part": "envelope", "attack": 0.0005, "decay": 0.045, "sustain": 0, "release": 0.03},
-      {"name": "scratch", "part": "filter", "shape": "high", "input": "hiss * touch", "hz": "min(hz * 2, 3000)", "resonance": 0},
-      {"name": "air", "part": "delay", "input": "string", "seconds": 0.011, "feedback": 0.0, "damping": 0.3, "longest": 0.027}
+      {"name": "nail", "part": "envelope", "attack": 0.0003, "decay": 0.004, "sustain": 0, "release": 0.01},
+      {"name": "pick", "part": "filter", "shape": "low", "input": "(nail * 0.5 + hiss * nail) * 0.9", "hz": "150 + hz * (1 + 3 * velocity)", "resonance": 0},
+      {"name": "there", "part": "delay", "input": "pick", "seconds": "0.14 / hz", "feedback": 0, "damping": 0, "longest": 0.01},
+      {"name": "string", "part": "string", "input": "pick - there * 0.8", "hz": "hz", "ring": "1.8 * up((55 - pitch) / 30)", "bright": 0.66, "stiff": 0.02},
+      {"name": "across", "part": "string", "input": "pick * 0.7 - there * 0.5", "hz": "(hz) * 1.0006", "ring": "1.8 * up((55 - pitch) / 30) * 0.3", "bright": "min(0.66 + 0.12, 0.97)", "stiff": 0.02},
+      {"name": "touch", "part": "envelope", "attack": 0.0004, "decay": 0.011, "sustain": 0, "release": 0.01},
+      {"name": "scratch", "part": "filter", "shape": "high", "input": "hiss * touch", "hz": 1400, "resonance": 0},
+      {"name": "hand", "part": "envelope", "attack": 0.001, "decay": 0.1, "sustain": 1, "release": 0.45},
+      {"name": "both", "part": "value", "value": "(string + across * 0.7) * hand"},
+      {"name": "wood", "part": "body", "shape": "guitar", "input": "both + hiss * touch * 0.25", "size": 0.9},
+      {"name": "whole", "part": "tone", "input": "wood + both * 0.25", "deep": 0, "warm": 0, "middle": 0, "clear": 0, "air": 0},
+      {"name": "air", "part": "delay", "input": "whole", "seconds": 0.011, "feedback": 0.0, "damping": 0.3, "longest": 0.027}
     ],
-    "out": "((string + wood1 * 0.6 + wood2 * 0.3 + scratch * 0.012) * hand * velocity ^ 1.4) * 1.42",
-    "right": "((string * 0.8 + air * 0.3 + wood1 * 0.6 + wood2 * 0.3 + scratch * 0.012) * hand * velocity ^ 1.4) * 1.42"
+    "out": "((whole + scratch * 0.04) * velocity ^ 1.4) * 3.34",
+    "right": "((whole * 0.8 + air * 0.35 + scratch * 0.04) * velocity ^ 1.4) * 3.34",
+    "room": {"amount": 0.24, "seconds": 0.9, "soft": 0.5}
   },
   {
     "name": "Kalimba",
@@ -167,7 +224,8 @@
       {"name": "fade", "part": "envelope", "attack": 0.002, "decay": 0.9, "sustain": 0, "release": 0.4},
       {"name": "bowl", "part": "filter", "shape": "band", "input": "touch", "hz": 420, "resonance": 0.6}
     ],
-    "out": "((tongue + pure * fade * 0.17 + bowl * 0.35) * velocity ^ 1.4) * 3.38",
-    "right": "((tongue * 0.85 + pure * fade * 0.2 + bowl * 0.35) * velocity ^ 1.4) * 3.38"
+    "out": "((tongue + pure * fade * 0.17 + bowl * 0.35) * velocity ^ 1.4) * 3.36",
+    "right": "((tongue * 0.85 + pure * fade * 0.2 + bowl * 0.35) * velocity ^ 1.4) * 3.36",
+    "room": {"amount": 0.24, "seconds": 0.9, "soft": 0.45}
   }
 ]

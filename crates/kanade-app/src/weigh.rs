@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use eframe::egui::*;
 use kanade_core::{Id, SongId};
+use kanade_studio::cover::Covered;
 use kanade_studio::mix::{Place, Scenery, far_of, hall, remarks, set_far, thirds};
 
 use crate::app::{App, Shown};
@@ -18,6 +19,8 @@ pub struct Weigh {
     busy: bool,
     /// What was measured, with where the faders stood then.
     found: Option<(SongId, Vec<(Place, f32)>)>,
+    /// Which track hides which, and at which state of the song that was.
+    covered: Option<(SongId, u64, Vec<Covered>)>,
 }
 
 #[derive(Default)]
@@ -39,6 +42,43 @@ pub fn balance(app: &mut App, s: &Shown) {
             Ok(l) => app.weigh.found = Some((id, l.into_iter().map(|x| { let g = faders.iter().find(|f| f.0 == x.track).map_or(0.0, |f| f.1); (x, g) }).collect())),
             Err(e) => { app.weigh.open = app.weigh.found.is_some(); app.toast(e.0, true) }
         }
+    });
+}
+
+pub fn cover(app: &mut App, s: &Shown) {
+    if app.weigh.busy { return }
+    app.weigh.busy = true;
+    let (studio, id, revision) = (app.studio.clone(), s.id, s.song.lock().revision());
+    app.work("Looking for hidden tracks", move || Ok(studio.covered(id, None)), move |app, r| {
+        app.weigh.busy = false;
+        match r {
+            Ok(l) => app.weigh.covered = Some((id, revision, l)),
+            Err(e) => app.toast(e.0, true),
+        }
+    });
+}
+
+/// A row for each track: how much of it is hidden, by whom and where.
+fn covered(app: &App, ui: &mut Ui, s: &Shown) {
+    let t = th();
+    let Some((_, revision, list)) = app.weigh.covered.as_ref().filter(|c| c.0 == s.id) else { return };
+    ui.separator();
+    ui.add(Label::new(RichText::new("How much of each track disappears under the others. What accompanies may be hidden in part; what tells the melody should not.").color(t.dim)).wrap());
+    if *revision != s.song.lock().revision() { ui.label(RichText::new("The song has changed since").color(t.faint).size(11.5)); }
+    ScrollArea::vertical().id_salt("covered").max_height(200.0).show(ui, |ui| for c in list {
+        let (r, q) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
+        let (y, p) = (r.center().y, ui.painter());
+        let color = s.p.track(c.track).map_or(t.accent, |k| col(k.color));
+        dot(p, pos2(r.left() + 8.0, y), 4.0, color);
+        label(p, &c.name, pos2(r.left() + 20.0, y), Align2::LEFT_CENTER, 12.5, false, t.text, 138.0);
+        let bar = Rect::from_x_y_ranges(r.left() + 168.0..=r.left() + 268.0, y - 3.0..=y + 3.0);
+        p.rect_filled(bar, 2.0, t.line);
+        p.rect_filled(Rect::from_min_max(bar.min, pos2(bar.left() + bar.width() * c.hidden.clamp(0.0, 1.0), bar.bottom())), 2.0, color);
+        label(p, format!("{:.0} %", c.hidden * 100.0), pos2(r.left() + 280.0, y), Align2::LEFT_CENTER, 11.5, false, t.dim, 44.0);
+        if c.hidden < 0.05 { continue }
+        let by = c.by.iter().take(2).map(|b| b.1.as_str()).collect::<Vec<_>>().join(" and ");
+        label(p, format!("by {by}"), pos2(r.left() + 330.0, y), Align2::LEFT_CENTER, 11.5, false, t.dim, 270.0);
+        q.on_hover_text(format!("Mostly between {:.0} and {:.0} Hz, worst from beat {:.0} to {:.0} ({:.0} %).\nAnother octave, fewer notes at the same moments, a lower level or an equalizer cut there in what hides it would help.", c.region.0, c.region.1, c.worst.0, c.worst.1, c.worst.2 * 100.0));
     });
 }
 
@@ -86,6 +126,7 @@ fn tracks(app: &mut App, ui: &mut Ui, s: &Shown) {
     ui.add(Label::new(RichText::new("Kanade has listened to each track on its own. Pull a track to where you want it among the others: its fader and its echo follow, and you hear it at once while the song plays.").color(t.dim)).wrap());
     ui.horizontal(|ui| {
         if ui.add_enabled(!app.weigh.busy, Button::new("Measure again")).on_hover_text("After changes to notes, sounds or effects").clicked() { balance(app, s) }
+        if ui.add_enabled(!app.weigh.busy, Button::new("What hides what?")).on_hover_text("Finds tracks that disappear under others, and where").clicked() { cover(app, s) }
         if app.weigh.busy { ui.spinner(); }
     });
     let Some((_, found)) = app.weigh.found.as_ref().filter(|f| f.0 == s.id) else { return };
@@ -123,6 +164,7 @@ fn tracks(app: &mut App, ui: &mut Ui, s: &Shown) {
     });
     ui.add_space(4.0);
     ui.label(RichText::new("What tells the melody is usually the loudest and nearest. What accompanies it lies 6 to 12 dB below, and what only colours the air further still.").size(11.5).color(t.faint));
+    covered(app, ui, s);
 }
 
 fn sections(app: &mut App, ui: &mut Ui, s: &Shown) {

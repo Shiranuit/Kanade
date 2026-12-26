@@ -206,6 +206,14 @@ impl Patch {
             return Ok(());
         }
         let formula = || match to { Value::Number(x) => Some(Formula::Number(x.as_f64()? as f32)), Value::String(t) => Some(Formula::read(t)), _ => None };
+        if name == OUT && let Some(which) = what.strip_prefix("room") {
+            let Some(x) = to.as_f64().map(|x| x as f32) else { return fail("The room needs numbers") };
+            let mut r = self.room.unwrap_or(crate::patch::Room { amount: 0.0, ..Default::default() });
+            match which { "" => r.amount = x, "_seconds" => r.seconds = x, "_soft" => r.soft = x, _ => return fail("There are room, room_seconds and room_soft") }
+            let r = r.fit();
+            self.room = (r.amount > 0.0).then_some(r);
+            return Ok(());
+        }
         if name == OUT { return match formula() { Some(f) => self.set_formula(OUT, what, f), None => fail("Give a number or a formula") } }
         let i = self.spot(name)?;
         if self.parts[i].kind.sockets().iter().any(|s| s.name == what) {
@@ -322,8 +330,8 @@ impl crate::Synth {
             p.parts.push(part("second", stack(self.second_wave, if self.second_pitch == 0.0 { "hz".into() } else { text(format!("hz * up({} / 12)", self.second_pitch)) })));
         }
         if self.noise > 0.0 { p.parts.push(part("hiss", PartKind::Noise)) }
-        p.parts.push(part("opening", PartKind::Envelope(self.filter)));
-        p.parts.push(part("loudness", PartKind::Envelope(self.amp)));
+        p.parts.push(part("opening", PartKind::Envelope(self.filter.into())));
+        p.parts.push(part("loudness", PartKind::Envelope(self.amp.into())));
         // Brighter when played harder, and a little brighter for higher notes.
         p.parts.push(part("bright", PartKind::Value { value: "cut * up(movement * opening * (0.4 + 0.6 * velocity) + (pitch - 60) / 36)".into() }));
         for side in ["left", "right"] {

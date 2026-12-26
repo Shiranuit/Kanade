@@ -1,0 +1,90 @@
+---
+name: composing-with-kanade
+description: How to compose music and design instruments with the Kanade MCP tools so that they sound alive - planning a piece, writing a tune, Japanese scales, building a string section, placing instruments near and far, and making a synthetic instrument convincing. Use it when making or improving a song, theme, sound or instrument in Kanade.
+---
+
+# Composing and designing sounds with Kanade
+
+Kanade's tools measure and change things. This is what to do with them. Findings from studies name their source at the
+end; everything else is working experience and may be overruled by what the user hears. **The user's ears decide.** No
+measurement, and no model that listens, can say that something is beautiful.
+
+## A piece
+
+1. Ask what it is for and what it should tell. Write three to five scenes down before any note: place, feeling, who is there,
+   what changes. Give each its own instruments, register and density.
+2. Write the main tune first, alone, and let the user hear it. Everything else serves it.
+3. A climax needs something new: a new tune or an answer to the first, not the same one louder.
+4. Layers have places. One leads and is near; one or two answer; the rest is far, softer, with more shared room. Use
+   `balance` for that, `sections_listen` to see that scenes really differ, `check` for faults.
+5. Leave rests. A tune that breathes is remembered as calm, one without gaps as busy.
+
+## A tune
+
+- Long notes on what matters, short ones on the way there. One highest point, reached once.
+- State an idea, repeat it, change its end. Two themes should differ in direction, rhythm and register, not only in notes.
+- In pop songs, those that stick had a familiar overall outline with unusual steps in between [1]. With three such features
+  a program told sticky tunes from others in 62.5 % of cases, where guessing gives 50 %: a hint, not a recipe. It was not
+  tested on instrumental music.
+
+## Japanese colour
+
+Koizumi describes many Japanese melodies by *nuclear tones*: stable notes a fourth apart, which attract the notes around them. Often
+there is a pair of equal poles instead of one home note [2]. Between two of them lies one moving note, and its place gives the
+colour. In semitones from the lower one [3]:
+
+| Name | Steps | From D | Colour (a first idea) |
+|---|---|---|---|
+| min'yo | 3 + 2 | D F G | folk song, open |
+| miyako-bushi | 1 + 4 | D Eb G | dark, longing |
+| ritsu | 2 + 3 | D E G | courtly, calm |
+| ryukyu | 4 + 1 | D F# G | bright, southern |
+
+Two of them, a whole tone apart, make an octave: miyako-bushi on D and on A gives D Eb G A Bb D.
+
+- Let phrases circle a nuclear tone and rest there. To move to the other pole, make it clear, with a leap or a long note.
+- Sung lines go mostly by step; instruments may leap by octaves without leaving their pole [2].
+- Fifths, single notes and drones suit it better than full chords. Rich harmony makes it film music, which may be wanted.
+- Slides, slow vibrato that begins late, and silence carry as much as the scale does.
+- Never copy a tune the user likes: measure its balance with `compare`, nothing more.
+
+## A string section
+
+- Four violins were called an ensemble by 78 % of listeners when heard closely, three by only 35 %. Beyond about six nobody
+  counts any more [4]. So layer at least four players; more help.
+- Players begin 20 to 50 ms apart [5]. With nine violins their pitches spread by 5 to 13 cents, depending on the note. Six players
+  who spread a little more were called an ensemble less often than four, and the authors suspect their tuning [4]. So vary
+  beginnings generously and pitch little.
+- Vary each player on its own. One chorus effect over a single violin is not a section.
+- High instruments that begin before the low ones were liked least. Low ones 20 ms before the middle and 40 ms before the
+  high ones pleased 31 of 39 listeners most in one hall; in the other it was no better than all together [5].
+
+## A convincing instrument
+
+What listeners notice when it is taken away, most noticeable first [6]:
+
+1. how unevenly strong neighbouring overtones are,
+2. how their mixture changes during the note,
+3. that the pitch moves at all,
+4. overtones that are not exact multiples,
+5. tiny quick movements of pitch, and last those of loudness.
+
+So spend effort in that order:
+
+- Uneven overtones: a `body` box, and `at` on a `string` (where it is plucked).
+- Changing colour: an `envelope` or `drift` on a filter, on `bright` or on the pressure; high overtones that die sooner; strength
+  that opens the sound. Envelope times may be formulas, such as `0.1 - velocity * 0.08`.
+- Then vibrato that begins late, a little noise of hair, breath or finger, and a `room`: dry sounds seem electronic.
+
+Work with a recording: `sound_try` with `beside` plays the same note and lists what differs, the most audible first, with the
+box to change. Change one thing, listen again, and test soft and strong, low and high notes. When a listener is asked, play
+versions without names, in changing order, more than once: single verdicts scatter widely.
+
+## Sources
+
+1. Jakubowski, Finkel, Stewart, Müllensiefen: Dissecting an earworm (2017), https://research.gold.ac.uk/19405
+2. Koizumi on nuclear tones, translated by Hynes-Tawa (2024), https://mtosmt.org/issues/mto.24.30.4/mto.24.30.4.hynestawa.html
+3. Step patterns of Japanese folk song after Koizumi, in a paper of 1979: https://www.ijcai.org/Proceedings/1979/0138.pdf
+4. Ioannou, Kob: Blending of sound in a string ensemble (2019), https://www.pub.dega-akustik.de/ISMA2019/data/articles/000093.pdf
+5. Tahvanainen, Haapaniemi, Pätynen, Lokki: Asynchrony between orchestral instrument groups (2015), https://viennatalk2015.mdw.ac.at/proceedings/ViennaTalk2015_submission_55.pdf
+6. McAdams, Beauchamp, Meneguzzi: Discrimination of simplified instrument sounds (1999), https://mcgill.ca/mpcl/files/mpcl/mcadams_1999_jasa.pdf

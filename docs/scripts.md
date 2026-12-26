@@ -63,7 +63,7 @@ Every input is a number or a formula. A formula can use the names of parts and k
 | `wave` | `shape` (`sine`, `triangle`, `saw`, `square`), `hz`, `turn` | a tone from -1 to 1 |
 | `noise` | | hiss |
 | `random` | `hz` | a new value, that many times a second |
-| `envelope` | `attack`, `decay`, `sustain`, `release` | 0 to 1, begins with each note |
+| `envelope` | `attack`, `decay`, `sustain`, `release` | 0 to 1, begins with each note. Each may be a formula, such as `attack = "0.1 - velocity * 0.08"` |
 | `filter` | `shape` (`low`, `high`, `band`), `input`, `hz`, `resonance` | a part of the sound |
 | `delay` | `input`, `seconds`, `feedback`, `damping`, `longest` | an echo, or a string if it is very short |
 | `slow` | `input`, `seconds` | follows without jumps |
@@ -71,10 +71,13 @@ Every input is a number or a formula. A formula can use the names of parts and k
 | `value` | `value` | a name for a calculation |
 | `stack` | `shape`, `hz`, `voices`, `spread`, `width` | many waves side by side |
 | `table` | `table` (`bright`, `organ`, `voice`, `glass`, `reed`, `hollow`, or rows of overtones) or `file`, `hz`, `place` | a tone whose colour moves with `place` |
-| `string` | `input`, `hz`, `ring`, `bright`, `stiff` | a string. A short noise at `input` plucks it |
+| `string` | `input`, `hz`, `ring`, `bright`, `stiff`, `at` | a string. A short noise at `input` plucks it, `at` (0 to 0.5) says where along the string |
 | `bow` | `hz`, `speed`, `force`, `bright` | a string under a bow |
 | `pipe` | `shape` (`open`, `closed`), `hz`, `breath`, `bright`, `air` | a flute or a clarinet |
 | `metal` | `shape` (`bar`, `bell`, `bowl`, `plate`, `gong`, `drum`, and `tuned` and `xylo` for bars of a marimba and a xylophone), `input`, `hz`, `ring`, `bright` | what rings when `input` strikes it |
+| `body` | `shape` (`violin`, `cello`, `guitar`, `koto`, `harp`, `skin`), `input`, `size` | the wood or skin behind a string: many resonances that stay put while the pitch moves |
+| `tone` | `input`, `deep`, `warm`, `middle`, `clear`, `air` | louder or quieter around 150, 400, 1000, 2500 and 7000 Hz, in dB |
+| `drift` | `hz` | wanders between -1 and 1 without jumps, as a hand or breath does |
 | `vowel` | `input`, `place`, `size` | a mouth: a is 0, e 1, i 2, o 3, u 4 |
 | `recording` | `file`, `speed`, `begin`, `again` | a sound file |
 | `grains` | `file`, `place`, `speed`, `size`, `many`, `scatter`, `width` | a cloud of pieces from a sound file |
@@ -84,4 +87,4 @@ Every input is a number or a formula. A formula can use the names of parts and k
 
 Instruments know `hz`, `pitch`, `velocity` and `gate`; effects know `left`, `right` and `input`; both know `beat`, `bpm` and `time`. The functions are `sin cos tanh abs sqrt floor fract db up note min max clamp mix`.
 
-With `right` beside `out`, a patch is stereo. With `effect_add{ effect = "patch", … }` it works on the sound of a track.
+With `right` beside `out`, a patch is stereo. With `room = { amount = 0.3, seconds = 1.2, soft = 0.5 }` all its notes are heard in the same room. An instrument without any room sounds electronic. With `effect_add{ effect = "patch", … }` it works on the sound of a track.

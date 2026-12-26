@@ -39,7 +39,7 @@ Chord rows: `chords`, such as Am F C G, with a `style`; `compose` suggests some 
 Drum text: `X..x o...`, one character per step: X accent, x normal, o soft, `.` nothing.
 
 GOOD HABITS
-Read the song with song_read before changing it. Check harmony with `harmony`, and find faults with `check`. Try every new sound with `sound_try`: it says whether it is in tune and what a listener would notice, such as a wobble. Set how loud and how near tracks are with `balance` instead of guessing faders, and see with `sections_listen` how sections differ. Look closer with `listen`: it measures loudness and tone balance and returns a picture of the sound. Every change is one undoable step. Before larger changes keep a `version`; offer several ideas for a part as `alternatives`. For many similar changes or calculated notes and curves write a `script`; for a sound of your own begin with a ready-made one (sounds_find without a path, by mood or use) and change its boxes with patch_change, looking with patch_look at what each gives. `compare` measures the song beside a piece the user likes; `origins` keeps the makers and licences of its sounds. Real instruments need varied strength, breathing space and small timing differences (pattern_shape humanize). Give each instrument its own register, and place it near or far with level, EQ and a send to a shared reverb. The user can leave comments on parts of the song: song_read lists the open ones, comments_read shows the notes they are about. Do what they ask, answer with comment_write what you changed, and leave closing them to the user. You can also leave comments yourself, to ask or to point something out. Save with song_save; unsaved work is only kept as a recovery copy.
+Read the song with song_read before changing it. Check harmony with `harmony`, and find faults with `check`. Try every new sound with `sound_try`: it says whether it is in tune and what a listener would notice, such as a wobble; with `beside`, a recording of the real instrument, also what would bring it closer. Set how loud and how near tracks are with `balance` instead of guessing faders, see with `covered` which track hides which, and with `sections_listen` how sections differ. Look closer with `listen`: it measures loudness and tone balance and returns a picture of the sound. Every change is one undoable step. Before larger changes keep a `version`; offer several ideas for a part as `alternatives`. For many similar changes or calculated notes and curves write a `script`; for a sound of your own begin with a ready-made one (sounds_find without a path, by mood or use) and change its boxes with patch_change, looking with patch_look at what each gives. `compare` measures the song beside a piece the user likes; `origins` keeps the makers and licences of its sounds. Real instruments need varied strength, breathing space and small timing differences (pattern_shape humanize). Give each instrument its own register, and place it near or far with level, EQ and a send to a shared reverb. The user can leave comments on parts of the song: song_read lists the open ones, comments_read shows the notes they are about. Do what they ask, answer with comment_write what you changed, and leave closing them to the user. You can also leave comments yourself, to ask or to point something out. Save with song_save; unsaved work is only kept as a recovery copy.
 Long work, such as an export: give any tool `background`: true and it answers at once with a job number for `jobs`, so other work can go on.
 Plugins may take a while to load. If one waits for the user, open its window with plugin_window and tell the user.";
 
@@ -618,7 +618,7 @@ pub struct Sound {
     /// For kind patch: {name, voices, knobs: [{name, value, low, high}], parts: [{name, part, ...}], out, right?}. Every input is a number or a formula over the names of parts and knobs and `hz`, `pitch`, `velocity` (0-1), `gate`, `beat`, `bpm`, `time`; functions sin cos tanh abs sqrt floor fract db up note min max clamp mix.
     /// Parts, with what each takes: wave {shape sine|triangle|saw|square, hz, turn}; stack {shape, hz, voices, spread, width}: many waves side by side; table {table bright|organ|voice|glass|reed|hollow, hz, place 0-1}; noise; random {hz}; envelope {attack, decay, sustain, release};
     /// string {input, hz, ring, bright, stiff}: give `input` a short noise to pluck it; bow {hz, speed, force, bright}; pipe {shape open|closed, hz, breath, bright, air}; metal {shape bar|bell|bowl|plate|gong|drum|tuned|xylo, input, hz, ring, bright}; recording {file, speed, begin, again}; grains {file, place, speed, size, many, scatter, width};
-    /// filter {shape low|high|band, input, hz, resonance}; vowel {input, place 0-4, size}; delay {input, seconds, feedback, damping, longest}; slow {input, seconds}; level {input, attack, release}; value {value}; extension {extension, inputs}. stack, recording and grains also give `name.left` and `name.right`. Ready-made ones to learn from: sounds_find, then patch_look.
+    /// filter {shape low|high|band, input, hz, resonance}; body {shape violin|cello|guitar|koto|harp|skin, input, size}: the wood behind a string; tone {input, deep, warm, middle, clear, air}: dB around 150, 400, 1000, 2500, 7000 Hz; drift {hz}: wanders between -1 and 1; vowel {input, place 0-4, size}; delay {input, seconds, feedback, damping, longest}; slow {input, seconds}; level {input, attack, release}; value {value}; extension {extension, inputs}. stack, recording and grains also give `name.left` and `name.right`. Ready-made ones to learn from: sounds_find, then patch_look.
     pub patch: Option<Map<String, Value>>,
 }
 
@@ -661,6 +661,16 @@ pub struct Balance {
     /// Measure only from this beat...
     pub from: Option<f64>,
     /// ...to this one, for example where all of them play.
+    pub to: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct Covering {
+    pub song: SongId,
+    /// Beat to begin at. The whole song when empty.
+    #[serde(default)]
+    pub from: Option<f64>,
+    #[serde(default)]
     pub to: Option<f64>,
 }
 
@@ -1325,6 +1335,11 @@ pub struct SoundTry {
     /// Only a part of the file, in seconds.
     pub from: Option<f64>,
     pub to: Option<f64>,
+    /// A recording of one note of the real instrument, to put beside: says what differs and which box would change it, with a picture of each (the track first). Only measured, nothing is taken over. `from` and `to` then choose a part of it.
+    pub beside: Option<PathBuf>,
+    /// Also the numbers: how strong each overtone is, how much it moves and falls, and the noise between them.
+    #[serde(default)]
+    pub inside: bool,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1524,7 +1539,7 @@ pub enum Do {
     Move,
     /// Gives every box a tidy place.
     Arrange,
-    /// About the whole sound: `name`, or in `values` name, about, tags, voices (notes that sound at once).
+    /// About the whole sound: `name`, or in `values` name, about, tags, voices (notes that sound at once), room {amount 0-1, seconds, soft 0-1}: a place that all notes share, null for none. A dry instrument sounds electronic.
     Describe,
 }
 
@@ -1615,7 +1630,8 @@ impl Step {
                         "about" => x.about = serde_json::from_value(v.clone()).map_err(wrong)?,
                         "tags" => x.tags = serde_json::from_value(v.clone()).map_err(wrong)?,
                         "voices" => x.voices = serde_json::from_value::<u8>(v.clone()).map_err(wrong)?.clamp(1, 32),
-                        _ => return fail(format!("There is no \"{k}\". There are name, about, tags and voices")),
+                        "room" => x.room = serde_json::from_value::<Option<kanade_core::patch::Room>>(v.clone()).map_err(wrong)?.map(|r| r.fit()),
+                        _ => return fail(format!("There is no \"{k}\". There are name, about, tags, voices and room")),
                     }
                 }
             }
@@ -1712,7 +1728,7 @@ macro_rules! tools {
         }
     };
 }
-tools!(patch_look patch_change sound_keep extensions balance sections_listen songs_list song_create song_open song_save song_close song_read song_change track_add track_change pattern_write pattern_read pattern_shape clips_place clips_change effect_add effect_change layer_change collection collection_change collection_place collection_export version alternatives proposal origins scene_change scene_run section_order automation_set plugins_list plugin_params plugin_set plugin_window harmony playback record compose settings show comments_read comment_write listen sound_try compare check jobs export history midi_import midi_export sounds_find script);
+tools!(patch_look patch_change sound_keep extensions balance covered sections_listen songs_list song_create song_open song_save song_close song_read song_change track_add track_change pattern_write pattern_read pattern_shape clips_place clips_change effect_add effect_change layer_change collection collection_change collection_place collection_export version alternatives proposal origins scene_change scene_run section_order automation_set plugins_list plugin_params plugin_set plugin_window harmony playback record compose settings show comments_read comment_write listen sound_try compare check jobs export history midi_import midi_export sounds_find script);
 
 impl Server {
     /// Does the tool only look?
@@ -3503,6 +3519,16 @@ impl Server {
         self.run(call, move |s, _| Ok(crate::mix::table(&s.scenery(a.song)?).into())).await
     }
 
+    #[tool(description = "Which track hides which: how much of each disappears under the others, in which region and at which beats. Use it when a mix is crowded or a melody is hard to follow", annotations(read_only_hint = true))]
+    async fn covered(&self, Parameters(a): Parameters<Covering>, call: Call) -> Out {
+        self.run(call, move |s, _| {
+            finite(&[a.from, a.to])?;
+            let range = part(&s.song(a.song)?.project(), a.from, a.to)?;
+            Ok(crate::cover::words(&s.covered(a.song, range)?).into())
+        })
+        .await
+    }
+
     #[tool(description = "Play single notes of an instrument, unheard, and say what a listener would notice: in tune and even or not, a plain tone or full of air, vibrato and wobble, how it begins and ends, dark or bright. Do this with every new sound, above all your own patches. Can also correct recordings that are out of tune, uneven or late, or describe a sound file")]
     async fn sound_try(&self, Parameters(a): Parameters<SoundTry>, call: Call) -> Out {
         self.run(call, move |s, by| {
@@ -3510,8 +3536,9 @@ impl Server {
             if let Some(f) = &a.path {
                 if a.track.is_some() { return fail("Give `track` or `path`, not both") }
                 let Some(x) = crate::timbre::of_file(f, a.from, a.to)? else { return Ok("Silent".into()) };
+                let more = if a.inside { let (y, rate) = crate::inside::read(f, a.from, a.to)?; crate::inside::look(&y, rate, None, x.note).map_or(String::new(), |i| format!("\n{}", i.rows())) } else { String::new() };
                 let note = x.note.map_or("No clear pitch".into(), |n| { let k = n.round().clamp(0.0, 127.0); format!("Sounds like {}{}", theory::note_name(k as u8, false), crate::timbre::off(k, n).map_or(String::new(), |t| format!(", {t}"))) });
-                return Ok(format!("{note}{}", x.traits().iter().map(|t| format!("\n- {}", crate::timbre::said(t))).collect::<String>()).into());
+                return Ok(format!("{note}{}{more}", x.traits().iter().map(|t| format!("\n- {}", crate::timbre::said(t))).collect::<String>()).into());
             }
             let (Some(song), Some(which)) = (a.song, &a.track) else { return fail("Give `song` and `track`, or `path`") };
             let id = track(&s.song(song)?.project(), which)?;
@@ -3519,7 +3546,19 @@ impl Server {
             let m = crate::timbre::Mend { tune: a.tune, even: a.even, prompt: a.prompt };
             if m != Default::default() { t = format!("Corrected: {}\n", s.mend(song, id, m, &by)?.join("; ")) }
             let keys = a.notes.iter().map(|n| theory::parse_note(n)).collect::<Result<Vec<_>>>()?;
-            let l = s.try_sound(song, id, &crate::timbre::Trial { keys, seconds: a.seconds.unwrap_or(2.0), velocity: a.strength.unwrap_or(90), effects: a.effects })?;
+            let trial = crate::timbre::Trial { keys, seconds: a.seconds.unwrap_or(2.0), velocity: a.strength.unwrap_or(90), effects: a.effects };
+            if let Some(f) = &a.beside {
+                let b = s.beside_recording(song, id, f, (a.from, a.to), &trial)?;
+                t += &b.words();
+                if a.inside { let _ = write!(t, "\n\nThe track:\n{}\n\nThe recording:\n{}", b.mine.rows(), b.real.rows()); }
+                let pictures = b.sounds.iter().map(|(x, rate)| kanade_export::listen::picture(&[x.clone(), x.clone()], *rate, 700, 260)).collect::<Result<_>>()?;
+                return Ok(Reply { text: t, pictures });
+            }
+            if a.inside {
+                let (rate, l) = s.try_raw(song, id, &trial)?;
+                for (k, x) in &l { if let Some(i) = crate::inside::look(x, rate, Some(trial.seconds as f32), Some(*k)) { let _ = writeln!(t, "{}:\n{}\n", theory::note_name(*k as u8, false), i.rows()); } }
+            }
+            let l = s.try_sound(song, id, &trial)?;
             t += &crate::timbre::words(&l);
             Ok(t.into())
         })

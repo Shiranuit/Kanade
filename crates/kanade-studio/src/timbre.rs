@@ -80,7 +80,7 @@ fn turning(x: &[f32], least: f32) -> Option<Turn> {
 }
 
 /// How long one turn of the wave is around `at`, if it is near `guess` samples.
-fn turn_at(x: &[f32], at: usize, guess: f32, rate: f32) -> Option<f32> {
+pub(crate) fn turn_at(x: &[f32], at: usize, guess: f32, rate: f32) -> Option<f32> {
     let size = ((guess * 2.5) as usize).max((rate * 0.025) as usize);
     let (lo, hi) = ((guess * 0.84) as usize, (guess * 1.19) as usize + 2);
     let from = at.checked_sub((size + hi) / 2)?;
@@ -283,6 +283,14 @@ impl Default for Trial {
 impl Studio {
     /// Plays single notes of one track's instrument, for nobody to hear, and studies each.
     pub fn try_sound(&self, id: SongId, track: Id, t: &Trial) -> Result<Vec<(f32, Option<Sound>)>> {
+        let drums = self.song(id)?.project().track(track)?.instrument().is_some_and(|i| i.is_drums());
+        let (rate, l) = self.try_raw(id, track, t)?;
+        let long = t.seconds.clamp(0.1, 10.0) as f32;
+        Ok(self.cores.share(&l, |(k, x)| (*k, study(x, rate, Some(long), (!drums).then_some(*k)))))
+    }
+
+    /// The same, as it sounds: each key with its sound in one channel, and the rate.
+    pub fn try_raw(&self, id: SongId, track: Id, t: &Trial) -> Result<(u32, Vec<(f32, Vec<f32>)>)> {
         let p = self.song(id)?.project();
         let Some(i) = p.track(track)?.instrument().cloned() else { return fail("Only instruments can be tried note by note") };
         let mut keys = t.keys.clone();
@@ -318,10 +326,8 @@ impl Studio {
         })?;
         if let Some(x) = r.problems.first() { return fail(x.clone()) }
         let x: Vec<f32> = r.sound[0].iter().zip(&r.sound[1]).map(|(a, b)| (a + b) * 0.5).collect();
-        let drums = i.is_drums();
         let at = |i: usize| ((i as f64 * each * r.rate as f64) as usize).min(x.len());
-        let parts: Vec<(f32, &[f32])> = keys.iter().enumerate().map(|(i, k)| (*k as f32, &x[at(i)..at(i + 1)])).collect();
-        Ok(self.cores.share(&parts, |(k, x)| (*k, study(x, r.rate, Some(long as f32), (!drums).then_some(*k)))))
+        Ok((r.rate, keys.iter().enumerate().map(|(i, k)| (*k as f32, x[at(i)..at(i + 1)].to_vec())).collect()))
     }
 
     /// Listens to every recording of an instrument, then corrects what is wished. Tells what was done.

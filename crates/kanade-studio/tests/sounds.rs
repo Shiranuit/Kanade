@@ -122,6 +122,10 @@ fn instruments_are_heard_and_put_in_tune() {
     a.ok("track_add", json!({"song": s, "name": "Synth", "kind": "synth"}));
     assert!(a.no("sound_try", json!({"song": s, "track": "Synth", "tune": true})).contains("Only instruments made of recordings"));
     assert!(a.ok("sound_try", json!({"song": s, "track": "Synth"})).contains("In tune: C3, C4, C5"));
+    // Beside a recording: what differs, and what would help.
+    let t = a.ok("sound_try", json!({"song": s, "track": "Synth", "beside": dir.join("fine/Y_G4.wav"), "inside": true}));
+    assert!(t.contains("G4 beside the recording") && t.contains("Try: ") && t.matches("Overtones 1 to").count() == 2, "{t}");
+    assert!(a.ok("sound_try", json!({"path": dir.join("fine/Y_G4.wav"), "inside": true})).contains("Noise beside each"));
 }
 
 /// From the lowest strings to the top of a flute, with strong and weak lowest tones.

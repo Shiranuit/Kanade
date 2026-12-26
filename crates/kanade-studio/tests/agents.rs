@@ -364,6 +364,10 @@ fn an_agent_builds_sounds_from_boxes() {
     a.ok("show", json!({"song": song, "hear": "harp"}));
     assert_eq!(studio.view.lock().unwrap().take().unwrap().hear.unwrap().patch.name, "Harp");
     a.ok("sound_try", json!({"song": song, "track": "Ready", "notes": ["A4"]}));
+    // The place it is played in.
+    let t = a.ok("patch_change", json!({"song": song, "track": "Ready", "steps": [{"do": "describe", "values": {"room": {"amount": 0.3, "seconds": 1.2}}}]}));
+    assert!(t.contains("room {amount = 0.3, seconds = 1.2"), "{t}");
+    assert!(!a.ok("patch_change", json!({"song": song, "track": "Ready", "steps": [{"do": "set", "box": "out", "values": {"room": 0}}]})).contains("room {"));
 
     // Kept, found and used again, and taken away.
     a.ok("sound_keep", json!({"song": song, "track": "Ready", "name": "Tea bell"}));

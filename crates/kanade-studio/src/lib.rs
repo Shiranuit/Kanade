@@ -3,9 +3,11 @@
 pub mod beside;
 pub mod check;
 pub mod collection;
+pub mod cover;
 pub mod cores;
 pub mod drafts;
 pub mod export;
+pub mod inside;
 pub mod jobs;
 pub mod kept;
 pub mod live;

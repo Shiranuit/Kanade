@@ -105,8 +105,9 @@
       {"name": "fade", "part": "envelope", "attack": 0.002, "decay": 3, "sustain": 0, "release": 0.5},
       {"name": "hand", "part": "envelope", "attack": 0.001, "decay": 0.1, "sustain": 1, "release": 0.5}
     ],
-    "out": "((metal + twin * 0.35 + pure * fade * 0.12) * (0.8 + lids * 0.2) * hand * velocity ^ 1.4) * 1.96",
-    "right": "((twin + metal * 0.35 + pure * fade * 0.12) * (0.8 + lids * 0.2) * hand * velocity ^ 1.4) * 1.96"
+    "out": "((metal + twin * 0.35 + pure * fade * 0.12) * (0.8 + lids * 0.2) * hand * velocity ^ 1.4) * 1.95",
+    "right": "((twin + metal * 0.35 + pure * fade * 0.12) * (0.8 + lids * 0.2) * hand * velocity ^ 1.4) * 1.95",
+    "room": {"amount": 0.26, "seconds": 1.4, "soft": 0.5}
   },
   {
     "name": "Marimba",
@@ -123,8 +124,9 @@
       {"name": "tube", "part": "wave", "shape": "sine", "hz": "hz", "turn": 0},
       {"name": "fade", "part": "envelope", "attack": 0.002, "decay": 1.2, "sustain": 0, "release": 0.8}
     ],
-    "out": "((metal + twin * 0.35 + tube * fade * 0.18) * velocity ^ 1.4) * 2.14",
-    "right": "((twin + metal * 0.35 + tube * fade * 0.18) * velocity ^ 1.4) * 2.14"
+    "out": "((metal + twin * 0.35 + tube * fade * 0.18) * velocity ^ 1.4) * 2.13",
+    "right": "((twin + metal * 0.35 + tube * fade * 0.18) * velocity ^ 1.4) * 2.13",
+    "room": {"amount": 0.26, "seconds": 1.1, "soft": 0.5}
   },
   {
     "name": "Xylophone",
@@ -139,7 +141,8 @@
       {"name": "metal", "part": "metal", "shape": "xylo", "input": "touch", "hz": "hz", "ring": "0.7 * up((72 - pitch) / 30)", "bright": 0.7},
       {"name": "twin", "part": "metal", "shape": "xylo", "input": "touch", "hz": "hz * 1.0016", "ring": "0.7 * up((72 - pitch) / 30)", "bright": 0.7}
     ],
-    "out": "((metal + twin * 0.35) * velocity ^ 1.4) * 3.98",
-    "right": "((twin + metal * 0.35) * velocity ^ 1.4) * 3.98"
+    "out": "((metal + twin * 0.35) * velocity ^ 1.4) * 3.94",
+    "right": "((twin + metal * 0.35) * velocity ^ 1.4) * 3.94",
+    "room": {"amount": 0.26, "seconds": 1.1, "soft": 0.45}
   }
 ]

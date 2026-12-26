@@ -3,10 +3,10 @@
 use std::f32::consts::{FRAC_PI_4, TAU};
 use std::sync::Arc;
 
-use kanade_core::patch::{KNOBS, MOST_KNOBS, One, PartKind, Pass, Patch, Pipe, Program, Step, Two};
+use kanade_core::patch::{KNOBS, MOST_KNOBS, One, PartKind, Pass, Patch, Pipe, Program, Room, Step, Two};
 use kanade_core::{EffectKind, Instrument, Result, extension};
 
-use crate::bodies::{BowBody, MetalBody, PipeBody, StringBody, VowelBody};
+use crate::bodies::{BowBody, MetalBody, PipeBody, StringBody, ToneBody, VowelBody, WoodBody};
 use crate::dsp::{Env, EnvelopeRates, Glide, Svf, SvfRates, cubic, exp2, pace};
 use crate::extension::Runner;
 use crate::instruments::{loudness, wave};
@@ -26,7 +26,8 @@ enum State {
     Phase(f32),
     Noise(u32),
     Random { phase: f32, now: f32, seed: u32 },
-    Envelope(Env),
+    /// With the times it had last, and what follows from them.
+    Envelope(Env, [f32; 4], EnvelopeRates),
     Filter { svf: Svf, rates: SvfRates, at: (f32, f32) },
     Line { data: Vec<f32>, at: usize, low: f32 },
     One(f32),
@@ -38,6 +39,9 @@ enum State {
     Bow(Box<BowBody>, u32),
     Pipe(Box<PipeBody>, u32),
     Metal(Box<MetalBody>),
+    Wood(Box<WoodBody>),
+    Tone(Box<ToneBody>),
+    Drift { phase: f32, from: f32, to: f32, seed: u32 },
     Vowel(VowelBody),
 }
 
@@ -63,7 +67,6 @@ struct Grain {
 /// What of a part does not change, worked out for the sample rate.
 enum Fixed {
     Nothing,
-    Envelope(EnvelopeRates),
     Level(f32, f32),
     Sample(Arc<Sample>),
     Waves(Arc<Waves>),
@@ -90,6 +93,41 @@ struct Voice {
     fade: f32,
 }
 
+/// The room around an instrument.
+struct Around {
+    hall: Box<dyn Unit>,
+    amount: f32,
+    /// How many samples it has been silent.
+    quiet: usize,
+}
+
+impl Around {
+    fn kind(r: &Room) -> Arc<EffectKind> {
+        Arc::new(EffectKind::Reverb { size: r.seconds, damping: r.soft, predelay_ms: 9.0, low_cut_hz: 130.0, width: 1.0 })
+    }
+    fn new(r: Room, rate: f32) -> Option<Self> {
+        let r = r.fit();
+        Some(Self { hall: crate::effects::build(&Self::kind(&r), rate)?, amount: r.amount, quiet: usize::MAX / 2 })
+    }
+    fn add(&mut self, l: &mut [f32], r: &mut [f32], sounding: bool, rate: f32, context: &Context) {
+        if sounding { self.quiet = 0 } else if self.quiet > (rate * 0.3) as usize { return }
+        for (l, r) in l.chunks_mut(256).zip(r.chunks_mut(256)) {
+            let n = l.len();
+            let (mut a, mut b) = ([0.0; 256], [0.0; 256]);
+            a[..n].copy_from_slice(l);
+            b[..n].copy_from_slice(r);
+            self.hall.process(&mut a[..n], &mut b[..n], context);
+            let mut most = 0f32;
+            for i in 0..n {
+                most = most.max(a[i].abs()).max(b[i].abs());
+                l[i] += a[i] * self.amount;
+                r[i] += b[i] * self.amount;
+            }
+            if !sounding { self.quiet = if most < 1e-5 { self.quiet + n } else { 0 } }
+        }
+    }
+}
+
 pub struct PatchUnit {
     patch: Patch,
     program: Program,
@@ -106,6 +144,7 @@ pub struct PatchUnit {
     rate: f32,
     effect: bool,
     shaped: bool,
+    room: Option<Around>,
     pub scope: Arc<Scope>,
     /// What could not be found.
     pub problems: Vec<String>,
@@ -125,7 +164,6 @@ impl PatchUnit {
         let many = if effect { 1 } else { patch.voices.clamp(1, 32) as usize };
         let fixed = patch.parts.iter().map(|p| {
             let made = match &p.kind {
-                PartKind::Envelope(e) => Ok(Fixed::Envelope(EnvelopeRates::new(e, rate))),
                 PartKind::Level { attack, release, .. } => Ok(Fixed::Level(pace(*attack, rate), pace(*release, rate))),
                 PartKind::Recording { file, .. } | PartKind::Grains { file, .. } => if file.as_os_str().is_empty() { kanade_core::fail(format!("{}: choose a recording for \"{}\"", patch.name, p.name)) } else { sample(file).map(Fixed::Sample) },
                 PartKind::Table { table, file, .. } => waves(table, file.as_ref()).map(Fixed::Waves),
@@ -144,7 +182,7 @@ impl PatchUnit {
                 PartKind::Wave { .. } | PartKind::Table { .. } => State::Phase(0.0),
                 PartKind::Noise => State::Noise(seed),
                 PartKind::Random { .. } => State::Random { phase: 1.0, now: 0.0, seed },
-                PartKind::Envelope(_) => State::Envelope(Env::default()),
+                PartKind::Envelope(_) => State::Envelope(Env::default(), [f32::NAN; 4], EnvelopeRates::default()),
                 PartKind::Filter { .. } => State::Filter { svf: Svf::default(), rates: SvfRates::default(), at: (f32::NAN, 0.0) },
                 PartKind::Delay { longest, .. } => State::Line { data: vec![0.0; (longest * rate) as usize + 8], at: 0, low: 0.0 },
                 PartKind::Slow { .. } => State::One(f32::NAN),
@@ -157,6 +195,9 @@ impl PatchUnit {
                 PartKind::Bow { .. } => State::Bow(Box::new(BowBody::new(rate)), seed),
                 PartKind::Pipe { .. } => State::Pipe(Box::new(PipeBody::new(rate)), seed),
                 PartKind::Metal { .. } => State::Metal(Box::new(MetalBody::new())),
+                PartKind::Body { shape, .. } => State::Wood(Box::new(WoodBody::new(*shape))),
+                PartKind::Tone { .. } => State::Tone(Box::default()),
+                PartKind::Drift { .. } => State::Drift { phase: 1.0, from: 0.0, to: 0.0, seed },
                 PartKind::Vowel { .. } => State::Vowel(VowelBody::default()),
             }
         }).collect::<Vec<_>>();
@@ -165,7 +206,7 @@ impl PatchUnit {
         for (r, x) in &program.fixed { rows[*r] = [*x; PIECE] }
         let mut knobs = [(0.0, 0.0); MOST_KNOBS];
         for (k, n) in knobs.iter_mut().zip(&patch.knobs) { *k = (n.value, n.value) }
-        Ok(Self { shaped: patch.has_envelope(), patch: patch.clone(), moving: Vec::with_capacity(program.fixed.len()), program, fixed, rows, knobs, runners, voices, queue: Queue::default(), clock: 0, rate, effect, scope, problems })
+        Ok(Self { room: patch.room.filter(|_| !effect).and_then(|r| Around::new(r, rate)), shaped: patch.has_envelope(), patch: patch.clone(), moving: Vec::with_capacity(program.fixed.len()), program, fixed, rows, knobs, runners, voices, queue: Queue::default(), clock: 0, rate, effect, scope, problems })
     }
 
     /// Goes on where another one is, so that notes sound through a change. What the other one had is left with it.
@@ -173,6 +214,11 @@ impl PatchUnit {
         if old.rate != self.rate || old.effect != self.effect { return }
         std::mem::swap(&mut self.queue, &mut old.queue);
         self.clock = old.clock;
+        if let (Some(a), Some(b), Some(r)) = (&mut self.room, &mut old.room, self.patch.room) {
+            std::mem::swap(&mut a.hall, &mut b.hall);
+            a.quiet = b.quiet;
+            a.hall.configure(&mut Spec::Effect(Around::kind(&r.fit())));
+        }
         for (i, k) in self.patch.knobs.iter().enumerate() {
             if let Some(j) = old.patch.knobs.iter().position(|o| o.name == k.name) { self.knobs[i].0 = old.knobs[j].0 }
         }
@@ -186,7 +232,7 @@ impl PatchUnit {
         for (i, p) in self.patch.parts.iter().enumerate() {
             let Some(j) = old.patch.parts.iter().position(|o| o.name == p.name && std::mem::discriminant(&o.kind) == std::mem::discriminant(&p.kind)) else {
                 // An envelope that comes to a sounding note begins there.
-                for (v, o) in self.voices.iter_mut().zip(&old.voices) { if let (State::Envelope(e), true) = (&mut v.state[i], o.active && o.held) { e.start() } }
+                for (v, o) in self.voices.iter_mut().zip(&old.voices) { if let (State::Envelope(e, ..), true) = (&mut v.state[i], o.active && o.held) { e.start() } }
                 continue;
             };
             if let (Fixed::Runner(a), Fixed::Runner(b)) = (&self.fixed[i], &old.fixed[j])
@@ -219,7 +265,7 @@ impl PatchUnit {
                     match s {
                         State::Phase(p) => *p = 0.0,
                         State::Random { phase, .. } => *phase = 1.0,
-                        State::Envelope(e) => { *e = Env::default(); e.start() }
+                        State::Envelope(e, ..) => { *e = Env::default(); e.start() }
                         State::Filter { svf, at, .. } => (*svf, at.0) = (Svf::default(), f32::NAN),
                         State::Line { data, low, .. } => { data.fill(0.0); *low = 0.0 }
                         State::One(x) => *x = f32::NAN,
@@ -229,6 +275,10 @@ impl PatchUnit {
                         State::Bow(b, _) => b.start(),
                         State::Pipe(b, _) => b.start(),
                         State::Metal(b) => b.start(),
+                        State::Wood(b) => b.start(),
+                        State::Tone(b) => **b = ToneBody::default(),
+                        // Each note wanders from another place.
+                        State::Drift { phase, from, to, seed } => (*phase, *from, *to) = ((noise(seed) + 1.0) * 0.5, noise(seed), noise(seed)),
                         State::Vowel(b) => b.start(),
                         // Waves of a stack go on from anywhere, so no two notes begin alike.
                         State::Nothing | State::Noise(_) | State::Stack(_) => {}
@@ -394,10 +444,18 @@ impl PatchUnit {
                             *at += step;
                             *at -= at.floor();
                         },
-                        (State::String(s), ..) => s.run([&a, &b, &c, &d, &e], o, rate),
+                        (State::String(s), ..) => s.run([&a, &b, &c, &d, &e, &f], o, rate),
                         (State::Bow(s, seed), ..) => s.run([&a, &b, &c, &d], o, rate, seed),
                         (State::Pipe(s, seed), PartKind::Pipe { shape, .. }, _) => s.run(*shape == Pipe::Closed, [&a, &b, &c, &d], o, rate, seed),
                         (State::Metal(s), PartKind::Metal { shape, .. }, _) => s.run(*shape, [&a, &b, &c, &d], o, rate),
+                        (State::Wood(s), ..) => s.run([&a, &b], o, rate),
+                        (State::Tone(s), ..) => s.run([&a, &b, &c, &d, &e, &f], o, rate),
+                        (State::Drift { phase, from, to, seed }, ..) => for i in 0..n {
+                            if *phase >= 1.0 { *phase -= phase.floor(); *from = *to; *to = noise(seed) }
+                            let t = *phase * *phase * (3.0 - 2.0 * *phase);
+                            o[i] = *from + (*to - *from) * t;
+                            *phase += (a[i] / rate).clamp(0.0, 1.0);
+                        },
                         (State::Vowel(s), ..) => s.run([&a, &b, &c], o, rate),
                         (State::Phase(at), PartKind::Wave { shape, .. }, _) => for i in 0..n {
                             let step = a[i] / rate;
@@ -412,7 +470,15 @@ impl PatchUnit {
                             o[i] = *now;
                             *phase += (a[i] / rate).clamp(0.0, 1.0);
                         },
-                        (State::Envelope(e), _, Fixed::Envelope(rates)) => o.fill_with(|| e.next(rates)),
+                        (State::Envelope(e, set, rates), ..) => {
+                            let now = [a[0], b[0], c[0], d[0]];
+                            if *set != now {
+                                let ok = |x: f32, or: f32| if x.is_finite() { x.clamp(0.0, 60.0) } else { or };
+                                *set = now;
+                                *rates = EnvelopeRates::new(&kanade_core::Envelope { attack: ok(now[0], 0.002), decay: ok(now[1], 0.1), sustain: ok(now[2], 1.0), release: ok(now[3], 0.15) }, rate);
+                            }
+                            o.fill_with(|| e.next(rates))
+                        }
                         (State::Filter { svf, rates, at }, PartKind::Filter { shape, .. }, _) => for i in 0..n {
                             if i % 8 == 0 && *at != (b[i], c[i]) {
                                 *at = (b[i], c[i]);
@@ -481,7 +547,7 @@ impl PatchUnit {
         }
         voice.quiet = if loudest < 2e-5 { voice.quiet + n } else { 0 };
         if !voice.held { voice.free += n }
-        let over = voice.state.iter().all(|s| !matches!(s, State::Envelope(e) if e.active()));
+        let over = voice.state.iter().all(|s| !matches!(s, State::Envelope(e, ..) if e.active()));
         // A sound may begin late, so silence counts only once the key is up or all envelopes have ended.
         if voice.fade == 0.0 || (voice.quiet > (rate * 0.15) as usize && over && (self.shaped || !voice.held)) { voice.active = false }
     }
@@ -513,7 +579,7 @@ impl PatchUnit {
 
 fn release(v: &mut Voice) {
     v.held = false;
-    for s in &mut v.state { if let State::Envelope(e) = s { e.release() } }
+    for s in &mut v.state { if let State::Envelope(e, ..) = s { e.release() } }
 }
 
 impl Unit for PatchUnit {
@@ -535,6 +601,8 @@ impl Unit for PatchUnit {
             Err(part) => { let from = part.start; self.stretch(&mut l[part.clone()], &mut r[part], from, context) }
         });
         self.queue = queue;
+        let sounding = self.voices.iter().any(|v| v.active) || l.iter().any(|x| *x != 0.0);
+        if let Some(x) = &mut self.room { x.add(l, r, sounding, self.rate, context) }
     }
     fn configure(&mut self, spec: &mut Spec) {
         match spec {

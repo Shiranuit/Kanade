@@ -52,7 +52,7 @@ Boxes pasted into another sound keep the wires between them. Wires that came fro
 
 **Recordings**: play one, or cut it into a cloud of tiny grains.
 
-**Change a sound**: filter, vowels, echo.
+**Change a sound**: filter, the wooden body of an instrument, tone balance (deep, warm, middle, clear, air), vowels, echo.
 
 **Movement**: an envelope begins with each note. Random values, *Slow* and *Loudness* steer other boxes.
 
@@ -67,3 +67,11 @@ Boxes pasted into another sound keep the wires between them. Wires that came fro
 ## Keep it
 
 *Keep...* puts a sound into the browser for all your songs. *As text* shows the same sound as text, to send to somebody or to keep in git.
+
+## Making it sound alive
+
+- **Uneven overtones.** Send a string through a *body*, and give it a place where it is plucked (`at`): near the end it is thin and bright, in the middle round.
+- **A colour that moves.** Let an envelope, a drift or the strength of the note move the filter or `bright`. The times of an envelope can be calculated too: `0.1 - velocity * 0.08` makes soft notes begin softly.
+- **A place.** Instruments have a *room* in the box "What you hear". Without one, everything sounds electronic.
+
+*Compare...* in the *Sound* panel plays the note of a recording on your instrument and lists what differs, the most audible first, with the box to change.

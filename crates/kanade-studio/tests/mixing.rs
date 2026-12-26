@@ -75,6 +75,28 @@ fn tracks_go_where_they_are_wanted_in_one_step() {
 }
 
 #[test]
+fn it_finds_what_hides_what() {
+    let (channel, dir, studio) = setup("covered");
+    serve::start(studio.clone(), channel.clone()).unwrap();
+    let mut a = Agent::new(&channel, "Tester");
+    let s = song(&mut a, json!({"name": "Crowded", "bpm": 120}));
+    for t in ["Tune", "Wall", "Bass"] { a.ok("track_add", json!({"song": s, "name": t, "kind": "synth"})); }
+    // The wall plays the same notes much louder, but only in the second half. The bass is far below.
+    a.ok("pattern_write", json!({"song": s, "parts": [{"pattern": "Tune", "track": "Tune", "at": [0], "melody": "A4:8 A4 A4 A4"}, {"pattern": "Wall", "track": "Wall", "at": [16], "melody": "A4:8 A4"}, {"pattern": "Bass", "track": "Bass", "at": [0], "melody": "A1:8 A1 A1 A1"}]}));
+    a.ok("track_change", json!({"song": s, "track": "Tune", "gain_db": -24}));
+    a.ok("track_change", json!({"song": s, "track": "Bass", "gain_db": -12}));
+    let id = kanade_core::SongId::from(s as u32);
+    let l = studio.covered(id, None).unwrap();
+    assert!(l[0].name == "Tune" && l[0].by[0].1 == "Wall" && l[0].worst.0 >= 16.0 && l[0].worst.2 > 0.6, "{l:#?}");
+    let first = studio.covered(id, Some((0.0, 16.0))).unwrap();
+    assert!(first.iter().find(|c| c.name == "Tune").unwrap().hidden < l[0].worst.2 / 2.0, "{first:#?}");
+    let t = a.ok("covered", json!({"song": s}));
+    assert!(t.contains("Tune: ") && t.contains("by Wall") && t.contains("Worst from beat"), "{t}");
+    drop(a);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn sections_are_told_apart() {
     let (channel, dir, studio) = setup("sections-heard");
     serve::start(studio.clone(), channel.clone()).unwrap();
