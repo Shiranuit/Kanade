@@ -1,7 +1,9 @@
 //! Loads a VST2 plugin, plays a note, saves and restores its settings, and opens its window for a moment.
 //! `probe plugin.dll [--give settings-file] [--keep settings-file] [--window seconds] [--at-once] [--offline]`
 use kanade_vst2::*;
-use std::time::{Duration, Instant};
+#[cfg(windows)]
+use std::time::Duration;
+use std::time::Instant;
 
 const RATE: f32 = 48000.0;
 

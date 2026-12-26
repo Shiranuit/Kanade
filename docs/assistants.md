@@ -1,0 +1,60 @@
+# Assistants
+
+Kanade speaks [MCP](https://modelcontextprotocol.io), so an AI assistant can work on your songs. What you can do in the window, it can do too.
+
+## Connect
+
+For Claude Code, run this once in a terminal:
+
+```
+claude mcp add --scope user kanade -- "C:/path/to/kanade.exe" mcp
+```
+
+For other programs, the command is `kanade` with the argument `mcp`. *Settings* shows it with the right path, ready to copy.
+
+- The assistant joins the Kanade that is running, and sees the same songs as you.
+- If none is running, the first tool it uses opens one. Starting a session alone does not.
+- `kanade mcp --no-window` works without a window.
+- Everything stays on your computer, in a private channel. Nothing is opened to the network.
+
+Several assistants can work at once, on different songs or on the same one.
+
+## Working together
+
+**Comments.** Choose some notes or a stretch of a track and write what should change: "warmer", "this enters too early". The assistant finds the comment with the notes it is about, does the work and answers in the thread. You close it.
+
+**Undo.** Every change is a step in the history, with the name of who made it.
+
+**Proposals.** Assistants change songs directly. If you would rather decide, turn on *Assistants ask me first* in the *Versions* panel. Their work then waits as a proposal: hear it before and after, and accept or refuse it, also piece by piece.
+
+**Recording** starts only when you have asked for it, and the window always shows it.
+
+## Good requests
+
+> Write a calm village theme in D minor, about a minute long: a flute with long notes over strings. Check it, and tell me what you would improve.
+
+> Read my comments in this song and do what they ask.
+
+> Compare this song with the file on my desktop. Where does ours sound different?
+
+## The tools
+
+Assistants learn the details by themselves. This list shows what is possible.
+
+| For | Tools |
+|---|---|
+| Songs | `song_create` `song_open` `song_save` `song_close` `songs_list` `song_read` `song_change` `history` |
+| Tracks | `track_add` `track_change` `layer_change` |
+| Notes | `pattern_write` `pattern_read` `pattern_shape` `midi_import` `midi_export` |
+| Placing | `clips_place` `clips_change` `automation_set` `section_order` |
+| Composing | `compose` `harmony` |
+| Sounds | `sounds_find` `sound_try` `origins` `plugins_list` `plugin_params` `plugin_set` `plugin_window` |
+| Mixing | `effect_add` `effect_change` `balance` |
+| Listening | `listen` `check` `compare` `sections_listen` `playback` `record` |
+| Ideas | `version` `alternatives` `proposal` |
+| Scenes | `scene_change` `scene_run` |
+| Collections | `collection` `collection_change` `collection_place` `collection_export` |
+| Together | `comments_read` `comment_write` `show` |
+| Export and more | `export` `script` `jobs` `settings` |
+
+Any tool can run in the background: it answers at once with a job number for `jobs`.

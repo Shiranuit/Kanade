@@ -204,22 +204,19 @@ pub fn run(files: Vec<PathBuf>) -> Result<()> {
     eframe::run_native("Kanade", options, Box::new(move |cc| Ok(Box::new(App::new(&cc.egui_ctx, studio, agents, files))))).map_err(|e| kanade_core::Error(format!("The window could not be opened: {e}")))
 }
 
-/// The orange tile with a play mark.
 fn icon() -> IconData {
-    let n = 64;
-    let mut rgba = Vec::with_capacity(n * n * 4);
-    for y in 0..n {
-        for x in 0..n {
-            let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
-            let d = |a: f32| (a - 32.0).abs() - 14.0;
-            let corner = (d(fx).max(0.0).powi(2) + d(fy).max(0.0).powi(2)).sqrt() - 16.0;
-            let play = (24.0 - fx).max((fy - 32.0).abs() * 0.86 + (fx - 47.0) * 0.5);
-            let (cover, dark) = ((0.5 - corner).clamp(0.0, 1.0), (0.5 - play).clamp(0.0, 1.0));
-            let c = [236.0, 138.0, 88.0].iter().zip([30.0, 20.0, 16.0]).map(|(a, b)| (a + (b - a) * dark) as u8);
-            rgba.extend(c.chain([(cover * 255.0) as u8]));
-        }
-    }
-    IconData { rgba, width: n as u32, height: n as u32 }
+    eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/kanade.png")).unwrap_or_default()
+}
+
+/// The mark of Kanade in the colours of the theme: a string that swings, and the sound leaving it.
+fn logo(p: &Painter, r: Rect) {
+    let t = th();
+    plate(p, r, r.width() * 0.24, lift(t.accent, 10), lift(t.accent, -12), None);
+    let at = |x: f32, y: f32| r.min + vec2(x, y) * r.width() / 464.0;
+    let side = |out: f32| (0..=12).map(move |i| { let u = i as f32 / 12.0; (134.0 + out * (std::f32::consts::PI * u).sin(), 74.0 + 316.0 * u) });
+    p.add(Shape::convex_polygon(side(42.0).chain(side(-42.0).collect::<Vec<_>>().into_iter().rev()).map(|(x, y)| at(x, y)).collect(), t.on_accent, Stroke::NONE));
+    let s = Stroke::new(r.width() * 0.125, t.on_accent);
+    p.add(Shape::line(vec![at(334.0, 102.0), at(206.0, 232.0), at(334.0, 362.0)], s));
 }
 
 impl App {
@@ -679,9 +676,7 @@ impl App {
         plate(&p, rect, 0.0, lift(t.panel, 8), t.panel, None);
         p.hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, lift(t.bg, -10)));
         let y = rect.center().y;
-        let logo = Rect::from_center_size(pos2(28.0, y), Vec2::splat(24.0));
-        plate(&p, logo, 7.0, lift(t.accent, 10), lift(t.accent, -12), None);
-        triangle(&p, [logo.min + vec2(8.5, 6.0), logo.min + vec2(8.5, 18.0), logo.min + vec2(18.0, 12.0)], t.on_accent);
+        logo(&p, Rect::from_center_size(pos2(28.0, y), Vec2::splat(26.0)));
         label(&p, "Kanade", pos2(50.0, y), Align2::LEFT_CENTER, 15.0, true, t.text, 90.0);
 
         let menus = Rect::from_min_max(pos2(118.0, y - 14.0), pos2(300.0, y + 14.0));

@@ -108,6 +108,7 @@ fn from_fl_studio() -> HashMap<String, String> {
     out
 }
 
+#[cfg(windows)]
 fn documents() -> Option<PathBuf> {
     use std::os::windows::ffi::OsStringExt;
     use windows_sys::Win32::{System::Com::CoTaskMemFree, UI::Shell::{FOLDERID_Documents, SHGetKnownFolderPath}};
@@ -121,6 +122,12 @@ fn documents() -> Option<PathBuf> {
         CoTaskMemFree(text as *const _);
         out
     }
+}
+
+/// FL Studio is not looked for elsewhere.
+#[cfg(not(windows))]
+fn documents() -> Option<PathBuf> {
+    None
 }
 
 /// `kind` is the plugin's own description, such as "Fx|Reverb". Many only say "Fx"; then the name helps.

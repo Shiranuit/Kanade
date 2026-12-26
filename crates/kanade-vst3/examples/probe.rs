@@ -1,7 +1,9 @@
 //! Loads a plugin, plays a note, saves and restores its state, and opens its window for a moment.
 //! `probe plugin.vst3 [component-state-file] [--window seconds]`
 use kanade_vst3::*;
-use std::time::{Duration, Instant};
+#[cfg(windows)]
+use std::time::Duration;
+use std::time::Instant;
 
 fn play(p: &mut Processor) -> (f32, Vec<f32>) {
     let mut t = Transport { playing: true, tempo: 140.0, beat: 0.0, sample: 0, beats_per_bar: 4 };

@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Kanade
+Comment=A music studio for people and AI assistants
+Exec=kanade %F
+Icon=kanade
+Terminal=false
+Categories=AudioVideo;Audio;Music;
+StartupWMClass=kanade

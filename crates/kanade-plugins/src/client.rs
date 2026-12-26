@@ -1,4 +1,6 @@
 //! Kanade's side: starts plugin processes and talks to them.
+// Plugins only run on Windows for now, so elsewhere much of this waits unused.
+#![cfg_attr(not(windows), allow(dead_code, unused_imports))]
 
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};

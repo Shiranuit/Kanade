@@ -1,0 +1,122 @@
+# Builds Kanade for Windows, Linux and macOS when a tag such as v0.2.0 is pushed, or a release is made on GitHub,
+# and attaches the files to that release. Started by hand, it only builds: the files are then found with the run.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      system:
+        description: What to build
+        type: choice
+        options: [all, windows, linux, macos]
+        default: all
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  # The tag and the version in Cargo.toml must agree, or the files would lie about what they are.
+  version:
+    runs-on: ubuntu-slim
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+      systems: ${{ steps.read.outputs.systems }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: read
+        env:
+          SYSTEM: ${{ inputs.system || 'all' }}
+        run: |
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME, but Cargo.toml says $version"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          all='[{"name":"windows","on":"windows-2025"},{"name":"linux","on":"ubuntu-24.04"},{"name":"macos","on":"macos-15"}]'
+          echo "systems=$(jq -c --arg s "$SYSTEM" 'map(select($s == "all" or .name == $s))' <<< "$all")" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        system: ${{ fromJSON(needs.version.outputs.systems) }}
+    name: ${{ matrix.system.name }}
+    runs-on: ${{ matrix.system.on }}
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      # The oldest macOS that Kanade starts on.
+      MACOSX_DEPLOYMENT_TARGET: "11.0"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Libraries for sound and windows
+        if: matrix.system.name == 'linux'
+        run: sudo apt-get update -q && sudo apt-get install -qy libasound2-dev libwayland-dev libxkbcommon-dev
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal --no-self-update && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release --locked -p kanade-app -p kanade-plugins --bins
+      - name: Pack
+        run: |
+          mkdir -p out
+          case "${{ matrix.system.name }}" in
+            windows)
+              d="kanade-$VERSION-windows-x64"
+              mkdir "$d"
+              # The second program holds plugins and must stay beside the first.
+              cp target/release/kanade.exe target/release/kanade-plugin.exe README.md LICENSE-MIT LICENSE-APACHE "$d"
+              7z a -bso0 "out/$d.zip" "$d"
+              ;;
+            linux)
+              d="kanade-$VERSION-linux-x64"
+              mkdir "$d"
+              cp target/release/kanade README.md LICENSE-MIT LICENSE-APACHE assets/linux/kanade.desktop assets/kanade.png "$d"
+              tar czf "out/$d.tar.gz" "$d"
+              ;;
+            macos)
+              app=Kanade.app/Contents
+              mkdir -p $app/MacOS $app/Resources
+              cp target/release/kanade $app/MacOS/
+              cp assets/kanade.icns LICENSE-MIT LICENSE-APACHE $app/Resources/
+              sed "s/VERSION/$VERSION/" assets/macos/Info.plist > $app/Info.plist
+              codesign --force --deep --sign - Kanade.app
+              ditto -c -k --keepParent Kanade.app "out/kanade-$VERSION-macos-arm64.zip"
+              ;;
+          esac
+      - uses: actions/upload-artifact@v7
+        with:
+          name: kanade-${{ matrix.system.name }}
+          path: out/*
+          if-no-files-found: error
+
+  release:
+    if: github.ref_type == 'tag'
+    needs: [version, build]
+    runs-on: ubuntu-slim
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: files
+          merge-multiple: true
+      - name: Attach the files
+        run: |
+          cd files && sha256sum * > SHA256SUMS.txt && cd ..
+          # Made on GitHub's page, the release is there already.
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --verify-tag --title "Kanade ${GITHUB_REF_NAME#v}" --generate-notes
+          gh release upload "$GITHUB_REF_NAME" files/* --clobber

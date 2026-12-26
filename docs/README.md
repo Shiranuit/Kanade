@@ -1,0 +1,21 @@
+# Documentation
+
+**Using Kanade**
+
+- [Install](install.md): Windows, Linux, macOS, building it yourself
+- [Your first song](first-song.md): from an empty window to a sound file
+- [The window](window.md): tracks, notes, sections, scenes, mixing, shortcuts
+- [Sounds and plugins](sounds.md): recordings, SoundFonts, VST3, VST2, FL Studio
+- [Export](export.md): formats, loops, layers, files for game engines
+
+**With assistants and code**
+
+- [Assistants](assistants.md): connecting them, comments, proposals, all tools
+- [Notes as text](notation.md): the short way to write melodies, chords and drums
+- [Scripts](scripts.md): changing songs with Luau, and sounds of your own
+
+**About the project**
+
+- [How Kanade is built](architecture.md)
+- [Making a release](releasing.md)
+- [What comes next](roadmap.md)
