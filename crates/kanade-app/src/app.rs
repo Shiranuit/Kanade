@@ -184,9 +184,14 @@ pub struct App {
 }
 
 /// A second, tiny song that plays single recordings from the browser.
+/// What a ready-made sound is called among the things to listen to.
+pub fn taste_of(r: &kanade_studio::ready::Ready) -> PathBuf {
+    PathBuf::from(format!("ready-made/{}/{}", r.group, r.patch.name))
+}
+
 pub struct Preview {
     song: Arc<Song>,
-    live: Arc<Live>,
+    pub live: Arc<Live>,
     pub path: PathBuf,
 }
 
@@ -436,6 +441,11 @@ impl App {
             let on = w.track.or_else(|| s.p.clips.iter().find(|c| w.pattern.is_some() && c.pattern() == w.pattern).map(|c| c.track));
             if let Some(t) = on { self.choose(&s, t) }
             if let Some(c) = w.comment { comments::open(self, &s, c) }
+            if let Some(r) = &w.hear {
+                // Asked for twice, it begins again.
+                self.preview.iter_mut().for_each(|v| v.path = PathBuf::new());
+                self.taste(r);
+            }
             if let Some(e) = w.effect {
                 if let Some(t) = s.p.tracks.iter().find(|t| t.effects.iter().any(|x| x.id == e)) { self.choose(&s, t.id) }
                 self.view(&s).effect = Some(e);
@@ -604,6 +614,21 @@ impl App {
     }
     /// The same at a chosen level, in dB.
     pub fn listen_at(&mut self, path: PathBuf, gain_db: f32) {
+        self.listen_with(path.clone(), move || {
+            let seconds = Sample::read(&path)?.seconds();
+            let mut p = Project::default();
+            let t = p.add_track("Listen", Source::Recordings);
+            p.add_clip(t, 0.0, seconds * 2.0, Content::Audio { path, seconds, gain_db, fade_in: 0.0, fade_out: 0.0, semitones: 0.0, reverse: false, effects: vec![] })?;
+            Ok(p)
+        })
+    }
+    /// A few notes with a ready-made sound, or a tune through a ready-made effect.
+    pub fn taste(&mut self, r: &kanade_studio::ready::Ready) {
+        let r = r.clone();
+        self.listen_with(taste_of(&r), move || kanade_studio::ready::taste(&r))
+    }
+    /// Plays a small song of its own, known by `path`. Asked for the same again, it stops.
+    fn listen_with(&mut self, path: PathBuf, make: impl FnOnce() -> kanade_core::Result<Project> + Send + 'static) {
         if self.preview.is_none() {
             let place = Studio::new(&std::env::temp_dir().join("kanade-listen"));
             let (output, block) = (self.settings.output.clone(), self.settings.block);
@@ -618,15 +643,11 @@ impl App {
         if v.path == path && v.live.status().playing {
             return;
         }
-        v.path = path.clone();
+        v.path = path;
         let (song, live) = (v.song.clone(), v.live.clone());
         self.work("Loading", move || {
-            let seconds = Sample::read(&path)?.seconds();
-            song.lock().edit(Author::User, "Listen", |p| {
-                *p = Project::default();
-                let t = p.add_track("Listen", Source::Recordings);
-                p.add_clip(t, 0.0, seconds * 2.0, Content::Audio { path, seconds, gain_db, fade_in: 0.0, fade_out: 0.0, semitones: 0.0, reverse: false, effects: vec![] })
-            })?;
+            let made = make()?;
+            song.lock().edit(Author::User, "Listen", |p| { *p = made; Ok(()) })?;
             live.ready();
             live.play(Some(0.0));
             Ok(())

@@ -8,7 +8,7 @@ Sound runs from left to right: from *The note* through the boxes to *What you he
 
 ## Begin
 
-- **Open a ready-made one.** Every instrument in the browser under *Keys*, *Winds*, *Pads* and so on is made of boxes. Add it to a track, press F4, and see how it is done.
+- **Open a ready-made one.** Every instrument in the browser under *Keys*, *Winds*, *Pads* and so on is made of boxes. Click one to hear it, double-click to add a track with it, press F4, and see how it is done.
 - **Turn the synth into boxes.** On a track with the Kanade synth, the editor offers this. It sounds the same.
 - **Start small.** *New sound from boxes...* in the browser gives you a tone, a filter and a knob.
 

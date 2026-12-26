@@ -175,6 +175,24 @@ fn a_person_can_make_a_song_and_a_random_one_breaks_nothing() {
     h.press(PointerButton::Secondary, false);
     assert_eq!(h.song().patterns[0].notes.len(), 2, "a right click removes a note");
 
+    // A click on a ready-made sound plays it beside the song, and changes nothing. Another click stops it.
+    let before = h.song();
+    h.app.browser.open_groups(&["Keys"]);
+    h.rest();
+    let first = h.on(Page::Browser, 80.0, 164.0);
+    h.click(first);
+    h.wait();
+    assert_eq!(h.app.preview.as_ref().unwrap().path, crate::app::taste_of(&h.app.studio.ready()[0]));
+    let playing = |h: &Hand, want: bool| (0..100).any(|_| { std::thread::sleep(std::time::Duration::from_millis(10)); h.app.preview.as_ref().unwrap().live.status().playing == want });
+    assert!(playing(&h, true));
+    assert!(Arc::ptr_eq(&before, &h.song()));
+    h.rest();
+    h.click(first);
+    h.wait();
+    assert!(playing(&h, false));
+    let keys = h.on(Page::Browser, 60.0, 139.0);
+    h.click(keys);
+    h.rest();
     // From the browser: a new track below all others.
     let first = h.song().clips[0].id;
     let synth = h.on(Page::Browser, 60.0, 89.0);

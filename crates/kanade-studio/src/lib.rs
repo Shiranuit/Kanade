@@ -77,6 +77,8 @@ pub struct View {
     /// An effect made of boxes, for the sound editor.
     pub effect: Option<kanade_core::Id>,
     pub comment: Option<kanade_core::Id>,
+    /// A ready-made sound to be heard.
+    pub hear: Option<ready::Ready>,
 }
 
 #[derive(Debug, Clone)]

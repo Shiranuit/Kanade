@@ -352,6 +352,8 @@ fn an_agent_builds_sounds_from_boxes() {
     assert!(wrong.contains("Step 2") && wrong.contains("nowhere"), "{wrong}");
     let ring = a.no("patch_change", json!({"song": song, "track": "Ready", "steps": [{"do": "set", "box": "bell", "values": {"rings": 2}}]}));
     assert!(ring.contains("rings"), "{ring}");
+    a.ok("show", json!({"song": song, "hear": "harp"}));
+    assert_eq!(studio.view.lock().unwrap().take().unwrap().hear.unwrap().patch.name, "Harp");
     let look = a.ok("patch_look", json!({"song": song, "track": "Ready"}));
     assert!(t.ends_with(&look) && look.contains("resonance = 0.2,"), "{look}");
     a.ok("sound_try", json!({"song": song, "track": "Ready", "notes": ["A4"]}));

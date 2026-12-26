@@ -1241,6 +1241,8 @@ pub struct Show {
     pub effect: Option<Id>,
     /// Number of a comment to open.
     pub comment: Option<Id>,
+    /// Lets the user hear a ready-made sound or effect, by its name from sounds_find: a few notes, beside the song.
+    pub hear: Option<String>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -3322,6 +3324,7 @@ impl Server {
                 pattern: a.pattern.map(|x| pattern(&p, &x)).transpose()?,
                 effect: a.effect.map(|e| crate::ready::patch_of(&p, e).map(|_| e)).transpose()?,
                 comment: a.comment.map(|c| p.comment(c).map(|c| c.id)).transpose()?,
+                hear: a.hear.map(|n| s.ready_named(&n, false).or_else(|e| s.ready_named(&n, true).map_err(|_| e))).transpose()?,
             };
             *crate::lock(&s.view) = Some(v);
             Ok("Shown, if the window is open".into())

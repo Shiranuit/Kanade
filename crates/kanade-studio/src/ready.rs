@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock};
 
 use kanade_core::extension::{self, Extension};
-use kanade_core::{EffectKind, Error, Id, Instrument, Patch, Project, Result, fail};
+use kanade_core::{Content, EffectKind, Error, Id, Instrument, Note, Patch, Project, Result, Source, fail};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -111,6 +111,36 @@ pub fn patch_mut(p: &mut Project, owner: Id) -> Result<(&mut Patch, bool)> {
     match Arc::make_mut(&mut p.effect_mut(owner)?.kind) { EffectKind::Patch(x) => Ok((x, true)), _ => fail("This effect is not made of boxes") }
 }
 
+/// A tiny song that shows what a sound is like: a few notes that suit it, or a plain tune through an effect.
+pub fn taste(r: &Ready) -> Result<Project> {
+    let mut p = Project::default();
+    for x in &mut p.tempo { x.bpm = 96.0 }
+    let kit = r.patch.name.contains("kit");
+    // Start, length and key of each note.
+    let notes: &[(f64, f64, u8)] = match r.group.as_str() {
+        _ if kit => &[(0.0, 0.5, 36), (0.0, 0.5, 42), (0.5, 0.5, 42), (1.0, 0.5, 38), (1.0, 0.5, 42), (1.5, 0.5, 46), (2.0, 0.5, 36), (2.5, 0.5, 36), (3.0, 0.5, 38), (3.5, 0.5, 45), (4.0, 1.0, 49)],
+        "Drums" => &[(0.0, 0.5, 48), (1.0, 0.5, 48), (1.5, 0.5, 48), (2.0, 0.5, 55), (3.0, 1.0, 43)],
+        "Basses" => &[(0.0, 1.0, 38), (1.0, 0.5, 38), (1.5, 0.5, 45), (2.0, 2.0, 41)],
+        "Pads" | "Voices" => &[(0.0, 4.0, 50), (0.0, 4.0, 57), (0.0, 4.0, 65), (0.0, 4.0, 69)],
+        "Game sounds" => &[(0.0, 2.0, 60)],
+        _ if r.patch.name.starts_with("Low") => &[(0.0, 1.5, 38), (1.5, 0.5, 40), (2.0, 2.5, 45)],
+        _ => &[(0.0, 1.0, 62), (1.0, 0.5, 65), (1.5, 0.5, 67), (2.0, 2.5, 69)],
+    };
+    let source = match r.instrument() {
+        Some(i) => i,
+        None => {
+            let Some(plain) = LIBRARY.iter().find(|x| x.patch.name == "Harp").or_else(|| LIBRARY.iter().find(|x| !x.effect)).and_then(Ready::instrument) else { return fail("There is no sound to try it with") };
+            plain
+        }
+    };
+    let t = p.add_track("Listen", Source::Instrument(Arc::new(source)));
+    if let Some(k) = r.kind() { p.add_effect(t, k, None)?; }
+    let q = p.add_pattern("Listen", 8.0);
+    p.pattern_mut(q)?.notes = notes.iter().map(|&(start, length, pitch)| Note { start, length, pitch, velocity: 96, bend: Default::default() }).collect();
+    p.add_clip(t, 0.0, 8.0, Content::Pattern { pattern: q })?;
+    Ok(p)
+}
+
 /// Says how a patch is made, and what each box gives while a note is held.
 pub fn describe(x: &Patch, effect: bool, key: u8, seconds: f32) -> Result<String> {
     let mut library = kanade_engine::Library::new(48000);
@@ -162,7 +192,7 @@ impl Studio {
         if let Some(r) = all.iter().find(|r| r.effect == effect && r.patch.name.eq_ignore_ascii_case(name.trim())) { return Ok(r.clone()) }
         let words: Vec<String> = name.to_lowercase().split_whitespace().map(str::to_owned).collect();
         let near: Vec<&str> = all.iter().filter(|r| r.effect == effect && words.iter().any(|w| r.fits(std::slice::from_ref(w)))).take(8).map(|r| r.patch.name.as_str()).collect();
-        fail(format!("There is no ready-made {} \"{name}\". {}", if effect { "effect" } else { "sound" }, if near.is_empty() { "List them with sounds_find and the path \"ready\"".into() } else { format!("Near it: {}", near.join(", ")) }))
+        fail(format!("There is no ready-made {} \"{name}\". {}", if effect { "effect" } else { "sound" }, if near.is_empty() { "List them with sounds_find, without a path".into() } else { format!("Near it: {}", near.join(", ")) }))
     }
     /// Keeps a sound for other songs. One of the same name that the user kept before gives way.
     pub fn keep_ready(&self, patch: &Patch, effect: bool) -> Result<PathBuf> {
@@ -209,6 +239,14 @@ impl Studio {
 mod tests {
     use super::*;
 
+    #[test]
+    fn every_ready_made_sound_can_be_tasted() {
+        for r in LIBRARY.iter() {
+            let p = taste(r).unwrap();
+            // The master is a track too.
+            assert_eq!((p.tracks.len(), p.patterns.len()), (2, 1), "{}", r.patch.name);
+        }
+    }
     #[test]
     fn a_kept_sound_can_be_used_again() {
         let home = std::env::temp_dir().join(format!("kanade-ready-{}", std::process::id()));

@@ -188,7 +188,9 @@ fn library(app: &mut App, ui: &mut Ui, effect: bool, words: &[String], s: &Shown
         if inside.is_empty() || !group(app, ui, title, inside.len(), !words.is_empty()) { continue }
         for r in inside {
             let gift = match (r.instrument(), r.kind()) { (Some(i), _) => Gift::New(r.patch.name.clone(), i), (_, Some(k)) => Gift::Effect(r.patch.name.clone(), k), _ => continue };
-            offer_with(app, ui, 1, &r.patch.name, t.accent, gift, s, &[r.patch.about.as_str(), &r.patch.tags.join(", ")].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("\n"), r.own.is_some());
+            let playing = app.preview.as_ref().is_some_and(|v| v.path == crate::app::taste_of(r) && v.live.status().playing);
+            let about = [r.patch.about.as_str(), &r.patch.tags.join(", "), "Click to hear it"].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("\n");
+            if offer_with(app, ui, 1, &r.patch.name, t.accent, gift, s, &about, r.own.is_some(), playing) { app.taste(r) }
         }
     }
 }
@@ -299,13 +301,14 @@ fn ready(app: &mut App, ui: &mut Ui, depth: usize, x: &Found, n: &(String, PathB
 
 /// A line that can be dragged into the song, or double-clicked.
 fn offer(app: &mut App, ui: &mut Ui, depth: usize, name: &str, mark: Color32, gift: Gift, s: &Shown) {
-    offer_with(app, ui, depth, name, mark, gift, s, "", false)
+    offer_with(app, ui, depth, name, mark, gift, s, "", false, false);
 }
+/// The same with more to say. Tells whether it was clicked, to be heard.
 #[expect(clippy::too_many_arguments)]
-fn offer_with(app: &mut App, ui: &mut Ui, depth: usize, name: &str, mark: Color32, gift: Gift, s: &Shown, about: &str, own: bool) {
+fn offer_with(app: &mut App, ui: &mut Ui, depth: usize, name: &str, mark: Color32, gift: Gift, s: &Shown, about: &str, own: bool, on_air: bool) -> bool {
     let strip = app.view(s).track;
     let on = s.p.track(strip).map_or("Master", |m| m.name.as_str());
-    let x = line(ui, depth, name, Some(mark), None, false);
+    let x = line(ui, depth, name, Some(mark), None, on_air);
     let x = if about.is_empty() { x } else { x.on_hover_text(about) };
     let x = x.on_hover_text(match &gift {
         Gift::Effect(..) => format!("Changes a sound. Drag it onto a track or onto one recording, or double-click to put it on {on}"),
@@ -313,6 +316,7 @@ fn offer_with(app: &mut App, ui: &mut Ui, depth: usize, name: &str, mark: Color3
     });
     x.dnd_set_drag_payload(gift.clone());
     let mut add = x.double_clicked();
+    let heard = x.clicked() && !add;
     let mut other = None;
     x.context_menu(|ui| {
         let (yes, no) = match &gift { Gift::Effect(..) => (format!("Put it on {on}"), "Use it as an instrument"), _ => ("Add a track with it".into(), "Use it as an effect") };
@@ -333,6 +337,7 @@ fn offer_with(app: &mut App, ui: &mut Ui, depth: usize, name: &str, mark: Color3
         Some(Gift::New(n, i)) => sound::add(app, s, &n, i),
         _ => {}
     }
+    heard
 }
 
 fn arrow(p: &Painter, c: Pos2, open: bool, color: Color32) {

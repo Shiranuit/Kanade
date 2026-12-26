@@ -4,7 +4,7 @@ The **Browser** holds everything that can make or change sound. Double-click an 
 
 ## Without buying anything
 
-- **Ready-made sounds**: over 70 instruments and a dozen effects come with Kanade, from koto and choir to taiko and footsteps. Search by name, mood or use: `calm`, `battle`, `japanese`, `loop`. They are calculated, not recorded, so there is nothing to download and no licence to think about.
+- **Ready-made sounds**: over 70 instruments and a dozen effects come with Kanade, from koto and choir to taiko and footsteps. Click one to hear it. Search by name, mood or use: `calm`, `battle`, `japanese`, `loop`. They are calculated, not recorded, so there is nothing to download and no licence to think about.
 - **[The sound editor](sound-editor.md)**: change any of them, or build your own from boxes and wires.
 - **Kanade synth**: ready at once, with a panel that explains itself.
 - **SoundFonts** (`.sf2`): one file with many instruments. Free ones are easy to find.
