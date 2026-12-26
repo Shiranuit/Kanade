@@ -840,6 +840,30 @@ pub fn look(patch: &Patch, effect: bool, key: u8, held: f32, sample: impl FnMut(
 mod tests {
     use super::*;
 
+    /// Boxes that read what they wrote before, at every pitch, for so long that their memory begins again several times.
+    #[test]
+    fn every_pitch_can_be_played() {
+        for part in [
+            r#""part": "pipe", "hz": "hz", "breath": 0.8"#, r#""part": "pipe", "shape": "closed", "hz": "hz", "breath": 0.8"#, r#""part": "bow", "hz": "hz", "speed": 0.6"#,
+            r#""part": "string", "input": "time < 0.01", "hz": "hz * up(sin(time * 40) / 20)", "at": 0.05"#, r#""part": "delay", "input": "sin(time * 900)", "seconds": "1 / hz", "feedback": 0.6, "damping": 0.3, "longest": 0.04"#,
+        ] {
+            let p: Patch = serde_json::from_str(&format!(r#"{{ "parts": [{{ "name": "x", {part} }}], "out": "x", "voices": 8 }}"#)).unwrap();
+            for low in (12..=120).step_by(8) {
+                let play = |apart: bool| {
+                    let mut u = PatchUnit::new(&p, 48000.0, false, Scope::none(), |_| unreachable!()).unwrap();
+                    u.apart = apart;
+                    for i in 0..8 { u.event(i as usize * 5, Event::On { pitch: (low + i).min(127), velocity: 0.7, id: i as u32, bends: false }) }
+                    (0..80).flat_map(|b| {
+                        let (mut l, mut r) = ([0.0; 256], [0.0; 256]);
+                        u.process(&mut l, &mut r, &Context { rate: 48000.0, playing: true, bpm: 120.0, beat: 0.0, sample: b * 256, beats_per_bar: 4 });
+                        l
+                    }).collect::<Vec<f32>>()
+                };
+                assert!(play(true) == play(false), "{part} from {low}");
+            }
+        }
+    }
+
     /// Whether the processor works out eight numbers at once or not, a song sounds the same.
     #[test]
     fn every_processor_plays_the_same() {

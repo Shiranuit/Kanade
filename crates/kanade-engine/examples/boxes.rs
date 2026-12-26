@@ -138,13 +138,15 @@ fn main() {
         for p in list {
             // `hair` is by how much the first note is struck harder.
             let sound = |hair: f32| {
-                // Two notes, a slide, a softer moment, a third note, and all of them let go.
+                // Two notes, a slide, a softer moment, a third note, two very high ones, and all of them let go.
                 let mut now: Vec<f32> = vec![];
                 run(&mut unit(&p, effect), 400, |u, b| match b {
                     0 => u.event(0, on(60, 0.8 + hair, 1)),
                     40 => u.event(17, on(67, 0.4, 2)),
                     90 => u.event(0, Event::Bend { id: 1, by: 2.0, gain: 0.5 }),
                     140 => u.event(100, on(43, 1.0, 3)),
+                    180 => u.event(9, on(86, 0.8, 4)),
+                    200 => u.event(0, on(101, 0.6, 5)),
                     260 => u.event(5, Event::AllOff),
                     _ => {}
                 }, |l, r| { now.extend(l); now.extend(r) });

@@ -1,7 +1,7 @@
 //! How much Kanade can play live, at 48 kHz: ever more tracks on ever more cores, asked for a piece of sound every 10 ms
 //! as a sound card does. With `speed song.kanade 1 4` a song instead, from beginning to end and as fast as it can.
 //! `speed 32 1 4` plays
-//! 32 tracks on one core, and then on 4. `boxes` tells it for each sound by itself.
+//! 32 tracks on one core, and then on 4; with `live` at the end through the sound card (muted when KANADE_SILENT is set). `boxes` tells it for each sound by itself.
 use kanade_core::{*, extension};
 use kanade_engine::*;
 use std::time::{Duration, Instant};
@@ -76,6 +76,16 @@ fn main() -> Result<()> {
     for f in ["keys", "plucks", "strings", "winds", "voices", "bells", "pads", "leads", "basses", "drums"] { sounds.extend(serde_json::from_str::<Vec<Patch>>(&std::fs::read_to_string(root.join(format!("library/{f}.json")))?).map_err(|e| Error(e.to_string()))?) }
     if let Some(tracks) = tracks {
         let p = many(&sounds, tracks)?;
+        if std::env::args().any(|a| a == "live") {
+            for cores in cores {
+                let mut q = Player::open(Box::new(NoPlugins), &Wanted { cores, ..Default::default() })?;
+                q.update(&p, None);
+                q.play();
+                let load: Vec<f32> = (0..15).map(|_| { std::thread::sleep(Duration::from_millis(200)); q.shared.load.load(std::sync::atomic::Ordering::Relaxed) as f32 / 10.0 }).collect();
+                println!("{tracks} tracks on {}, {} Hz, {cores} cores: load {load:?} %, now at beat {:.2}", q.device, q.rate, q.beat(&p));
+            }
+            return Ok(());
+        }
         for cores in cores { say(&format!("{tracks} tracks, {} notes, {cores} cores", tracks * 4), play(&p, cores, 2.0, true)) }
         return Ok(());
     }

@@ -32,7 +32,8 @@ pub(crate) fn read_row(data: &[f32], at: usize, back: &[f32], out: &mut [f32]) {
     }
     for i in 0..n {
         let k = back[i] as usize;
-        let g = |j: usize| { let x = at + i + len - j; data[if x >= len { x - len } else { x }] };
+        // The row itself may go round, and what is read lies up to a whole round before it.
+        let g = |j: usize| { let x = at + i + len - j; data[if x >= 2 * len { x - 2 * len } else if x >= len { x - len } else { x }] };
         out[i] = cubic(g(k - 1), g(k), g(k + 1), g(k + 2), back[i] - k as f32);
     }
 }
