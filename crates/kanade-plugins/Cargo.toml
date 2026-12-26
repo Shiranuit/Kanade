@@ -9,9 +9,15 @@ license.workspace = true
 name = "kanade-plugin"
 path = "src/bin/kanade-plugin.rs"
 
+# A small VST2 plugin for the tests.
+[[example]]
+name = "tiny_vst2"
+crate-type = ["cdylib"]
+
 [dependencies]
 kanade-core = { path = "../kanade-core" }
 kanade-engine = { path = "../kanade-engine" }
+kanade-vst2 = { path = "../kanade-vst2" }
 kanade-vst3 = { path = "../kanade-vst3" }
 base64 = "0.22"
 serde = { version = "1", features = ["derive"] }

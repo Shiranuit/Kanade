@@ -1,0 +1,13 @@
+[package]
+name = "kanade-vst2"
+description = "Loads and runs older VST2 plugins for Kanade"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+kanade-vst3 = { path = "../kanade-vst3" }
+libloading = "0.8"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Registry"] }

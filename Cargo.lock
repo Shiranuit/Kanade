@@ -1459,6 +1459,7 @@ dependencies = [
  "base64 0.22.1",
  "kanade-core",
  "kanade-engine",
+ "kanade-vst2",
  "kanade-vst3",
  "serde",
  "serde_json",
@@ -1481,6 +1482,15 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "kanade-vst2"
+version = "0.1.0"
+dependencies = [
+ "kanade-vst3",
+ "libloading",
  "windows-sys 0.61.2",
 ]
 

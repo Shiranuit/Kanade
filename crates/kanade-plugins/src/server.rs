@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use kanade_core::PluginBlob;
 use kanade_engine::{BLOCK, Event};
-use kanade_vst3::{Module, Plugin, PluginState, Processor, Transport, editor};
+use kanade_vst3::{PluginState, Transport, editor};
 use serde_json::{Value, json};
 use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
 use windows_sys::Win32::System::Console::{GetStdHandle, STD_OUTPUT_HANDLE, SetStdHandle};
@@ -17,7 +17,8 @@ use windows_sys::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SEM
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL, TerminateProcess};
 use windows_sys::Win32::UI::WindowsAndMessaging::{MsgWaitForMultipleObjects, PostThreadMessageW, QS_ALLINPUT, WM_NULL};
 
-use crate::protocol::{Ask, Opened, ParamInfo, Request, Say, hex};
+use crate::hosted::{Plugin, Processor};
+use crate::protocol::{Ask, ParamInfo, Request, Say};
 use crate::shared::Link;
 
 /// Ends at once. Some plugins crash while cleaning up, and nothing here needs cleaning.
@@ -100,6 +101,7 @@ pub fn run(name: &str) -> ! {
             end()
         }
         if let Some(r) = &mut running {
+            if let Some(e) = &r.editor { e.idle() }
             if r.editor.as_ref().is_some_and(|e| e.is_closed()) {
                 r.editor = None;
                 say(Say::WindowClosed);
@@ -108,10 +110,10 @@ pub fn run(name: &str) -> ! {
                 r.size = size;
                 say(Say::Size { width: size.0, height: size.1 });
             }
-            let feedback = std::mem::take(&mut *r.plugin.handler.feedback.lock().unwrap_or_else(|e| e.into_inner()));
+            let feedback = r.plugin.feedback();
             if !feedback.edits.is_empty() {
                 r.touched = true;
-                if let Ok(mut s) = r.sound.lock() {
+                if r.plugin.is_split() && let Ok(mut s) = r.sound.lock() {
                     // The window only moves knobs; the sound follows when told.
                     feedback.edits.iter().for_each(|(id, v)| { if let Some(s) = s.as_mut() { s.set_param(0, *id, *v) } });
                 }
@@ -137,14 +139,11 @@ pub fn run(name: &str) -> ! {
 
 fn answer(running: &mut Option<Running>, ask: Ask, link: &Arc<Link>) -> Result<Value, String> {
     if let Ask::Open { path, class, rate, offline, state } = ask {
-        let module = Module::load(&path).map_err(|e| e.0)?;
-        let classes = module.classes();
-        let info = classes.iter().find(|c| hex(&c.id) == class).or(classes.first().filter(|_| class.is_empty())).ok_or("This file does not contain that plugin")?;
-        let mut plugin = Plugin::new(&module, info).map_err(|e| e.0)?;
-        let mut processor = plugin.activate(rate as f64, BLOCK, offline).map_err(|e| e.0)?;
+        let mut plugin = Plugin::open(&path, &class)?;
+        let mut processor = plugin.activate(rate as f64, BLOCK, offline)?;
         let blob = PluginBlob::from(state);
         if !blob.component.is_empty() {
-            plugin.set_state(&PluginState { component: blob.component, controller: blob.controller }).map_err(|e| e.0)?;
+            plugin.set_state(&PluginState { component: blob.component, controller: blob.controller })?;
         }
         // Many plugins finish loading only once they are asked for sound.
         let still = Transport { playing: false, tempo: 120.0, beat: 0.0, sample: 0, beats_per_bar: 4 };
@@ -152,7 +151,7 @@ fn answer(running: &mut Option<Running>, ask: Ask, link: &Arc<Link>) -> Result<V
             processor.process(&mut [0.0; BLOCK], &mut [0.0; BLOCK], &still);
             editor::pump();
         }
-        let opened = Opened { name: info.name.clone(), vendor: info.vendor.clone(), version: info.version.clone(), class: hex(&info.id), instrument: info.instrument, latency: plugin.latency() };
+        let opened = plugin.opened();
         let sound = Arc::new(Mutex::new(Some(processor)));
         let blocks = Arc::new(AtomicU64::new(0));
         let (shared, link, count) = (sound.clone(), link.clone(), blocks.clone());
@@ -164,7 +163,7 @@ fn answer(running: &mut Option<Running>, ask: Ask, link: &Arc<Link>) -> Result<V
             }
             make_sound(&link, &shared, &count, wheel)
         });
-        plugin.handler.feedback.lock().map(|mut f| *f = Default::default()).ok();
+        plugin.feedback();
         *running = Some(Running { editor: None, size: (0, 0), plugin, sound, blocks, touched: false, rate, offline });
         return Ok(json!(opened));
     }
@@ -189,7 +188,9 @@ fn answer(running: &mut Option<Running>, ask: Ask, link: &Arc<Link>) -> Result<V
         }
         Ask::Restore { state } => {
             let b = PluginBlob::from(state);
-            r.plugin.set_state(&PluginState { component: b.component, controller: b.controller }).map_err(|e| e.0)?;
+            // A VST2 plugin must not play while its settings are exchanged.
+            let _quiet = (!r.plugin.is_split()).then(|| r.sound.lock().unwrap_or_else(|e| e.into_inner()));
+            r.plugin.set_state(&PluginState { component: b.component, controller: b.controller })?;
             Ok(Value::Null)
         }
         Ask::Params => {
@@ -209,7 +210,7 @@ fn answer(running: &mut Option<Running>, ask: Ask, link: &Arc<Link>) -> Result<V
         Ask::Set { id, value } => {
             r.touched = true;
             r.plugin.set_param(id, value);
-            if let Some(s) = r.sound.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            if r.plugin.is_split() && let Some(s) = r.sound.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
                 s.set_param(0, id, value);
             }
             Ok(json!(r.plugin.param(id).map(|p| p.1)))
@@ -220,7 +221,7 @@ fn answer(running: &mut Option<Running>, ask: Ask, link: &Arc<Link>) -> Result<V
                 _ => {
                     // The old one must be gone first: a plugin has only one interface.
                     r.editor = None;
-                    r.editor = Some(editor::Editor::open(&r.plugin, &title, 0).map_err(|e| e.0)?);
+                    r.editor = Some(editor::Editor::open(r.plugin.face()?, &title, 0).map_err(|e| e.0)?);
                 }
             }
             Ok(json!(r.editor.as_ref().map(|e| e.window())))
@@ -236,7 +237,7 @@ fn answer(running: &mut Option<Running>, ask: Ask, link: &Arc<Link>) -> Result<V
                     if e.as_ref().is_none_or(|e| e.parent() != parent) {
                         r.editor = None;
                         r.size = (0, 0);
-                        r.editor = Some(editor::Editor::open(&r.plugin, "", parent).map_err(|e| e.0)?);
+                        r.editor = Some(editor::Editor::open(r.plugin.face()?, "", parent).map_err(|e| e.0)?);
                     }
                     if let Some(e) = &r.editor { e.place(area, scroll) }
                 }

@@ -621,7 +621,7 @@ fn begin(app: &mut App, ui: &mut Ui, area: Rect, s: &Shown) {
     let c = area.center() - vec2(0.0, 26.0);
     label(&p, "Begin with a sound", c - vec2(0.0, 56.0), Align2::CENTER_CENTER, 18.0, true, t.text, area.width());
     label(&p, "1  Choose a sound      2  Write notes      3  Press Space to hear it", c - vec2(0.0, 28.0), Align2::CENTER_CENTER, 12.5, false, t.dim, area.width());
-    let cards = [("Kanade synth", "Ready at once"), ("Plugin", "Your VST3 instruments"), ("SoundFont", "A file of instruments"), ("Drums", "From sound files"), ("Sound file", "Cut and arrange it"), ("Record", "From your microphone")];
+    let cards = [("Kanade synth", "Ready at once"), ("Plugin", "Your VST instruments"), ("SoundFont", "A file of instruments"), ("Drums", "From sound files"), ("Sound file", "Cut and arrange it"), ("Record", "From your microphone")];
     let across = ((area.width() - 20.0) / 158.0).floor().clamp(1.0, 6.0) as usize;
     let across = if across < 6 { across.min(3) } else { 6 };
     for (i, (name, about)) in cards.into_iter().enumerate() {

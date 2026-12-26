@@ -15,7 +15,7 @@ A music studio that people and AI assistants can use together. *Kanade* (奏で)
 - **Notes that sing.** Notes can slide into each other, fall away and have vibrato, in every instrument. Whole patterns swell and fade, also within held notes.
 - **What a sound is like.** Kanade tries an instrument and says what a listener would notice: out of tune, uneven, late, wavering. It can put recordings right.
 - **Balance.** Kanade listens to each track on its own. Then pull each to where you want it, louder or softer, nearer or further away. A table shows how the song moves from section to section.
-- **Sounds.** A built-in synth, SoundFonts, folders of recordings, drum kits and VST3 plugins. Plugins are sorted by kind and show their interface inside Kanade. Each runs in a process of its own, so a crash does not take your song with it. Any single sound can become an instrument: its note is recognized.
+- **Sounds.** A built-in synth, SoundFonts, folders of recordings, drum kits, and VST3 and VST2 plugins. Plugins are sorted by kind and show their interface inside Kanade. Each runs in a process of its own, so a crash does not take your song with it. Any single sound can become an instrument: its note is recognized.
 - **Recording.** From a microphone or from what the computer plays, alone or in time with the song.
 - **Layers, scenes and sections.** Tracks form layers that can play together or alone. A scene remembers which of them are heard and how loud. Sections can loop, lead on, or be played in another order. All of it can be exported ready for a game engine.
 - **Alternatives and versions.** Keep a version before trying something. Give one place several alternatives and listen to each. If you like, assistants change nothing directly, but make proposals that you accept part by part.
@@ -59,13 +59,14 @@ claude mcp add --scope user kanade -- "C:/path/to/kanade.exe" mcp
 | `kanade-core` | Songs, undo history, music theory, MIDI and `.kanade` files |
 | `kanade-engine` | Instruments, effects and mixer, played live or written to memory |
 | `kanade-vst3` | Loads VST3 plugins, plays them, saves their settings and opens their windows |
+| `kanade-vst2` | The same for older VST2 plugins (64-bit .dll) |
 | `kanade-plugins` | Runs each plugin in its own process and joins it to the engine |
 | `kanade-export` | Sound files, loudness, spectrum pictures |
 | `kanade-studio` | Everything above for several songs at once, and the MCP server |
 | `kanade-app` | The window |
 
-To try a single plugin: `cargo run --example probe -- "C:/Program Files/Common Files/VST3/YourPlugin.vst3" --window 10`
+To try a single plugin: `cargo run -p kanade-vst3 --example probe -- "C:/Program Files/Common Files/VST3/YourPlugin.vst3" --window 10`, or for VST2 `cargo run -p kanade-vst2 --example probe -- "C:/Program Files/VstPlugins/YourPlugin.dll" --window 10`
 
 ## Licence
 
-MIT or Apache-2.0, at your choice. VST is a registered trademark of Steinberg Media Technologies GmbH.
+MIT or Apache-2.0, at your choice. VST is a registered trademark of Steinberg Media Technologies GmbH. The VST2 part was written from publicly known facts about the interface and contains nothing from Steinberg's kit.

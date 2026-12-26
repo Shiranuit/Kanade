@@ -111,7 +111,7 @@ pub fn choices(app: &mut App, ui: &mut Ui, s: &Shown, onto: Option<Id>) {
 pub fn plugins(app: &mut App, ui: &mut Ui, s: &Shown, onto: Option<Id>) {
     ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
         let list = app.browser.plugins();
-        if !list.iter().any(|x| x.instrument != Some(false)) { ui.label("No VST3 instruments were found"); }
+        if !list.iter().any(|x| x.instrument != Some(false)) { ui.label("No plugin instruments were found"); }
         for x in list.iter().filter(|x| x.instrument != Some(false)) {
             if ui.button(&x.name).clicked() { give(app, s, &x.name, plugin(&x.name, &x.path), onto) }
         }

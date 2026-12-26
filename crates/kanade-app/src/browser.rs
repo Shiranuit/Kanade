@@ -123,8 +123,8 @@ pub fn show(app: &mut App, ui: &mut Ui, r: Rect, s: Option<&Shown>) {
         plugins(app, ui, &all, |x| x.instrument != Some(true), &hit, searching, s);
         let more = line(ui, 0, "+ Add plugins...", None, None, false);
         Popup::menu(&more).width(300.0).close_behavior(PopupCloseBehavior::CloseOnClickOutside).show(|ui| ui.with_layout(Layout::top_down(Align::LEFT), |ui| {
-            ui.label("Install a VST3 plugin with its own installer, then press \"Look again\". Kanade finds it by itself.");
-            ui.label("VST2 plugins (.dll) do not work here.");
+            ui.label("Install a plugin with its own installer, then press \"Look again\". Kanade finds it by itself.");
+            ui.label("VST3 and 64-bit VST2 plugins (.dll) work here. A .dll may lie in a folder of its own: choose that below.");
             if ui.button("Look again").clicked() {
                 app.browser.library = None;
                 app.toast("Looked for plugins", false);

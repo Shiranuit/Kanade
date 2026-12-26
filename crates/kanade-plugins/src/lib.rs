@@ -4,6 +4,8 @@
 //! parameters) is sent as lines of JSON through the process's standard input and output.
 
 mod client;
+#[cfg(windows)]
+mod hosted;
 pub mod protocol;
 #[cfg(windows)]
 pub mod server;
@@ -16,12 +18,10 @@ pub use protocol::ParamInfo;
 mod sorts;
 pub use sorts::{Found, library};
 
-/// Installed VST3 plugins by name, without loading any.
+/// Installed plugins by name, without loading any.
 pub fn installed() -> Vec<(String, std::path::PathBuf)> {
-    use kanade_vst3::scan;
-    let mut out: Vec<_> = scan::standard_folders()
-        .iter()
-        .flat_map(|f| scan::find(f))
+    let mut out: Vec<_> = sorts::everywhere(&[])
+        .into_iter()
         .map(|p| (p.file_stem().unwrap_or_default().to_string_lossy().into_owned(), p))
         .collect();
     out.sort_by_key(|x| x.0.to_lowercase());

@@ -50,7 +50,7 @@ fn main() -> Result<()> {
     #[cfg(windows)]
     if let Some(i) = args.iter().position(|a| a == "--window") {
         let seconds: u64 = args[i + 1].parse().unwrap();
-        let editor = editor::Editor::open(&plugin, &plugin.info.name, 0)?;
+        let editor = editor::Editor::open(plugin.face()?, &plugin.info.name, 0)?;
         println!("{:5.2}s window open {:?} handle {}", t.elapsed().as_secs_f32(), editor.size(), editor.window());
         let end = Instant::now() + Duration::from_secs(seconds);
         while Instant::now() < end && editor::pump() && !editor.is_closed() {

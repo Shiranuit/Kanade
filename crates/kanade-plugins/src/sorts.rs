@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use kanade_vst2::scan as older;
 use kanade_vst3::scan;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -18,10 +19,7 @@ pub struct Found {
 /// Installed plugins, also from folders of the user's own, by name.
 pub fn library(more: &[PathBuf]) -> Vec<Found> {
     let known = from_fl_studio();
-    let mut paths: Vec<PathBuf> = scan::standard_folders().iter().chain(more).flat_map(|f| scan::find(f)).collect();
-    paths.sort();
-    paths.dedup();
-    let mut out: Vec<Found> = paths
+    let mut out: Vec<Found> = everywhere(more)
         .into_iter()
         .map(|path| {
             let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
@@ -32,6 +30,17 @@ pub fn library(more: &[PathBuf]) -> Vec<Found> {
         .collect();
     out.sort_by_key(|x| x.name.to_lowercase());
     out
+}
+
+/// The files of all plugins. One that is there as VST3 and as VST2 is given only as VST3.
+pub(crate) fn everywhere(more: &[PathBuf]) -> Vec<PathBuf> {
+    let mut paths: Vec<PathBuf> = scan::standard_folders().iter().chain(more).flat_map(|f| scan::find(f)).collect();
+    let name = |p: &Path| p.file_stem().unwrap_or_default().to_string_lossy().to_lowercase().replace([' ', '_'], "").trim_end_matches("x64").to_owned();
+    let newer: std::collections::HashSet<String> = paths.iter().map(|p| name(p)).collect();
+    paths.extend(older::standard_folders().iter().chain(more).flat_map(|f| older::find(f)).filter(|p| !newer.contains(&name(p))));
+    paths.sort();
+    paths.dedup();
+    paths
 }
 
 fn plain(p: &Path) -> String {
@@ -86,7 +95,7 @@ fn documents() -> Option<PathBuf> {
 /// `kind` is the plugin's own description, such as "Fx|Reverb". Many only say "Fx"; then the name helps.
 fn sort(name: &str, kind: &str) -> (Option<bool>, &'static str) {
     let said = kind.to_lowercase();
-    let instrument = if said.contains("instrument") { Some(true) } else if said.contains("fx") { Some(false) } else { None };
+    let instrument = if said.contains("instrument") { Some(true) } else if said.contains("fx") { Some(false) } else { name.to_lowercase().contains("vsti").then_some(true) };
     if instrument != Some(false) {
         let group = [("drum", "Drums"), ("sampler", "Samplers"), ("piano", "Pianos"), ("synth", "Synths")].iter().find(|x| said.contains(x.0)).map(|x| x.1);
         let n = name.to_lowercase();
@@ -127,5 +136,6 @@ mod tests {
         assert_eq!(sort("Thing", "Fx|Reverb"), (Some(false), "Reverb and delay"));
         assert_eq!(sort("Thing", "Fx"), (Some(false), "Other effects"));
         assert_eq!(sort("Thing", ""), (None, "Not sorted"));
+        assert_eq!(sort("Thing VSTi", ""), (Some(true), "Other instruments"));
     }
 }

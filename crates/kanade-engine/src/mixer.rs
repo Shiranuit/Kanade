@@ -320,6 +320,9 @@ impl Mixer {
         for c in &mut plan.channels {
             let Some(Some(unit)) = self.units.get_mut(c.unit) else { continue };
             let [l, r] = &mut self.scratch;
+            // Some instruments listen too, and must not hear what another one just played.
+            l[..n].fill(0.0);
+            r[..n].fill(0.0);
             unit.process(&mut l[..n], &mut r[..n], &context);
             if let Some(out) = self.buffers.get_mut(c.track) {
                 mix(&self.scratch, out, n, &mut c.now, c.target, &mut c.delay);

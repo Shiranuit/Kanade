@@ -159,7 +159,7 @@ fn finite(values: &[Option<f64>]) -> Result<()> {
 fn plugin_named(s: &Studio, name: &str) -> Result<PluginRef> {
     let list: Vec<(String, PathBuf)> = kanade_plugins::library(&s.settings.get().plugin_folders).into_iter().map(|x| (x.name, x.path)).collect();
     let path = Path::new(name);
-    let hit = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("vst3")) && path.exists() {
+    let hit = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("vst3") || e.eq_ignore_ascii_case("dll")) && path.exists() {
         Some((path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), path.to_owned()))
     } else {
         let simple = |s: &str| s.to_lowercase().replace(' ', "");
@@ -1180,7 +1180,7 @@ pub struct Preferences {
     /// Folders with sounds to show in the browser.
     pub add_sound_folder: Option<PathBuf>,
     pub remove_sound_folder: Option<PathBuf>,
-    /// Further folders with VST3 plugins.
+    /// Further folders with VST3 or VST2 plugins.
     pub add_plugin_folder: Option<PathBuf>,
     pub remove_plugin_folder: Option<PathBuf>,
     /// How many processor cores exports and other heavy work may use together. 0 leaves it to Kanade.
@@ -2833,7 +2833,7 @@ impl Server {
         .await
     }
 
-    #[tool(description = "Installed VST3 plugins by kind", annotations(read_only_hint = true))]
+    #[tool(description = "Installed VST3 and VST2 plugins by kind. A plugin there as both is used as VST3, unless its .dll is given as a full path", annotations(read_only_hint = true))]
     async fn plugins_list(&self, Parameters(a): Parameters<Search>, call: Call) -> Out {
         self.run(call, move |s, _| {
             let find = a.search.unwrap_or_default().to_lowercase();

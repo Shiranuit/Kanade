@@ -12,6 +12,68 @@ use windows_sys::Win32::UI::WindowsAndMessaging::*;
 
 use crate::{Plugin, Result, fail};
 
+/// What a plugin shows, whatever kind of plugin it is.
+pub trait Face {
+    fn resizable(&self) -> bool { false }
+    fn size(&self) -> Option<(i32, i32)>;
+    /// Draws itself into this window from now on.
+    fn attach(&self, window: isize) -> Result<()>;
+    fn resized(&self, _width: i32, _height: i32) {}
+    /// Called often while it is open. Gives the size it wants from now on, if that is new.
+    fn idle(&self) -> Option<(i32, i32)> { None }
+    fn detach(&self);
+}
+
+struct View {
+    view: ComPtr<IPlugView>,
+    frame: ComWrapper<Frame>,
+    name: String,
+}
+
+impl Face for View {
+    fn resizable(&self) -> bool {
+        unsafe { self.view.canResize() == kResultOk }
+    }
+    fn size(&self) -> Option<(i32, i32)> {
+        unsafe {
+            let mut size: ViewRect = std::mem::zeroed();
+            (self.view.getSize(&mut size) == kResultOk && size.right > size.left).then_some((size.right - size.left, size.bottom - size.top))
+        }
+    }
+    fn attach(&self, window: isize) -> Result<()> {
+        self.frame.window.set(window as HWND);
+        unsafe {
+            if let Some(f) = self.frame.to_com_ptr::<IPlugFrame>() { self.view.setFrame(f.as_ptr()); }
+            if self.view.attached(window as *mut _, c"HWND".as_ptr()) != kResultOk {
+                self.view.setFrame(std::ptr::null_mut());
+                return fail(format!("{} could not open its window", self.name));
+            }
+        }
+        Ok(())
+    }
+    fn resized(&self, width: i32, height: i32) {
+        let mut size = ViewRect { left: 0, top: 0, right: width, bottom: height };
+        unsafe { self.view.onSize(&mut size) };
+    }
+    fn detach(&self) {
+        unsafe {
+            self.view.setFrame(std::ptr::null_mut());
+            self.view.removed();
+        }
+    }
+}
+
+impl Plugin {
+    /// Its interface, ready for a window.
+    pub fn face(&self) -> Result<Box<dyn Face>> {
+        let Some(view) = self.create_view() else { return fail(format!("{} has no window", self.info.name)) };
+        if unsafe { view.isPlatformTypeSupported(c"HWND".as_ptr()) } != kResultOk {
+            return fail(format!("{} has no Windows interface", self.info.name));
+        }
+        Ok(Box::new(View { view, frame: ComWrapper::new(Frame { window: Cell::new(std::ptr::null_mut()) }), name: self.info.name.clone() }))
+    }
+}
+
 struct Frame {
     window: Cell<HWND>,
 }
@@ -35,7 +97,7 @@ impl IPlugFrameTrait for Frame {
 }
 
 struct Shared {
-    view: ComPtr<IPlugView>,
+    face: Box<dyn Face>,
     closed: Cell<bool>,
 }
 
@@ -46,7 +108,6 @@ pub struct Editor {
     holder: HWND,
     parent: HWND,
     shared: Rc<Shared>,
-    _frame: ComWrapper<Frame>,
 }
 
 fn wide(text: &str) -> Vec<u16> {
@@ -78,10 +139,7 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: 
             WM_SIZE if !shared.is_null() && w != SIZE_MINIMIZED as usize => {
                 let mut r = RECT { left: 0, top: 0, right: 0, bottom: 0 };
                 GetClientRect(window, &mut r);
-                if (*shared).view.canResize() == kResultOk {
-                    let mut size = ViewRect { left: 0, top: 0, right: r.right, bottom: r.bottom };
-                    (*shared).view.onSize(&mut size);
-                }
+                if (*shared).face.resizable() { (*shared).face.resized(r.right, r.bottom) }
                 0
             }
             _ => DefWindowProcW(window, message, w, l),
@@ -91,7 +149,7 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, w: WPARAM, l: 
 
 impl Editor {
     /// In a window of its own, or inside `parent` when that is not 0. Then it stays hidden until `place`.
-    pub fn open(plugin: &Plugin, title: &str, parent: isize) -> Result<Self> {
+    pub fn open(face: Box<dyn Face>, title: &str, parent: isize) -> Result<Self> {
         let parent = parent as HWND;
         static REGISTER: Once = Once::new();
         let class = wide("KanadePluginWindow");
@@ -112,12 +170,7 @@ impl Editor {
                 };
                 RegisterClassW(&c);
             });
-            let Some(view) = plugin.create_view() else { return fail(format!("{} has no window", plugin.info.name)) };
-            let kind = c"HWND".as_ptr();
-            if view.isPlatformTypeSupported(kind) != kResultOk {
-                return fail(format!("{} has no Windows interface", plugin.info.name));
-            }
-            let resizable = view.canResize() == kResultOk;
+            let resizable = face.resizable();
             let holder = if parent.is_null() { std::ptr::null_mut() } else {
                 CreateWindowExW(0, class.as_ptr(), std::ptr::null(), WS_CHILD | WS_CLIPCHILDREN | WS_CLIPSIBLINGS, 0, 0, 10, 10, parent, std::ptr::null_mut(), instance, std::ptr::null())
             };
@@ -132,28 +185,24 @@ impl Editor {
                 DestroyWindow(holder);
                 return fail("Windows could not create the plugin's window");
             }
-            let frame = ComWrapper::new(Frame { window: Cell::new(window) });
-            if let Some(f) = frame.to_com_ptr::<IPlugFrame>() {
-                view.setFrame(f.as_ptr());
-            }
-            let mut size: ViewRect = std::mem::zeroed();
-            if view.getSize(&mut size) == kResultOk && size.right > size.left {
-                fit(window, size.right - size.left, size.bottom - size.top);
-            }
-            if view.attached(window, kind) != kResultOk {
-                view.setFrame(std::ptr::null_mut());
+            if let Some((w, h)) = face.size() { fit(window, w, h) }
+            if let Err(e) = face.attach(window as isize) {
                 DestroyWindow(window);
                 DestroyWindow(holder);
-                return fail(format!("{} could not open its window", plugin.info.name));
+                return Err(e);
             }
-            if view.getSize(&mut size) == kResultOk && size.right > size.left {
-                fit(window, size.right - size.left, size.bottom - size.top);
-            }
-            let shared = Rc::new(Shared { view, closed: Cell::new(false) });
+            // Some only know it once they are there.
+            if let Some((w, h)) = face.size() { fit(window, w, h) }
+            let shared = Rc::new(Shared { face, closed: Cell::new(false) });
             SetWindowLongPtrW(window, GWLP_USERDATA, Rc::as_ptr(&shared) as isize);
             if holder.is_null() { ShowWindow(window, SW_SHOWNORMAL); }
-            Ok(Self { window, holder, parent, shared, _frame: frame })
+            Ok(Self { window, holder, parent, shared })
         }
+    }
+
+    /// To be called often.
+    pub fn idle(&self) {
+        if let Some((w, h)) = self.shared.face.idle() { unsafe { fit(self.window, w, h) } }
     }
 
     pub fn is_closed(&self) -> bool {
@@ -196,8 +245,7 @@ impl Drop for Editor {
     fn drop(&mut self) {
         unsafe {
             SetWindowLongPtrW(self.window, GWLP_USERDATA, 0);
-            self.shared.view.setFrame(std::ptr::null_mut());
-            self.shared.view.removed();
+            self.shared.face.detach();
             DestroyWindow(self.window);
             if !self.holder.is_null() { DestroyWindow(self.holder); }
         }
