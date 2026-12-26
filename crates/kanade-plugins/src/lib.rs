@@ -4,6 +4,7 @@
 //! parameters) is sent as lines of JSON through the process's standard input and output.
 
 mod client;
+pub mod fl;
 #[cfg(windows)]
 mod hosted;
 pub mod protocol;
@@ -16,7 +17,7 @@ pub use client::{Plugins, Remote, processes};
 pub use protocol::ParamInfo;
 
 mod sorts;
-pub use sorts::{Found, library};
+pub use sorts::{FL_STUDIO, Found, library};
 
 /// Installed plugins by name, without loading any.
 pub fn installed() -> Vec<(String, std::path::PathBuf)> {

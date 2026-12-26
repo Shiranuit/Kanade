@@ -186,9 +186,48 @@ fn plugins(app: &mut App, ui: &mut Ui, all: &[Found], want: impl Fn(&Found) -> b
         if !group(app, ui, g, inside.len(), searching) { continue; }
         // Searching for "reverb" also finds those that only their group calls one.
         for x in inside.into_iter().filter(|x| hit(&format!("{} {g}", x.name))) {
-            let gift = if x.instrument == Some(false) { Gift::Effect(x.name.clone(), EffectKind::Plugin(sound::plugin_ref(&x.name, &x.path))) } else { Gift::New(x.name.clone(), sound::plugin(&x.name, &x.path)) };
-            offer(app, ui, if searching { 0 } else { 1 }, &x.name, Color32::from_rgb(104, 168, 232), gift, s);
+            if !x.sounds.is_empty() && !searching { sounds(app, ui, x, s); continue }
+            let gift = if x.instrument == Some(false) { Gift::Effect(x.name.clone(), EffectKind::Plugin(x.plugin())) } else { Gift::New(x.name.clone(), Instrument::Plugin(x.plugin())) };
+            offer(app, ui, if searching { 0 } else { 1 }, &x.name, PLUGIN, gift, s);
         }
+        if !searching { continue }
+        // Ready-made sounds, as many as one would look through.
+        let found = all.iter().filter(|x| x.group == g && want(x)).flat_map(|x| x.sounds.iter().map(move |n| (x, n))).filter(|(x, n)| hit(&format!("{} {}", x.name, n.0)));
+        for (x, n) in found.take(100) { ready(app, ui, 1, x, n, &format!("{}: {}", x.name, n.0), s) }
+    }
+}
+
+const PLUGIN: Color32 = Color32::from_rgb(104, 168, 232);
+
+/// An instrument with its ready-made sounds, in their folders.
+fn sounds(app: &mut App, ui: &mut Ui, x: &Found, s: &Shown) {
+    let place = Path::new("ready-made").join(&x.name);
+    if !fold(app, ui, 1, &x.name, &place) { return }
+    offer(app, ui, 2, "As it comes", PLUGIN, Gift::New(x.name.clone(), Instrument::Plugin(x.plugin())), s);
+    let mut last = "";
+    for n in x.sounds.iter() {
+        let Some((f, own)) = n.0.split_once('/') else { ready(app, ui, 2, x, n, &n.0, s); continue };
+        let inside = place.join(f);
+        // They are sorted, so those of a folder follow each other.
+        if f != last { fold(app, ui, 2, f, &inside); last = f; }
+        if app.browser.open.contains(&inside) { ready(app, ui, 3, x, n, own, s) }
+    }
+}
+fn fold(app: &mut App, ui: &mut Ui, depth: usize, name: &str, place: &Path) -> bool {
+    let open = app.browser.open.contains(place);
+    if line(ui, depth, name, None, Some(open), false).clicked() && !app.browser.open.remove(place) { app.browser.open.insert(place.to_owned()); }
+    open
+}
+/// One ready-made sound. Its file is read only when it is wanted.
+fn ready(app: &mut App, ui: &mut Ui, depth: usize, x: &Found, n: &(String, PathBuf), text: &str, s: &Shown) {
+    let r = line(ui, depth, text, Some(PLUGIN), None, false).on_hover_text(format!("A sound of {}, which FL Studio plays unseen. Double-click to add a track with it. Dropped on a track, it takes the place of that track's sound", x.name));
+    let twice = r.double_clicked();
+    if !twice && !r.drag_started() { return }
+    let name = n.0.rsplit('/').next().unwrap_or_default().to_owned();
+    match x.with(n) {
+        Ok(p) if twice => sound::add(app, s, &name, Instrument::Plugin(p)),
+        Ok(p) => r.dnd_set_drag_payload(Gift::New(name, Instrument::Plugin(p))),
+        Err(e) => app.toast(e.0, true),
     }
 }
 

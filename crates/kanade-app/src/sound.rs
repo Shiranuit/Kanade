@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::*;
 use kanade_core::theory::note_name;
-use kanade_core::{Content, Envelope, Id, Instrument, MASTER, PluginRef, Project, Result, Source, Synth, Track, Wave, Zone};
+use kanade_core::{Content, Envelope, Id, Instrument, MASTER, Project, Result, Source, Synth, Track, Wave, Zone};
 use kanade_studio::mapping;
 
 use crate::files::FileDialog;
@@ -113,7 +113,7 @@ pub fn plugins(app: &mut App, ui: &mut Ui, s: &Shown, onto: Option<Id>) {
         let list = app.browser.plugins();
         if !list.iter().any(|x| x.instrument != Some(false)) { ui.label("No plugin instruments were found"); }
         for x in list.iter().filter(|x| x.instrument != Some(false)) {
-            if ui.button(&x.name).clicked() { give(app, s, &x.name, plugin(&x.name, &x.path), onto) }
+            if ui.button(&x.name).clicked() { give(app, s, &x.name, Instrument::Plugin(x.plugin()), onto) }
         }
     });
 }
@@ -130,12 +130,6 @@ pub fn ask_drums(app: &mut App, onto: Option<Id>) {
     });
 }
 
-pub fn plugin_ref(name: &str, path: &Path) -> PluginRef {
-    PluginRef::new(path.to_owned(), "", name)
-}
-pub fn plugin(name: &str, path: &Path) -> Instrument {
-    Instrument::Plugin(plugin_ref(name, path))
-}
 pub fn add_font(app: &mut App, s: &Shown, path: PathBuf) {
     app.browser.read_font(&path);
     let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();

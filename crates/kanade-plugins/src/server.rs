@@ -1,8 +1,8 @@
 //! The plugin's process.
 
 use std::fs::File;
-use std::io::{BufRead, Write};
-use std::os::windows::io::FromRawHandle;
+use std::io::{BufRead, BufReader, Write};
+use std::os::windows::io::{BorrowedHandle, IntoRawHandle};
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
@@ -12,14 +12,20 @@ use kanade_engine::{BLOCK, Event};
 use kanade_vst3::{PluginState, Transport, editor};
 use serde_json::{Value, json};
 use windows_sys::Win32::Foundation::INVALID_HANDLE_VALUE;
-use windows_sys::Win32::System::Console::{GetStdHandle, STD_OUTPUT_HANDLE, SetStdHandle};
+use windows_sys::Win32::System::Console::{GetStdHandle, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle};
 use windows_sys::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode};
-use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentThread, GetCurrentThreadId, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL, TerminateProcess};
+use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetCurrentThread, GetCurrentThreadId, GetProcessIoCounters, IO_COUNTERS, SetThreadPriority, THREAD_PRIORITY_TIME_CRITICAL, TerminateProcess};
 use windows_sys::Win32::UI::WindowsAndMessaging::{MsgWaitForMultipleObjects, PostThreadMessageW, QS_ALLINPUT, WM_NULL};
 
 use crate::hosted::{Plugin, Processor};
 use crate::protocol::{Ask, ParamInfo, Request, Say};
 use crate::shared::Link;
+
+unsafe extern "C" {
+    fn _open_osfhandle(handle: isize, flags: i32) -> i32;
+    fn _get_osfhandle(number: i32) -> isize;
+    fn _dup2(from: i32, to: i32) -> i32;
+}
 
 /// Ends at once. Some plugins crash while cleaning up, and nothing here needs cleaning.
 fn end() -> ! {
@@ -42,18 +48,26 @@ struct Running {
 
 pub fn run(name: &str) -> ! {
     let Some(link) = Link::open(name) else { end() };
-    // Plugins like to print. Their text must not mix with ours, so they get another output.
-    let mut out = unsafe {
+    // Plugins like to print. Their text must not mix with ours, so they get another output. They get another
+    // input too: while we wait for a line, Windows stops everyone who only asks what the input is, and many
+    // libraries do so when they are loaded.
+    let (mut out, input) = unsafe {
         SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
-        let real = GetStdHandle(STD_OUTPUT_HANDLE);
-        if real.is_null() || real == INVALID_HANDLE_VALUE {
-            end()
-        }
-        if let Ok(nowhere) = File::options().write(true).open("NUL") {
-            use std::os::windows::io::IntoRawHandle;
-            SetStdHandle(STD_OUTPUT_HANDLE, nowhere.into_raw_handle());
-        }
-        File::from_raw_handle(real)
+        let ours = |which, number: i32| {
+            let real = GetStdHandle(which);
+            if real.is_null() || real == INVALID_HANDLE_VALUE {
+                end()
+            }
+            let Ok(ours) = BorrowedHandle::borrow_raw(real).try_clone_to_owned() else { end() };
+            if let Ok(nowhere) = File::options().read(true).write(true).open("NUL") {
+                // The C library has looked already, so it must be told as well. This lets go of the old one.
+                let new = _open_osfhandle(nowhere.into_raw_handle() as isize, 0);
+                _dup2(new, number);
+                SetStdHandle(which, _get_osfhandle(number) as _);
+            }
+            File::from(ours)
+        };
+        (ours(STD_OUTPUT_HANDLE, 1), ours(STD_INPUT_HANDLE, 0))
     };
     let mut say = move |s: Say| {
         let mut line = serde_json::to_string(&s).unwrap_or_default();
@@ -67,7 +81,7 @@ pub fn run(name: &str) -> ! {
     let main = unsafe { GetCurrentThreadId() };
     let (send, asks) = mpsc::channel::<Request>();
     std::thread::spawn(move || {
-        for line in std::io::stdin().lock().lines() {
+        for line in BufReader::new(input).lines() {
             let Ok(line) = line else { break };
             if let Ok(r) = serde_json::from_str(&line) {
                 let _ = send.send(r);
@@ -137,6 +151,13 @@ pub fn run(name: &str) -> ! {
     }
 }
 
+/// Bytes this process has read from files.
+fn read_so_far() -> u64 {
+    let mut c = IO_COUNTERS::default();
+    unsafe { GetProcessIoCounters(GetCurrentProcess(), &mut c) };
+    c.ReadTransferCount
+}
+
 fn answer(running: &mut Option<Running>, ask: Ask, link: &Arc<Link>) -> Result<Value, String> {
     if let Ask::Open { path, class, rate, offline, state } = ask {
         let mut plugin = Plugin::open(&path, &class)?;
@@ -150,6 +171,17 @@ fn answer(running: &mut Option<Running>, ask: Ask, link: &Arc<Link>) -> Result<V
         for _ in 0..8 {
             processor.process(&mut [0.0; BLOCK], &mut [0.0; BLOCK], &still);
             editor::pump();
+        }
+        // Some go on reading their recordings long after they say they are ready, and stay silent until then.
+        if plugin.loads_late() {
+            let (begin, mut last, mut quiet) = (Instant::now(), read_so_far(), Instant::now());
+            while quiet.elapsed() < Duration::from_millis(500) && begin.elapsed() < Duration::from_secs(10) {
+                processor.process(&mut [0.0; BLOCK], &mut [0.0; BLOCK], &still);
+                editor::pump();
+                std::thread::sleep(Duration::from_millis(5));
+                let now = read_so_far();
+                if now != last { (last, quiet) = (now, Instant::now()) }
+            }
         }
         let opened = plugin.opened();
         let sound = Arc::new(Mutex::new(Some(processor)));

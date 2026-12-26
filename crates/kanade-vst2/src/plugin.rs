@@ -485,7 +485,10 @@ impl Processor {
         unsafe {
             *self.raw.host.time.get() = Time { sample: t.sample as f64, sample_rate: rate, beat: t.beat, tempo: t.tempo, bar_start: (t.beat / bar).floor() * bar, beats_per_bar: t.beats_per_bar, beat_unit: 4, flags, ..Default::default() };
             if self.count > 0 {
-                for i in 0..self.count { self.events.list[i] = &raw mut self.midi[i] }
+                for i in 0..self.count {
+                    self.midi[i].offset = self.midi[i].offset.min(n as i32 - 1).max(0);
+                    self.events.list[i] = &raw mut self.midi[i]
+                }
                 self.events.count = self.count as i32;
                 self.raw.ask(ask::EVENTS, 0, 0, (&raw mut *self.events).cast(), 0.0);
             }

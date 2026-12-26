@@ -3,8 +3,13 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
+use std::sync::Arc;
+
+use kanade_core::{PluginBlob, PluginRef, Result};
 use kanade_vst2::scan as older;
 use kanade_vst3::scan;
+
+use crate::fl;
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Found {
@@ -14,7 +19,30 @@ pub struct Found {
     pub instrument: Option<bool>,
     /// Such as "Synths" or "Reverb".
     pub group: &'static str,
+    /// Settings it starts with. Empty for its own.
+    pub given: Arc<PluginBlob>,
+    /// Ready-made sounds that Kanade can choose from, by names such as "Pads/Warm".
+    pub sounds: Arc<Vec<(String, PathBuf)>>,
 }
+
+impl Found {
+    pub fn plugin(&self) -> PluginRef {
+        let mut r = PluginRef::new(self.path.clone(), "", self.name.clone());
+        r.state = self.given.clone();
+        r
+    }
+    /// It with one of its `sounds`.
+    pub fn with(&self, sound: &(String, PathBuf)) -> Result<PluginRef> {
+        let raw = fl::preset(&sound.1)?;
+        let mut r = self.plugin();
+        r.state = raw;
+        r.name = format!("{} ({})", self.name, sound.0.rsplit('/').next().unwrap_or_default());
+        Ok(r)
+    }
+}
+
+/// The group of instruments that run inside FL Studio.
+pub const FL_STUDIO: &str = "FL Studio";
 
 /// Installed plugins, also from folders of the user's own, by name.
 pub fn library(more: &[PathBuf]) -> Vec<Found> {
@@ -25,9 +53,12 @@ pub fn library(more: &[PathBuf]) -> Vec<Found> {
             let name = path.file_stem().unwrap_or_default().to_string_lossy().into_owned();
             let kind = own_words(&path).or_else(|| known.get(&plain(&scan::binary(&path))).or_else(|| known.get(&plain(&path))).cloned()).unwrap_or_default();
             let (instrument, group) = sort(&name, &kind);
-            Found { name, path, instrument, group }
+            Found { name, path, instrument, group, given: Default::default(), sounds: Default::default() }
         })
         .collect();
+    if let Some(place) = fl::Place::find() {
+        out.extend(place.instruments().into_iter().filter_map(|i| Some(Found { path: place.plugin.clone(), instrument: Some(true), group: FL_STUDIO, given: fl::preset(&i.start).ok()?, sounds: Arc::new(i.all()), name: i.name })));
+    }
     out.sort_by_key(|x| x.name.to_lowercase());
     out
 }

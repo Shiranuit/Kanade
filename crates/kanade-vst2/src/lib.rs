@@ -4,10 +4,12 @@
 
 pub mod abi;
 mod plugin;
+pub mod rated;
 pub mod scan;
 
 pub use kanade_vst3::{Error, Param, PluginState, Result, Transport};
 pub use plugin::{Info, Module, Plugin, Processor, View, WHEEL};
+pub use rated::Rated;
 
 pub(crate) fn fail<T>(text: impl Into<String>) -> Result<T> {
     Err(Error(text.into()))

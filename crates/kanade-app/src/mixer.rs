@@ -179,7 +179,7 @@ pub fn effects(app: &mut App, ui: &mut Ui, r: Rect, m: &Owner, s: &Shown) {
         }
         ui.separator();
         ui.menu_button("Plugins", |ui| ScrollArea::vertical().max_height(380.0).show(ui, |ui| for x in app.browser.plugins().iter().filter(|x| x.instrument != Some(true)) {
-            if ui.button(&x.name).clicked() { add = Some(EffectKind::Plugin(sound::plugin_ref(&x.name, &x.path))) }
+            if ui.button(&x.name).clicked() { add = Some(EffectKind::Plugin(x.plugin())) }
         }));
     });
     if let Some(kind) = add {

@@ -1,11 +1,13 @@
 //! Loads a VST2 plugin, plays a note, saves and restores its settings, and opens its window for a moment.
-//! `probe plugin.dll [--give settings-file] [--keep settings-file] [--window seconds]`
+//! `probe plugin.dll [--give settings-file] [--keep settings-file] [--window seconds] [--at-once] [--offline]`
 use kanade_vst2::*;
 use std::time::{Duration, Instant};
 
+const RATE: f32 = 48000.0;
+
 fn play(p: &mut Processor, seconds: f32) -> Vec<f32> {
     let mut t = Transport { playing: true, tempo: 140.0, beat: 0.0, sample: 0, beats_per_bar: 4 };
-    let (blocks, mut all) = ((seconds * 44100.0 / 512.0) as usize, Vec::new());
+    let (blocks, mut all) = ((seconds * RATE / 512.0) as usize, Vec::new());
     for block in 0..blocks {
         if block == 2 { p.note_on(0, 60, 0.8, 1) }
         if block == blocks / 2 { p.note_off(0, 60, 1) }
@@ -13,7 +15,7 @@ fn play(p: &mut Processor, seconds: f32) -> Vec<f32> {
         assert!(p.process(&mut l, &mut r, &t), "process failed");
         all.extend(l);
         t.sample += 512;
-        t.beat += 512.0 / 44100.0 * 140.0 / 60.0;
+        t.beat += 512.0 / RATE as f64 * 140.0 / 60.0;
     }
     all
 }
@@ -21,7 +23,7 @@ fn play(p: &mut Processor, seconds: f32) -> Vec<f32> {
 fn say(t: Instant, what: &str, x: &[f32]) {
     let peak = x.iter().fold(0f32, |a, b| a.max(b.abs()));
     let z = x[x.len() / 8..x.len() / 2].windows(2).filter(|w| w[0] <= 0.0 && w[1] > 0.0).count();
-    println!("{:5.2}s {what}: peak {peak:.3}, crosses zero {:.0} times a second", t.elapsed().as_secs_f32(), z as f32 * 44100.0 / (x.len() * 3 / 8) as f32);
+    println!("{:5.2}s {what}: peak {peak:.3}, crosses zero {:.0} times a second", t.elapsed().as_secs_f32(), z as f32 * RATE / (x.len() * 3 / 8) as f32);
 }
 
 fn main() -> Result<()> {
@@ -33,10 +35,11 @@ fn main() -> Result<()> {
     let module = Module::load(args[1].as_ref())?;
     let mut plugin = Plugin::new(&module, 0)?;
     println!("{:5.2}s {:?}", t.elapsed().as_secs_f32(), plugin.info);
-    let mut processor = plugin.activate(44100.0, 512, false)?;
+    let mut processor = plugin.activate(RATE as f64, 512, args.iter().any(|a| a == "--offline"))?;
     println!("{:5.2}s ready, latency {}, {} parameters", t.elapsed().as_secs_f32(), plugin.latency(), plugin.params().len());
-    say(t, "first sound", &play(&mut processor, 1.5));
+    if !args.iter().any(|a| a == "--at-once") { say(t, "first sound", &play(&mut processor, 1.5)) }
     if let Some(f) = option("--give") {
+        if args.iter().any(|a| a == "--at-once") { println!("{:5.2}s own settings: {} bytes", t.elapsed().as_secs_f32(), plugin.state().component.len()) }
         plugin.set_state(&PluginState { component: std::fs::read(f).unwrap(), controller: vec![] })?;
         println!("{:5.2}s settings given", t.elapsed().as_secs_f32());
         #[cfg(windows)]

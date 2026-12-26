@@ -157,18 +157,31 @@ fn finite(values: &[Option<f64>]) -> Result<()> {
 }
 
 fn plugin_named(s: &Studio, name: &str) -> Result<PluginRef> {
-    let list: Vec<(String, PathBuf)> = kanade_plugins::library(&s.settings.get().plugin_folders).into_iter().map(|x| (x.name, x.path)).collect();
     let path = Path::new(name);
-    let hit = if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("vst3") || e.eq_ignore_ascii_case("dll")) && path.exists() {
-        Some((path.file_stem().unwrap_or_default().to_string_lossy().into_owned(), path.to_owned()))
-    } else {
-        let simple = |s: &str| s.to_lowercase().replace(' ', "");
-        list.iter().find(|p| simple(&p.0) == simple(name)).cloned()
-    };
-    match hit {
-        Some((name, path)) => Ok(PluginRef::new(path, "", name)),
+    if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("vst3") || e.eq_ignore_ascii_case("dll")) && path.exists() {
+        return Ok(PluginRef::new(path.to_owned(), "", path.file_stem().unwrap_or_default().to_string_lossy()));
+    }
+    let list = kanade_plugins::library(&s.settings.get().plugin_folders);
+    let simple = |s: &str| s.to_lowercase().replace(' ', "");
+    let called = |n: &str| list.iter().find(|p| simple(&p.name) == simple(n));
+    // "Sytrus: Pads/Warm" is one of its ready-made sounds.
+    if let (None, Some((of, sound))) = (called(name), name.split_once(':'))
+        && let Some(x) = called(of.trim()).filter(|x| !x.sounds.is_empty()) {
+            let (want, last) = (simple(sound), |n: &str| simple(n.rsplit('/').next().unwrap_or_default()));
+            let one = |f: &dyn Fn(&str) -> bool| { let mut l = x.sounds.iter().filter(|s| f(&s.0)); l.next().filter(|_| l.next().is_none()) };
+            let hit = x.sounds.iter().find(|s| simple(&s.0) == want).or_else(|| one(&|n| last(n) == want)).or_else(|| one(&|n| simple(n).contains(&want)));
+            return match hit {
+                Some(s) => x.with(s),
+                None => {
+                    let near: Vec<&str> = x.sounds.iter().map(|s| s.0.as_str()).filter(|n| simple(n).contains(&want)).take(30).collect();
+                    fail(if near.is_empty() { format!("{} has no sound {:?}. See plugins_list with `search`", x.name, sound.trim()) } else { format!("Which one: {}?", near.join(", ")) })
+                }
+            };
+        }
+    match called(name) {
+        Some(x) => Ok(x.plugin()),
         None => {
-            let near: Vec<&str> = list.iter().map(|p| p.0.as_str()).filter(|n| n.to_lowercase().contains(&name.to_lowercase())).collect();
+            let near: Vec<&str> = list.iter().map(|p| p.name.as_str()).filter(|n| n.to_lowercase().contains(&name.to_lowercase())).collect();
             fail(format!("No plugin \"{name}\" is installed.{}", if near.is_empty() { " See plugins_list".into() } else { format!(" Did you mean {}?", near.join(", ")) }))
         }
     }
@@ -596,7 +609,7 @@ pub struct Sound {
     pub octaves: Option<i32>,
     pub bank: Option<u8>,
     pub program: Option<u8>,
-    /// Name of an installed plugin.
+    /// Name of an installed plugin. Instruments of FL Studio may have one of their ready-made sounds: "Sytrus: Pads/Warm".
     pub plugin: Option<String>,
     /// For kind patch: {name, voices, knobs: [{name, value, low, high}], parts: [{name, part, ...}], out, right?}. Every input is a number or a formula over the names of parts and knobs and `hz`, `pitch`, `velocity` (0-1), `gate`, `beat`, `bpm`, `time`; functions sin cos tanh abs sqrt floor fract db up note min max clamp mix.
     /// Parts: wave {shape, hz, turn}; noise; random {hz}; envelope {attack, decay, sustain, release}; filter {shape low|high|band, input, hz, resonance}; delay {input, seconds, feedback, damping, longest}; slow {input, seconds}; level {input, attack, release}; value {value}. The script "Plucked string" is an example.
@@ -2833,18 +2846,27 @@ impl Server {
         .await
     }
 
-    #[tool(description = "Installed VST3 and VST2 plugins by kind. A plugin there as both is used as VST3, unless its .dll is given as a full path", annotations(read_only_hint = true))]
+    #[tool(description = "Installed VST3 and VST2 plugins by kind. A plugin there as both is used as VST3, unless its .dll is given as a full path. The group FL Studio holds its own instruments; with `search`, such as \"harmor pad\", also their ready-made sounds", annotations(read_only_hint = true))]
     async fn plugins_list(&self, Parameters(a): Parameters<Search>, call: Call) -> Out {
         self.run(call, move |s, _| {
             let find = a.search.unwrap_or_default().to_lowercase();
             let mut groups: Vec<(&str, Vec<String>)> = vec![];
             let mut count = 0;
+            let words: Vec<&str> = find.split_whitespace().collect();
+            let (mut sounds, mut more) = (vec![], 0);
             for x in kanade_plugins::library(&s.settings.get().plugin_folders) {
+                if !words.is_empty() && a.instruments != Some(false) {
+                    for n in x.sounds.iter().map(|n| format!("{}: {}", x.name, n.0)).filter(|n| { let n = n.to_lowercase(); words.iter().all(|w| n.contains(w)) }) {
+                        if sounds.len() < 80 { sounds.push(n) } else { more += 1 }
+                    }
+                }
                 if a.instruments.is_some_and(|i| x.instrument.is_some_and(|y| y != i)) || !format!("{} {}", x.name, x.group).to_lowercase().contains(&find) { continue }
                 count += 1;
                 match groups.iter_mut().find(|g| g.0 == x.group) { Some(g) => g.1.push(x.name), None => groups.push((x.group, vec![x.name])) }
             }
-            Ok(format!("{count} plugins\n{}", groups.iter().map(|(g, n)| format!("{g}: {}", n.join(", "))).collect::<Vec<_>>().join("\n")).into())
+            Ok(format!("{count} plugins\n{}", groups.iter().map(|(g, n)| format!("{g}: {}", n.join(", "))).collect::<Vec<_>>().join("\n"))
+                + &if sounds.is_empty() { String::new() } else { format!("\nReady-made sounds, to give as `plugin`:\n{}{}", sounds.join("\n"), if more > 0 { format!("\nand {more} more") } else { String::new() }) })
+            .map(Into::into)
         })
         .await
     }

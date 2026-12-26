@@ -72,20 +72,40 @@ pub fn standard_folders() -> Vec<PathBuf> {
         if let Some(p) = std::env::var_os("ProgramFiles").map(PathBuf::from) {
             out.extend(["VstPlugins", "VSTPlugins", "Steinberg/VstPlugins", "Common Files/VST2", "Common Files/Steinberg/VST2", "Native Instruments/VSTPlugins 64 bit"].map(|f| p.join(f)));
         }
-        out.extend([("SOFTWARE\\VST", "VSTPluginsPath"), ("SOFTWARE\\Image-Line\\Shared\\Paths", "VST plugins")].iter().filter_map(|(k, v)| registry(k, v)));
+        out.extend([("SOFTWARE\\VST", "VSTPluginsPath"), ("SOFTWARE\\Image-Line\\Shared\\Paths", "VST plugins")].iter().filter_map(|(k, v)| registry(Hive::Machine, k, v)));
     }
     let mut seen = std::collections::HashSet::new();
     out.retain(|p| p.is_dir() && seen.insert(p.to_string_lossy().to_lowercase().replace('/', "\\").trim_end_matches('\\').to_owned()));
     out
 }
 
+/// Which part of the registry: for everyone, or for this user.
 #[cfg(windows)]
-fn registry(key: &str, value: &str) -> Option<PathBuf> {
-    use windows_sys::Win32::System::Registry::{HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Hive {
+    Machine,
+    User,
+}
+
+/// A whole number that a program wrote into the registry.
+#[cfg(windows)]
+pub fn registry_number(hive: Hive, key: &str, value: &str) -> Option<u32> {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_DWORD, RegGetValueW};
+    let hive = if hive == Hive::User { HKEY_CURRENT_USER } else { HKEY_LOCAL_MACHINE };
+    let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    let (mut n, mut size) = (0u32, 4u32);
+    (unsafe { RegGetValueW(hive, wide(key).as_ptr(), wide(value).as_ptr(), RRF_RT_REG_DWORD, std::ptr::null_mut(), (&raw mut n).cast(), &mut size) } == 0).then_some(n)
+}
+
+/// A path that a program wrote into the registry.
+#[cfg(windows)]
+pub fn registry(hive: Hive, key: &str, value: &str) -> Option<PathBuf> {
+    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW};
+    let hive = if hive == Hive::User { HKEY_CURRENT_USER } else { HKEY_LOCAL_MACHINE };
     let wide = |s: &str| s.encode_utf16().chain([0]).collect::<Vec<u16>>();
     let mut text = [0u16; 1024];
     let mut size = size_of_val(&text) as u32;
-    let ok = unsafe { RegGetValueW(HKEY_LOCAL_MACHINE, wide(key).as_ptr(), wide(value).as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), text.as_mut_ptr().cast(), &mut size) } == 0;
+    let ok = unsafe { RegGetValueW(hive, wide(key).as_ptr(), wide(value).as_ptr(), RRF_RT_REG_SZ, std::ptr::null_mut(), text.as_mut_ptr().cast(), &mut size) } == 0;
     let text = String::from_utf16_lossy(&text[..text.iter().position(|c| *c == 0).unwrap_or(0)]);
     (ok && !text.trim().is_empty()).then(|| PathBuf::from(text.trim()))
 }

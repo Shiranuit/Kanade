@@ -203,66 +203,79 @@ impl Plugins {
 }
 
 #[cfg(windows)]
+/// Runs a plugin in a process of its own, and waits until it is ready.
+fn start(plugin: &PluginRef, rate: u32, offline: bool, patience: Duration) -> Result<(Arc<Remote>, RemoteUnit)> {
+    use crate::shared::Link;
+    use std::os::windows::{io::AsRawHandle, process::CommandExt};
+    static COUNT: AtomicU32 = AtomicU32::new(0);
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+    if !plugin.path.exists() {
+        return fail(format!("{} is not installed: {} is missing", plugin.name, plugin.path.display()));
+    }
+    let salt = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+    let name = format!("Local\\kanade-{}-{}-{salt:x}", std::process::id(), COUNT.fetch_add(1, Relaxed));
+    let link = Link::create(&name).ok_or_else(|| Error("No memory could be shared with the plugin".into()))?;
+    let mut child = Command::new(program()?).arg(&name).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW).spawn()?;
+    lock(&PROCESSES).push(child.id());
+    let output = child.stdout.take().ok_or_else(|| Error("The plugin's process has no output".into()))?;
+    let process = child.as_raw_handle() as usize;
+    let status = Arc::new(Status::default());
+    let seen = status.clone();
+    std::thread::spawn(move || {
+        for line in BufReader::new(output).lines() {
+            let Ok(line) = line else { break };
+            match serde_json::from_str(&line) {
+                Ok(Say::Reply { n, value }) => drop(lock(&seen.waiting).remove(&n).map(|w| w.send(Ok(value)))),
+                Ok(Say::Failed { n: 0, error }) => *lock(&seen.trouble) = Some(error),
+                Ok(Say::Failed { n, error }) => drop(lock(&seen.waiting).remove(&n).map(|w| w.send(Err(error)))),
+                Ok(Say::Size { width, height }) => *lock(&seen.size) = Some((width, height)),
+                Ok(Say::Changed) => seen.changed.store(true, Relaxed),
+                Ok(Say::Moved { id, value }) => {
+                    let mut moved = lock(&seen.moved);
+                    moved.retain(|m| m.0 != id);
+                    moved.push((id, value));
+                }
+                Ok(Say::WindowClosed) => seen.window.store(false, Relaxed),
+                Ok(Say::Latency { samples }) => seen.latency.store(samples, Relaxed),
+                Err(_) => {}
+            }
+        }
+        seen.dead.store(true, Release);
+        seen.window.store(false, Relaxed);
+        lock(&seen.waiting).clear();
+    });
+    let mut remote = Remote {
+        name: plugin.name.clone(),
+        info: Opened { name: plugin.name.clone(), vendor: String::new(), version: String::new(), class: plugin.class.clone(), instrument: false, latency: 0 },
+        input: Mutex::new(child.stdin.take()),
+        child: Mutex::new(child),
+        status,
+        next: AtomicU32::new(1),
+        known: Mutex::new(plugin.state.clone()),
+    };
+    let ask = Ask::Open { path: plugin.path.clone(), class: plugin.class.clone(), rate, offline, state: Blob::from(&*plugin.state) };
+    let opened = remote.request(ask, patience)?;
+    remote.info = serde_json::from_value(opened).map_err(|e| Error(e.to_string()))?;
+    remote.status.latency.store(remote.info.latency, Relaxed);
+    // A new plugin has settings the song does not know yet.
+    remote.status.changed.store(plugin.state.component.is_empty(), Relaxed);
+    let remote = Arc::new(remote);
+    let unit = RemoteUnit { latency: remote.latency(), instrument: remote.info.instrument, remote: remote.clone(), link, process, offline, waiting: None, events: Vec::with_capacity(crate::shared::EVENTS) };
+    Ok((remote, unit))
+}
+
+#[cfg(windows)]
 impl Host for Plugins {
     fn open(&mut self, owner: Id, plugin: &PluginRef, rate: u32, offline: bool) -> Result<Box<dyn Unit>> {
-        use crate::shared::Link;
-        use std::os::windows::{io::AsRawHandle, process::CommandExt};
-        static COUNT: AtomicU32 = AtomicU32::new(0);
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-
-        if !plugin.path.exists() {
-            return fail(format!("{} is not installed: {} is missing", plugin.name, plugin.path.display()));
-        }
-        let salt = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
-        let name = format!("Local\\kanade-{}-{}-{salt:x}", std::process::id(), COUNT.fetch_add(1, Relaxed));
-        let link = Link::create(&name).ok_or_else(|| Error("No memory could be shared with the plugin".into()))?;
-        let mut child = Command::new(program()?).arg(&name).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW).spawn()?;
-        lock(&PROCESSES).push(child.id());
-        let output = child.stdout.take().ok_or_else(|| Error("The plugin's process has no output".into()))?;
-        let process = child.as_raw_handle() as usize;
-        let status = Arc::new(Status::default());
-        let seen = status.clone();
-        std::thread::spawn(move || {
-            for line in BufReader::new(output).lines() {
-                let Ok(line) = line else { break };
-                match serde_json::from_str(&line) {
-                    Ok(Say::Reply { n, value }) => drop(lock(&seen.waiting).remove(&n).map(|w| w.send(Ok(value)))),
-                    Ok(Say::Failed { n: 0, error }) => *lock(&seen.trouble) = Some(error),
-                    Ok(Say::Failed { n, error }) => drop(lock(&seen.waiting).remove(&n).map(|w| w.send(Err(error)))),
-                    Ok(Say::Size { width, height }) => *lock(&seen.size) = Some((width, height)),
-                    Ok(Say::Changed) => seen.changed.store(true, Relaxed),
-                    Ok(Say::Moved { id, value }) => {
-                        let mut moved = lock(&seen.moved);
-                        moved.retain(|m| m.0 != id);
-                        moved.push((id, value));
-                    }
-                    Ok(Say::WindowClosed) => seen.window.store(false, Relaxed),
-                    Ok(Say::Latency { samples }) => seen.latency.store(samples, Relaxed),
-                    Err(_) => {}
-                }
-            }
-            seen.dead.store(true, Release);
-            seen.window.store(false, Relaxed);
-            lock(&seen.waiting).clear();
-        });
-        let mut remote = Remote {
-            name: plugin.name.clone(),
-            info: Opened { name: plugin.name.clone(), vendor: String::new(), version: String::new(), class: plugin.class.clone(), instrument: false, latency: 0 },
-            input: Mutex::new(child.stdin.take()),
-            child: Mutex::new(child),
-            status,
-            next: AtomicU32::new(1),
-            known: Mutex::new(plugin.state.clone()),
+        // FL Studio gets stuck now and then while it starts, with no window that could tell. Then it starts afresh.
+        let (remote, unit) = if crate::fl::is(plugin) {
+            start(plugin, rate, offline, Duration::from_secs(25)).or_else(|_| start(plugin, rate, offline, Duration::from_secs(60)))?
+        } else {
+            start(plugin, rate, offline, Duration::from_secs(90))?
         };
-        let ask = Ask::Open { path: plugin.path.clone(), class: plugin.class.clone(), rate, offline, state: Blob::from(&*plugin.state) };
-        let opened = remote.request(ask, Duration::from_secs(90))?;
-        remote.info = serde_json::from_value(opened).map_err(|e| Error(e.to_string()))?;
-        remote.status.latency.store(remote.info.latency, Relaxed);
-        // A new plugin has settings the song does not know yet.
-        remote.status.changed.store(plugin.state.component.is_empty(), Relaxed);
-        let remote = Arc::new(remote);
-        lock(&self.list).insert(owner, remote.clone());
-        Ok(Box::new(RemoteUnit { latency: remote.latency(), instrument: remote.info.instrument, remote, link, process, offline, waiting: None, events: Vec::with_capacity(crate::shared::EVENTS) }))
+        lock(&self.list).insert(owner, remote);
+        Ok(Box::new(unit))
     }
     fn restore(&mut self, owner: Id, plugin: &PluginRef) {
         if let Some(r) = self.get(owner) {
