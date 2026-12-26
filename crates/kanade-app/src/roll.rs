@@ -3,6 +3,7 @@
 use eframe::egui::{self, *};
 use kanade_core::theory::{self, note_name};
 use kanade_core::{Bend, Id, Instrument, Note, Pattern, Spot};
+use kanade_core::perform::{PLAYERS, Player, perform};
 
 use crate::app::{App, Focus, Shown};
 use crate::dialogs::Rename;
@@ -503,11 +504,25 @@ fn tools(app: &mut App, ui: &mut Ui, rect: Rect, track: Option<Id>, s: &Shown) {
                 let g = grid(app.view(s).roll.scale, bar).min(1.0);
                 apply = Some(("Quantize", scope.iter().map(|n| Note { start: (n.start / g).round() * g, ..*n }).collect()));
             }
-            if ui.button("Humanize").on_hover_text("Small differences in time and strength").clicked() {
-                let mut seed = 0x9e37_79b9u32 ^ (scope.len() as u32 * 7919) ^ scope[0].velocity as u32;
-                let mut r = || { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; seed as f64 / u32::MAX as f64 - 0.5 };
-                apply = Some(("Humanize", scope.iter().map(|n| Note { start: (n.start + r() * 0.03).max(0.0), velocity: (n.velocity as f64 * (1.0 + r() * 0.16)).round().clamp(1.0, 127.0) as u8, ..*n }).collect()));
-            }
+            let b = ui.button("Perform").on_hover_text("Plays these notes like a person would: phrases that swell and end, strong and weak strokes, and slides that differ. The notes stay the same");
+            Popup::menu(&b).show(|ui| {
+                let usual = s.p.track(track).map_or(Player::Wind, |t| Player::of(&t.name));
+                for (who, name) in PLAYERS {
+                    ui.menu_button(if who == usual { format!("{name} (suits this track)") } else { name.to_owned() }, |ui| for (much, how) in [(0.35, "A little"), (0.6, "Naturally"), (1.0, "Very freely")] {
+                        if ui.button(how).clicked() {
+                            // Each click plays it another way.
+                            let seed = s.song.lock().revision() as u32;
+                            let (id, all, mut l) = (q.id, chosen.is_empty(), scope.clone());
+                            match perform(&mut l, who, much, bar, seed) {
+                                Ok((_, swell)) if all => { app.edit(s, "Perform", |p| { let q = p.pattern_mut(id)?; q.notes = l; if !swell.is_empty() { q.set_swell(swell)? } q.sort(); Ok(()) }); }
+                                Ok(_) => apply = Some(("Perform", l)),
+                                Err(e) => app.toast(e.0, true),
+                            }
+                            ui.close();
+                        }
+                    });
+                }
+            });
             if let Some(k) = s.p.key
                 && ui.button("Fit to key").on_hover_text(format!("Move notes outside {} to the nearest one inside", k.name())).clicked() {
                     apply = Some(("Fit to key", scope.iter().map(|n| Note { pitch: (0..12i32).flat_map(|d| [n.pitch as i32 - d, n.pitch as i32 + d]).find(|x| (0..128).contains(x) && k.contains(*x as u8)).unwrap_or(n.pitch as i32) as u8, ..*n }).collect()));

@@ -10,7 +10,7 @@ Each track has one sound, one volume (the slider), its own effects, and buttons 
 
 ## Notes
 
-In the piano roll, notes of other tracks show faintly behind yours. *Slides* lets notes slide into each other, fall away or waver, in every instrument. *Humanize* adds the small differences of a real player. *Fit to key* moves notes into the scale. Below the notes you set how strongly each is played, and how loudness swells over the whole pattern.
+In the piano roll, notes of other tracks show faintly behind yours. *Slides* lets notes slide into each other, fall away or waver, in every instrument. *Perform* plays your notes like a person would, a wind player, a violinist or a drummer: phrases swell and end, strokes differ in strength, and no two slides are alike. Click again for another way of playing. *Fit to key* moves notes into the scale. Below the notes you set how strongly each is played, and how loudness swells over the whole pattern.
 
 ## Mixing without measuring by eye
 

@@ -12,6 +12,7 @@ pub mod extension;
 pub mod formula;
 pub mod graph;
 pub mod patch;
+pub mod perform;
 mod old;
 pub mod arrange;
 pub mod change;

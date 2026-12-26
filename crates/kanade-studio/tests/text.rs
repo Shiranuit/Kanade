@@ -187,3 +187,35 @@ fn slides_go_through_the_tools_and_through_text() {
     let s: u64 = t.split_whitespace().nth(1).unwrap().parse().unwrap();
     assert_eq!(studio.song(s as SongId).unwrap().project().patterns[0].notes, now);
 }
+
+#[test]
+fn a_part_can_be_performed_and_still_read() {
+    let (channel, _, studio) = setup("perform");
+    serve::start(studio.clone(), channel.clone()).unwrap();
+    let mut a = Agent::new(&channel, "Player");
+    let s = song(&mut a, json!({"name": "Played"}));
+    a.ok("track_add", json!({"song": s, "name": "Flute", "kind": "synth"}));
+    a.ok("track_add", json!({"song": s, "name": "Koto", "kind": "synth"}));
+    a.ok("pattern_write", json!({"song": s, "parts": [
+        {"pattern": "Tune", "track": "Flute", "melody": "D5<-2:2 G5:.5 A5:1.5 | r:2 D5<-2:1.5 C5:.5 | D5<-2:4"},
+        {"pattern": "Strokes", "track": "Koto", "melody": "D4:.5 A4 D5 A4 D4 A4 D5 A4 | [D4 A4 D5 F5]:4"},
+    ]}));
+    let notes = |i: usize| studio.song(s as SongId).unwrap().project().patterns[i].clone();
+    let (tune, strokes) = (notes(0), notes(1));
+    let t = a.ok("pattern_shape", json!({"song": s, "pattern": "Tune", "perform": {}}));
+    assert!(t.contains("2 phrases"), "{t}");
+    let t = a.ok("pattern_shape", json!({"song": s, "pattern": "Strokes", "perform": {"much": 0.8, "seed": 4}}));
+    assert!(t.contains("1 rolled chord"), "the name of the track says who plays: {t}");
+    let pitches = |p: &kanade_core::Pattern| { let mut l: Vec<u8> = p.notes.iter().map(|n| n.pitch).collect(); l.sort(); l };
+    assert!(pitches(&tune) == pitches(&notes(0)) && pitches(&strokes) == pitches(&notes(1)));
+    assert!(tune != notes(0) && !notes(0).swell.is_empty() && notes(1).swell.is_empty());
+    // Small differences in time do not tear a line into voices and rests of a few thousandths.
+    let read = a.ok("pattern_read", json!({"song": s, "pattern": "Tune"}));
+    assert_eq!(read.lines().filter(|l| l.contains("D5")).count(), 1, "{read}");
+    assert_eq!(read.matches("r:").count(), 1, "{read}");
+    // Only the chosen beats, and then the breath of the whole part stays.
+    let before = notes(0);
+    a.ok("pattern_shape", json!({"song": s, "pattern": "Tune", "from": 0, "to": 3, "perform": {"as": "bowed", "much": 1}}));
+    assert!(notes(0).swell == before.swell && notes(0).notes.last() == before.notes.last() && notes(0).notes[0] != before.notes[0]);
+    assert!(a.no("pattern_shape", json!({"song": s, "pattern": "Tune", "perform": {"much": 4}})).contains("very free"));
+}

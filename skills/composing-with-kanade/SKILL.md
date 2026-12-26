@@ -18,6 +18,11 @@ measurement, and no model that listens, can say that something is beautiful.
 4. Layers have places. One leads and is near; one or two answer; the rest is far, softer, with more shared room. Use
    `balance` for that, `sections_listen` to see that scenes really differ, `check` for faults.
 5. Leave rests. A tune that breathes is remembered as calm, one without gaps as busy.
+6. When the notes of a part are right, `pattern_shape` with `perform`. A listening model kept naming the same fault in a piece
+   without it: every stroke equally hard, every slide the same. Write the few bends that carry meaning yourself.
+7. Accompaniment sounds decorative when it fills every gap. Take out a third of it, above all where the tune changes note, and
+   let one low voice answer in the rests.
+8. Arrive at the full orchestra once. Before that, hold back the highest octave, the cymbal and half of the drum strokes.
 
 ## A tune
 

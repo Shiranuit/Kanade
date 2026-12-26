@@ -192,3 +192,18 @@ fn scripts_share_code_and_know_how_a_song_is_built() {
     drop(a);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn a_script_can_be_a_file() {
+    let (channel, dir, studio) = setup("script-file");
+    kanade_studio::serve::start(studio, channel.clone()).unwrap();
+    let mut a = Agent::new(&channel, "Files");
+    let s = song(&mut a, json!({"name": "From a file"}));
+    let path = dir.join("Two tracks.luau");
+    std::fs::write(&path, "-- @many = 2  How many\nfor i = 1, args.many do kanade.track_add{ name = 'T' .. i, kind = 'synth' } end return args.many").unwrap();
+    assert!(a.ok("script", json!({"song": s, "path": path, "args": {"many": 3}})).contains('3'));
+    assert!(a.ok("song_read", json!({"song": s})).contains("T3"));
+    assert!(a.no("script", json!({"song": s, "path": path, "text": "return 1"})).contains("not both"));
+    // One script cannot start another, so none reaches a file this way.
+    assert!(a.no("script", json!({"song": s, "text": format!("kanade.script{{ path = [[{}]] }}", path.display())})).contains("cannot start another"));
+}

@@ -154,7 +154,14 @@ pub fn overview(p: &Project) -> String {
     if !p.automation.is_empty() {
         s += "\nAUTOMATION\n";
         for a in &p.automation {
-            let _ = writeln!(s, "  {} {}", serde_json::to_string(&a.target).unwrap_or_default(), a.points.iter().map(|(b, v)| format!("{}:{}", num(*b), num(*v as f64))).collect::<Vec<_>>().join(" "));
+            let what = serde_json::to_string(&a.target).unwrap_or_default();
+            // Hundreds of points tell a reader nothing, and bury the rest of the song.
+            if a.points.len() > 12 {
+                let (low, high) = a.points.iter().fold((f32::MAX, f32::MIN), |(l, h), p| (l.min(p.1), h.max(p.1)));
+                let _ = writeln!(s, "  {what} {} points from beat {} to {}, between {} and {}. All of them: a script with kanade.song().automation", a.points.len(), num(a.points[0].0), num(a.points[a.points.len() - 1].0), num(low as f64), num(high as f64));
+                continue;
+            }
+            let _ = writeln!(s, "  {} {}", what, a.points.iter().map(|(b, v)| format!("{}:{}", num(*b), num(*v as f64))).collect::<Vec<_>>().join(" "));
         }
     }
     s
@@ -191,6 +198,9 @@ pub fn comment(p: &Project, c: &Comment) -> String {
     s
 }
 
+/// Timing that a player adds by feel is left out: notes this close follow each other.
+const FEEL: f64 = 0.045;
+
 /// Notes in the same notation that `pattern_write` reads. Overlapping voices get lines of their own.
 pub fn melody(q: &Pattern, beats_per_bar: u32, flats: bool) -> Vec<String> {
     let mut notes: Vec<&Note> = q.notes.iter().collect();
@@ -211,7 +221,7 @@ pub fn melody(q: &Pattern, beats_per_bar: u32, flats: bool) -> Vec<String> {
     let bar = beats_per_bar.max(1) as f64;
     let mut voices: Vec<Voice> = vec![];
     for (start, length, velocity, pitches, bend) in groups {
-        let i = voices.iter().position(|v| v.at <= start + 1e-6).unwrap_or_else(|| {
+        let i = voices.iter().position(|v| v.at <= start + FEEL).unwrap_or_else(|| {
             voices.push(Voice { text: String::new(), at: 0.0, length: 1.0 });
             voices.len() - 1
         });
@@ -224,6 +234,9 @@ pub fn melody(q: &Pattern, beats_per_bar: u32, flats: bool) -> Vec<String> {
                 }
             }
             v.text += &word;
+            // Lengths that are nearly even are written so.
+            let even = (length * 4.0).round() / 4.0;
+            let length = if even > 0.0 && (length - even).abs() < FEEL { even } else { length };
             if (length - v.length).abs() > 1e-6 {
                 let _ = write!(v.text, ":{}", num(length));
                 v.length = length;
@@ -234,11 +247,8 @@ pub fn melody(q: &Pattern, beats_per_bar: u32, flats: bool) -> Vec<String> {
             v.text += bend;
             v.at += length;
         };
-        if start > v.at + 1e-6 {
-            let rest = start - v.at;
-            put("r".into(), rest, None, "", v);
-            v.at = start;
-        }
+        // `at` is where a reader of the text would be, so that small differences never add up.
+        if start > v.at + FEEL { let rest = start - v.at; put("r".into(), rest, None, "", v) }
         let names: Vec<String> = pitches.iter().map(|p| note_name(*p, flats)).collect();
         let tie = if bend.joined { "~" } else { "" };
         put(if names.len() == 1 { format!("{tie}{}", names[0]) } else { format!("{tie}[{}]", names.join(" ")) }, length, Some(velocity), &bend.text(), v);

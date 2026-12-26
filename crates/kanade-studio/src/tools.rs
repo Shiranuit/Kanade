@@ -39,7 +39,7 @@ Chord rows: `chords`, such as Am F C G, with a `style`; `compose` suggests some 
 Drum text: `X..x o...`, one character per step: X accent, x normal, o soft, `.` nothing.
 
 GOOD HABITS
-Read the song with song_read before changing it. Check harmony with `harmony`, see a melody as a line with `tune_look`, and find faults with `check`. Try every new sound with `sound_try`: it says whether it is in tune and what a listener would notice, such as a wobble; with `beside`, a recording of the real instrument, also what would bring it closer. Set how loud and how near tracks are with `balance` instead of guessing faders, see with `covered` which track hides which, and with `sections_listen` how sections differ. Look closer with `listen`: it measures loudness and tone balance and returns a picture of the sound. Every change is one undoable step. Before larger changes keep a `version`; offer several ideas for a part as `alternatives`. For many similar changes or calculated notes and curves write a `script`; for a sound of your own begin with a ready-made one (sounds_find without a path, by mood or use) and change its boxes with patch_change, looking with patch_look at what each gives. `compare` measures the song beside a piece the user likes; `origins` keeps the makers and licences of its sounds. `models` adds trained networks, such as one that writes down a hummed tune. Real instruments need varied strength, breathing space and small timing differences (pattern_shape humanize). Give each instrument its own register, and place it near or far with level, EQ and a send to a shared reverb. The user can leave comments on parts of the song: song_read lists the open ones, comments_read shows the notes they are about. Do what they ask, answer with comment_write what you changed, and leave closing them to the user. You can also leave comments yourself, to ask or to point something out. Save with song_save; unsaved work is only kept as a recovery copy.
+Read the song with song_read before changing it. Check harmony with `harmony`, see a melody as a line with `tune_look`, and find faults with `check`. Try every new sound with `sound_try`: it says whether it is in tune and what a listener would notice, such as a wobble; with `beside`, a recording of the real instrument, also what would bring it closer. Set how loud and how near tracks are with `balance` instead of guessing faders, see with `covered` which track hides which, and with `sections_listen` how sections differ. Look closer with `listen`: it measures loudness and tone balance and returns a picture of the sound. Every change is one undoable step. Before larger changes keep a `version`; offer several ideas for a part as `alternatives`. For many similar changes or calculated notes and curves write a `script`; for a sound of your own begin with a ready-made one (sounds_find without a path, by mood or use) and change its boxes with patch_change, looking with patch_look at what each gives. `compare` measures the song beside a piece the user likes; `origins` keeps the makers and licences of its sounds. `models` adds trained networks, such as one that writes down a hummed tune. Real instruments need varied strength, breathing space and small timing differences (pattern_shape `perform`, for every part once its notes are right). Give each instrument its own register, and place it near or far with level, EQ and a send to a shared reverb. The user can leave comments on parts of the song: song_read lists the open ones, comments_read shows the notes they are about. Do what they ask, answer with comment_write what you changed, and leave closing them to the user. You can also leave comments yourself, to ask or to point something out. Save with song_save; unsaved work is only kept as a recovery copy.
 Long work, such as an export: give any tool `background`: true and it answers at once with a job number for `jobs`, so other work can go on.
 Plugins may take a while to load. If one waits for the user, open its window with plugin_window and tell the user.";
 
@@ -420,6 +420,8 @@ pub struct ScriptArgs {
     /// `kanade.song()` gives the whole song as a table, `kanade.set(song)` puts it back changed (action `data` tells how it is built); `kanade.use("Name")` runs a kept script and gives what it returns, so that scripts can share functions; `kanade.pitch("C4")`, `kanade.name(60)`; `kanade.curve(from, to, step, function(x, beat) return value end)` makes points for automation_set. `args` and `seed` are what you gave. print and return are answered.
     /// First lines such as `-- @much = 0.5  How much` name its args and their usual values.
     pub text: Option<String>,
+    /// Instead of `text`: a file that holds it, so that a long script can be changed and run again without sending it whole.
+    pub path: Option<PathBuf>,
     pub args: Option<Map<String, Value>>,
     /// The same seed gives the same chance (math.random). 1 unless given.
     pub seed: Option<u64>,
@@ -838,6 +840,8 @@ pub struct PatternShape {
     pub quantize: Option<f64>,
     /// Makes timing and strength slightly uneven, like a person. 0.3 subtle, 1 loose.
     pub humanize: Option<f64>,
+    /// Plays the notes like a person on this kind of instrument: phrases that swell and end, strong and weak strokes, rolled chords, and slides and vibrato that differ from note to note. Written notes with one strength sound like a machine, so do this once a part is written. How it is played changes, not which notes.
+    pub perform: Option<PerformArgs>,
     /// How the pitch of these notes moves while they sound. Only what is given changes.
     pub bend: Option<BendArgs>,
     /// Moves notes outside the song's key to the nearest note inside.
@@ -854,6 +858,32 @@ pub struct PatternShape {
     /// Remove the pattern and its clips.
     #[serde(default)]
     pub remove: bool,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct PerformArgs {
+    /// Known from the name of the track unless given.
+    #[serde(rename = "as")]
+    pub how: Option<PlayerArg>,
+    /// 0 as written, 0.6 unless given, 1 very free.
+    pub much: Option<f64>,
+    /// Another number plays it another way.
+    pub seed: Option<u32>,
+}
+#[derive(Debug, Clone, Copy, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PlayerArg {
+    /// Flutes, reeds, brass, voices: breathes between phrases.
+    Wind,
+    Bowed,
+    Plucked,
+    /// Drums and mallets.
+    Struck,
+}
+impl From<PlayerArg> for kanade_core::perform::Player {
+    fn from(p: PlayerArg) -> Self {
+        match p { PlayerArg::Wind => Self::Wind, PlayerArg::Bowed => Self::Bowed, PlayerArg::Plucked => Self::Plucked, PlayerArg::Struck => Self::Struck }
+    }
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -2458,7 +2488,8 @@ impl Server {
                     (q.id, q.name) = (id, name.clone());
                     p.patterns.push(Arc::new(q));
                 }
-                let key = p.key;
+                let (key, bar) = (p.key, p.beats_per_bar as f64);
+                let who = p.clips.iter().find(|c| c.pattern() == Some(id)).and_then(|c| p.track(c.track).ok()).map_or(kanade_core::perform::Player::Wind, |t| kanade_core::perform::Player::of(&t.name));
                 if a.fit_key && key.is_none() {
                     return fail("The song has no key yet. Set it with song_change");
                 }
@@ -2520,6 +2551,16 @@ impl Server {
                         to.check()?;
                     }
                 }
+                let mut played = String::new();
+                if let Some(x) = &a.perform {
+                    let (mut l, rest): (Vec<Note>, Vec<Note>) = q.notes.iter().partition(|n| chosen(n));
+                    let (d, swell) = kanade_core::perform::perform(&mut l, x.how.map_or(who, Into::into), x.much.unwrap_or(0.6), bar, x.seed.unwrap_or(id))?;
+                    q.notes = rest;
+                    q.notes.extend(l);
+                    // The breath of the line is that of the whole part, or it is left alone.
+                    if all && !swell.is_empty() { q.set_swell(swell)? }
+                    played = format!(". Played with {}", d.words());
+                }
                 if let (Some(x), true) = (a.stretch, all) {
                     q.length *= x;
                     q.swell.iter_mut().for_each(|p| p.0 *= x);
@@ -2528,7 +2569,7 @@ impl Server {
                 if let Some(l) = a.length { q.length = positive(l, "length")? }
                 if let Some(n) = a.rename { q.name = n }
                 q.sort();
-                t = format!("{count} notes changed in [{id}] {}, {} beats", q.name, num(q.length));
+                t = format!("{count} notes changed in [{id}] {}, {} beats{played}", q.name, num(q.length));
                 Ok(())
             })?;
             Ok(if t.is_empty() { "Removed".into() } else { t }.into())
@@ -3006,15 +3047,21 @@ impl Server {
         self.run(call, move |s, by| {
             use crate::script::{Given, Script};
             let named = || a.name.as_deref().ok_or_else(|| Error("Give `name`".into()));
+            let text = match (&a.text, &a.path) {
+                (None, Some(p)) => Some(std::fs::read_to_string(p).map_err(|e| Error(format!("{}: {e}", p.display())))?),
+                (Some(_), Some(_)) => return fail("Give `text` or `path`, not both"),
+                (t, None) => t.clone(),
+            };
             let line = |x: &Script| format!("{}{}: {}\n{}", x.name, if x.built_in { " (comes with Kanade)" } else { "" }, x.about, x.args.iter().map(|a| format!("    {} = {}  {}\n", a.name, a.value, a.about)).collect::<String>());
             Ok(match a.action {
                 ScriptDo::List => s.scripts().iter().map(line).collect::<String>().into(),
                 ScriptDo::Read => s.script(named()?)?.text.into(),
-                ScriptDo::Save => { s.save_script(named()?, a.text.as_deref().ok_or_else(|| Error("Give `text`".into()))?)?; "Kept".into() }
+                ScriptDo::Save => { s.save_script(named()?, text.as_deref().ok_or_else(|| Error("Give `text` or `path`".into()))?)?; "Kept".into() }
                 ScriptDo::Data => match a.song { Some(x) => crate::shape::of_song(&*s.song(x)?.project())?, None => crate::shape::of_any_song()? }.into(),
                 ScriptDo::Remove => { s.remove_script(named()?)?; "Removed".into() }
                 ScriptDo::Run => {
-                    let x = match &a.text { Some(t) => Script::new(a.name.as_deref().unwrap_or("Script"), t, false), None => s.script(named()?)? };
+                    let called = a.name.as_deref().or_else(|| a.path.as_ref()?.file_stem()?.to_str()).unwrap_or("Script");
+                    let x = match &text { Some(t) => Script::new(called, t, false), None => s.script(named()?)? };
                     let mut args: Map<String, Value> = x.args.iter().map(|a| (a.name.clone(), a.value.clone())).collect();
                     for (k, v) in a.args.unwrap_or_default() {
                         if !x.args.is_empty() && !args.contains_key(&k) { return fail(format!("{} has no \"{k}\". It has: {}", x.name, x.args.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", "))) }

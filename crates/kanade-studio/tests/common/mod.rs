@@ -58,6 +58,8 @@ pub fn setup(name: &str) -> (String, PathBuf, std::sync::Arc<Studio>) {
     SILENT.call_once(|| unsafe { std::env::set_var("KANADE_SILENT", "1") });
     let id = format!("kanade-test-{name}-{}", std::process::id());
     let dir = std::env::temp_dir().join(&id);
+    // An earlier run may have had the same number.
+    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let studio = Studio::new(&dir);
     (id, dir, studio)
