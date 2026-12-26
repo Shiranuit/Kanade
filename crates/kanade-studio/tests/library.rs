@@ -88,12 +88,32 @@ fn off(x: &[f32], hz: f32) -> f32 {
     let (_, best, of) = [0.5, 1.0, 2.0].into_iter().flat_map(|of| (-90..=90).step_by(15).map(move |c| (c, of))).map(|(c, of)| (near(c, of), c, of)).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap();
     (best - 14..=best + 14).step_by(2).map(|c| (near(c, of), c)).max_by(|a, b| a.0.total_cmp(&b.0)).unwrap().1 as f32
 }
+/// The same from all its overtones alike. The lowest of trembling strings are blurred, and say little.
+fn off_overtones(x: &[f32], hz: f32) -> f32 {
+    const N: usize = 1 << 18;
+    let mut s: Vec<_> = x.iter().enumerate().map(|(i, v)| rustfft::num_complex::Complex32::from(v * (0.5 - 0.5 * (i as f32 / x.len() as f32 * std::f32::consts::TAU).cos()))).collect();
+    s.resize(N, Default::default());
+    rustfft::FftPlanner::new().plan_fft_forward(N).process(&mut s);
+    // As wide as a vibrato.
+    let near = |k: usize, c: i32| (-5..=5).map(|w| s[(hz * k as f32 * 2f32.powf((c + w * 4) as f32 / 1200.0) / RATE * N as f32).round() as usize].norm_sqr()).sum::<f32>();
+    let all: Vec<Vec<f32>> = (1..7).filter(|k| hz * *k as f32 <= 9000.0).map(|k| (-45..=45).map(|c| near(k, c * 2)).collect()).collect();
+    let level = |i: usize| all.iter().map(|k| (k[i] + k.iter().fold(0f32, |a, b| a.max(*b)) * 1e-3).ln()).sum::<f32>();
+    (0..91).max_by(|a, b| level(*a).total_cmp(&level(*b))).unwrap() as f32 * 2.0 - 90.0
+}
 
 fn instrument(r: &Ready, wrong: &mut Vec<String>) -> String {
     let p = &r.patch;
     let keys: Vec<u8> = match (r.group.as_str(), p.name.as_str()) { ("Basses", _) => vec![28, 36, 43], (_, "Drum kit") => vec![36, 38, 42, 45, 46, 49, 37], ("Drums", _) => vec![43, 48, 55], ("Bowed strings", "Low strings") => vec![48, 55, 62], (_, "Solo violin") => vec![55, 67, 79], _ => vec![48, 60, 72] };
-    let pitched = !p.tags.iter().any(|t| t == "unpitched");
+    // Recorded ones are measured where they were recorded.
+    let keys = r.keys().map_or(keys, |(a, b)| [1, 3, 5].map(|i| a + (b - a) / 6 * i).to_vec());
+    // Sets of drums: some of the things on their keys.
+    let keys = kanade_studio::sources::names(p).map_or(keys, |n| { let all: Vec<u8> = n.keys().copied().collect(); (0..7).map(|i| all[i * (all.len() - 1) / 6]).collect() });
+    let pitched = !p.name.ends_with(", falling") && !p.name.ends_with(", buzzing") && !p.tags.iter().any(|t| t == "unpitched");
     let chance = p.parts.iter().any(|q| matches!(q.kind, PartKind::Noise | PartKind::Random { .. } | PartKind::Drift { .. } | PartKind::Stack { .. } | PartKind::Grains { .. } | PartKind::Bow { .. } | PartKind::Pipe { .. }));
+    // After a short recorded note there is only the ringing of wood and room, whose pitch is not that of the note.
+    let faint = if r.keys().is_some() { 0.2 } else { 0.05 };
+    // The pitch of a stroke that is over in a tenth of a second cannot be told more exactly.
+    let brief = r.keys().is_some() && { let y = note(p, keys[1], 0.8, 1.0, 0.0, 0).0; let part = |a: f32, b: f32| rms(&y[0][(a * RATE) as usize..(b * RATE) as usize]); part(0.3, 0.5) < part(0.0, 0.15) * 0.15 };
     let (mut loud, mut most, mut tune, mut cost, mut last) = (vec![], 0f32, vec![], 0f32, 0f32);
     for k in &keys {
         let began = Instant::now();
@@ -109,7 +129,11 @@ fn instrument(r: &Ready, wrong: &mut Vec<String>) -> String {
             let pitch = |draw| {
                 let y = &note(&q, *k, 0.8, 1.7, 0.0, draw).0[0];
                 let part = |a: f32, b: f32| &y[(a * RATE) as usize..(b * RATE) as usize];
-                off(if rms(part(0.7, 1.7)) > rms(part(0.03, 0.5)) * 0.05 { part(0.7, 1.7) } else { part(0.03, 0.5) }, 440.0 * 2f32.powf((*k as f32 - 69.0) / 12.0))
+                let (y, hz) = (if rms(part(0.7, 1.7)) > rms(part(0.03, 0.5)) * faint { part(0.7, 1.7) } else { part(0.03, 0.5) }, 440.0 * 2f32.powf((*k as f32 - 69.0) / 12.0));
+                let a = off(y, hz);
+                if r.keys().is_none() || a.abs() < 12.0 { return a }
+                let b = off_overtones(y, hz);
+                if b.abs() < a.abs() { b } else { a }
             };
             // Waves that wander by chance may be a little off for a moment, but not on the whole.
             let mut all = vec![pitch(0)];
@@ -125,9 +149,12 @@ fn instrument(r: &Ready, wrong: &mut Vec<String>) -> String {
     let mut no = |t: String| wrong.push(format!("{name}: {t}"));
     if (by.log10() * 20.0).abs() > 1.5 { no(format!("should be {:+.1} dB louder", by.log10() * 20.0)) }
     if most > 1.0 { no(format!("reaches {most:.2}")) }
+    // Players waver, and those who were recorded do so in the recording.
     // Many waves side by side beat against each other, so their pitch wanders around the right one.
+    // A kettle drum has no exact multiples: its tones agree on a pitch only roughly.
+    let kettle = p.name.starts_with("Timpani");
     let wide = p.parts.iter().any(|q| matches!(&q.kind, PartKind::Stack { spread, .. } if spread.number().is_none_or(|s| s > 7.0)));
-    if tune.iter().any(|t| t.abs() > if wide { 36.0 } else { 9.0 }) { no(format!("out of tune by {tune:?}")) }
+    if tune.iter().any(|t| t.abs() > if kettle { 60.0 } else if wide || brief { 36.0 } else if r.keys().is_some() { 24.0 } else { 9.0 }) { no(format!("out of tune by {tune:?}")) }
     if last > 0.02 { no(format!("does not end: {last:.3} is left")) }
     if loud.iter().any(|l| *l < middle - 12.0) { no(format!("uneven over the keys: {loud:.0?}")) }
     // Whatever its knobs are turned to, it stays a sound.
@@ -178,6 +205,9 @@ fn every_ready_made_sound_is_good_to_use() {
     let home = std::env::temp_dir().join(format!("kanade-library-{}", std::process::id()));
     let all: Arc<Vec<Ready>> = Studio::new(&home).ready();
     let _ = std::fs::remove_dir_all(&home);
+    // Their recordings do not come with Kanade, so those that need them are only checked where a folder has them.
+    let folder = std::env::var_os("KANADE_INSTRUMENTS");
+    if let Some(f) = &folder { kanade_engine::packs::look_in(f.as_ref()) }
     assert!(all.len() > 80, "{} sounds", all.len());
     let mut names: Vec<String> = all.iter().map(|r| r.patch.name.to_lowercase()).collect();
     names.sort();
@@ -187,7 +217,8 @@ fn every_ready_made_sound_is_good_to_use() {
     let (next, wrong) = (AtomicUsize::new(0), std::sync::Mutex::new(vec![]));
     std::thread::scope(|s| for _ in 0..3 {
         s.spawn(|| { kanade_engine::fast_floats(); while let Some(r) = all.get(next.fetch_add(1, Ordering::Relaxed)) {
-            if !r.patch.name.contains(&only) { continue }
+            if !format!("{}: {}", r.group, r.patch.name).contains(&only) { continue }
+            if folder.is_none() && !kanade_studio::sources::missing(&r.patch).is_empty() { println!("{}: NOT CHECKED, KANADE_INSTRUMENTS is not set", r.patch.name); continue }
             let mut w = vec![];
             let p = &r.patch;
             if p.about.is_empty() || p.tags.is_empty() { w.push(format!("{}: says nothing about itself", p.name)) }

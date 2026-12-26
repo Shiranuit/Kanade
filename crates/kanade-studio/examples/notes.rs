@@ -1,6 +1,6 @@
 //! Writes single notes of ready-made sounds as raw numbers, to be measured beside recordings.
 //!
-//! `cargo run -p kanade-studio --example notes -- folder "Solo cello:48:2.5" "Harp:60:0.4@30" ...`: name, key, seconds held,
+//! `cargo run -p kanade-studio --example notes -- folder "Cellos:48:2.5" "Harp:60:0.4@30" ...`: name, key, seconds held,
 //! and how strongly it is played, 1 to 127 (95 unless given).
 //! A name such as `font 106` is that sound of the SoundFont in `KANADE_FONT`.
 //! With `KANADE_LIBRARY` it reads the patches from that folder instead of those built in.

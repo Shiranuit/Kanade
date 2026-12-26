@@ -507,6 +507,7 @@ impl Builder {
             _ => vec![],
         });
         self.library.fetch(instruments.chain(p.clips.iter().filter(|c| !c.mute && there(c.track)).filter_map(|c| if let Content::Audio { path, .. } = &c.content { Some(path) } else { None })));
+        for (_, x) in kanade_core::file::patches(p).iter().filter(|x| there(x.0)) { for set in x.parts.iter().filter_map(|q| q.kind.set()) { self.library.hold(set) } }
         let rate = self.library.rate as f64;
         let clock = p.clock();
         let at = |beat: f64| (clock.seconds(beat) * rate).round() as i64;

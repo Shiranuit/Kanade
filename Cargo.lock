@@ -1908,10 +1908,12 @@ dependencies = [
  "kanade-core",
  "rtrb",
  "rustysynth",
+ "serde",
  "serde_json",
  "symphonia",
  "wasmtime",
  "windows-sys 0.61.2",
+ "zip",
 ]
 
 [[package]]
@@ -1957,6 +1959,7 @@ dependencies = [
  "rmcp",
  "rten",
  "rten-tensor",
+ "rustfft",
  "schemars",
  "serde",
  "serde_json",

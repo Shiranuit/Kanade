@@ -23,7 +23,7 @@ const MEMORY: usize = 256 << 20;
 const MOST_TEXT: usize = 200_000;
 
 /// Tools that read or write files, or change what is outside the song.
-const FILES: [&str; 13] = ["models", "song_open", "song_save", "export", "midi_import", "midi_export", "collection_change", "collection_export", "collection_place", "sound_keep", "extensions", "record", "settings"];
+const FILES: [&str; 14] = ["models", "instruments", "song_open", "song_save", "export", "midi_import", "midi_export", "collection_change", "collection_export", "collection_place", "sound_keep", "extensions", "record", "settings"];
 pub(crate) fn reaches_files(tool: &str) -> bool {
     FILES.contains(&tool)
 }

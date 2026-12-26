@@ -160,6 +160,8 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
         return;
     };
     let color = s.p.track(channel).map_or(t.accent, |c| col(c.color));
+    // Drums and the like have a thing on every key.
+    let things = s.p.track(channel).ok().and_then(|t| t.instrument()).and_then(|i| if let kanade_core::Instrument::Patch(x) = &**i { kanade_studio::sources::names(x) } else { None });
     let around = others(app, s, &q);
     let bar = s.p.beats_per_bar as f64;
     let ruler = Rect::from_min_max(body.min + vec2(KEYS, 0.0), pos2(body.right(), body.top() + RULER));
@@ -228,6 +230,10 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
             label(&kp, note_name(n, flats), pos2(if black(n) { k.left() + KEYS * 0.62 - 4.0 } else { k.right() - 5.0 }, k.center().y), Align2::RIGHT_CENTER, (row * 0.78).clamp(8.0, 10.5), n % 12 == 0, if black(n) { t.dim } else { Color32::from_rgb(60, 58, 58) }, 40.0);
         }
     }
+    if let (Some(n), Some(l)) = (over, things) {
+        let text = l.get(&n).map_or("nothing", String::as_str);
+        Tooltip::always_open(ui.ctx().clone(), ui.layer_id(), ui.scope_id().with("thing"), pos2(keys.right() + 4.0, ui.input(|i| i.pointer.hover_pos()).map_or(area.top(), |p| p.y))).show(|ui| ui.label(text));
+    }
     press(app, s, pressed.map(|n| (channel, n)));
 
     let rp = ui.painter().with_clip_rect(ruler);
@@ -256,9 +262,9 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
         let c = mix(mix(color, t.bg, 0.45), color, n.velocity as f32 / 127.0);
         plate(&p, r, 2.5, lift(c, 12), lift(c, -8), Some(if on { Color32::from_rgb(255, 240, 226) } else { mix(c, t.bg, 0.45) }));
         // Outside the key: maybe on purpose, but worth seeing.
-        if s.p.key.is_some_and(|k| !k.contains(n.pitch)) { p.rect_stroke(r, 2.5, Stroke::new(1.6, WARM), StrokeKind::Inside); }
+        if things.is_none() && s.p.key.is_some_and(|k| !k.contains(n.pitch)) { p.rect_stroke(r, 2.5, Stroke::new(1.6, WARM), StrokeKind::Inside); }
         if row >= 13.0 && r.width() > 26.0 {
-            label(&p, note_name(n.pitch, flats), pos2(r.left() + 4.0, r.center().y), Align2::LEFT_CENTER, 8.6, true, Color32::from_black_alpha(180), r.width() - 6.0);
+            label(&p, things.and_then(|l| l.get(&n.pitch).cloned()).unwrap_or_else(|| note_name(n.pitch, flats)), pos2(r.left() + 4.0, r.center().y), Align2::LEFT_CENTER, 8.6, true, Color32::from_black_alpha(180), r.width() - 6.0);
         }
     }
     // Where the pitch goes, for notes that slide or waver.

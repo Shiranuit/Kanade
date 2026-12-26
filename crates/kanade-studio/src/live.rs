@@ -371,6 +371,7 @@ fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status:
     let mut turns = Turns::default();
     let mut heavy = false;
     let mut settings = shelf.changes();
+    let mut packs = kanade_engine::packs::changes();
     // The pattern played alone, if any.
     let mut only: Option<Alone> = None;
     // The song made for it, for one version of the song.
@@ -412,6 +413,12 @@ fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status:
             match awake.get_mut(&t) { Some(a) => a.0 = a.0.max(until), None => { awake.insert(t, (until, false)); again = true; } }
         }
         if std::mem::replace(&mut settings, shelf.changes()) != settings { again = true }
+        // Instruments have come or gone: those who play them look again.
+        let now = kanade_engine::packs::changes();
+        if std::mem::replace(&mut packs, now) != now {
+            for (t, x) in kanade_core::file::patches(&project) { if x.parts.iter().any(|q| q.kind.set().is_some()) { player.builder.reopen(t) } }
+            again = true;
+        }
         again |= turns.pass(player.is_playing(), Instant::now());
         again |= matches!(next, Some(Message::LookAgain));
         let was = only;

@@ -158,6 +158,26 @@ fn wav(seconds: f32) -> Vec<u8> {
     b
 }
 
+/// Recordings are only fetched when the user says so.
+fn instruments_are_offered(h: &mut Hand) {
+    let ask = "Download free real instruments?";
+    assert!(!h.sees(ask));
+    h.app.studio.ask_for("vsco-2-ce").unwrap();
+    assert!(h.sees(ask) && h.sees("An assistant would like to use them."));
+    h.choose("Not now");
+    assert!(!h.sees(ask) && h.app.settings.offered && !h.app.studio.is_fetching());
+    // A sound that needs them asks too, and one that does not is simply heard.
+    let violin = h.app.studio.ready_named("Solo violin", false).unwrap();
+    h.app.taste(&violin);
+    assert!(h.sees("The recordings of Solo violin are not on this computer yet."));
+    h.choose("Download");
+    h.wait();
+    assert!(kanade_studio::sources::all().iter().all(|s| s.here() == 0) && !h.sees(ask), "tests are offline, so nothing came");
+    (h.app.dialogs.settings, h.app.dialogs.group) = (true, crate::dialogs::INSTRUMENTS);
+    assert!(h.sees("VSCO 2 Community Edition") && h.sees("I have the zip..."));
+    h.choose("Done");
+}
+
 /// The panel of an extension, what it may do, and its page in the settings.
 fn an_extension_asks_first(h: &mut Hand) {
     let may = |h: &Hand| h.app.studio.kept_of(&kanade_core::extension::find("free_instruments").unwrap()).may;
@@ -241,10 +261,11 @@ fn a_person_can_make_a_song_and_a_random_one_breaks_nothing() {
     let before = h.song();
     h.app.browser.open_groups(&["Keys"]);
     h.rest();
-    let first = h.on(Page::Browser, 80.0, 164.0);
+    let first = h.find("Felt piano").expect("it is in the group of keys");
     h.click(first);
     h.wait();
-    assert_eq!(h.app.preview.as_ref().unwrap().path, crate::app::taste_of(&h.app.studio.ready()[0]));
+    let felt = h.app.studio.ready_named("Felt piano", false).unwrap();
+    assert_eq!(h.app.preview.as_ref().unwrap().path, crate::app::taste_of(&felt));
     let playing = |h: &Hand, want: bool| (0..100).any(|_| { std::thread::sleep(std::time::Duration::from_millis(10)); h.app.preview.as_ref().unwrap().live.status().playing == want });
     assert!(playing(&h, true));
     assert!(Arc::ptr_eq(&before, &h.song()));
@@ -252,9 +273,16 @@ fn a_person_can_make_a_song_and_a_random_one_breaks_nothing() {
     h.click(first);
     h.wait();
     assert!(playing(&h, false));
-    let keys = h.on(Page::Browser, 60.0, 139.0);
-    h.click(keys);
-    h.rest();
+    h.choose("Keys");
+    assert!(!h.sees("Felt piano"));
+    // A collection has a folder for each family of instruments.
+    let real = &kanade_studio::sources::all()[0].title;
+    h.choose(real);
+    assert!(h.sees("Strings") && !h.sees("Solo violin"));
+    h.choose("Strings");
+    assert!(h.sees("Solo violin"));
+    h.choose(real);
+    assert!(!h.sees("Solo violin"));
     // From the browser: a new track below all others.
     let first = h.song().clips[0].id;
     let synth = h.on(Page::Browser, 60.0, 89.0);
@@ -522,6 +550,7 @@ fn a_person_can_make_a_song_and_a_random_one_breaks_nothing() {
     h.app.dialogs = Default::default();
     h.app.create();
     h.rest();
+    instruments_are_offered(&mut h);
     an_extension_asks_first(&mut h);
     // Every step can be taken back, down to where the song began, and done again.
     for s in h.app.studio.workspace.songs() {

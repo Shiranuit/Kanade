@@ -95,15 +95,8 @@ pub fn write(path: &Path, sound: &Stereo, rate: u32, format: Format, repeat: boo
             std::fs::write(path, data).map_err(|e| bad(&e))
         }
         Format::Ogg { quality } => {
-            use vorbis_rs::{VorbisBitrateManagementStrategy as Strategy, VorbisEncoderBuilder};
             let file = std::io::BufWriter::new(std::fs::File::create(path).map_err(|e| bad(&e))?);
-            let (rate, two) = (NonZeroU32::new(rate).ok_or_else(|| bad(&"no sample rate"))?, NonZeroU8::MIN.saturating_add(1));
-            let mut e = VorbisEncoderBuilder::new(rate, two, file).map_err(|e| bad(&e))?.bitrate_management_strategy(Strategy::QualityVbr { target_quality: quality }).build().map_err(|e| bad(&e))?;
-            for (l, r) in sound[0].chunks(4096).zip(sound[1].chunks(4096)) {
-                e.encode_audio_block([l, r]).map_err(|e| bad(&e))?;
-            }
-            use std::io::Write;
-            e.finish().map_err(|e| bad(&e))?.flush().map_err(|e| bad(&e))
+            vorbis(&[&sound[0], &sound[1]], rate, quality, file).and_then(|mut f| Ok(std::io::Write::flush(&mut f)?)).map_err(|e| bad(&e))
         }
         #[cfg(windows)]
         Format::Mp3 { kbps } => crate::windows_encoder::encode(path, &integers(sound, 16), rate, kbps, false).map_err(|e| bad(&e)),
@@ -112,6 +105,21 @@ pub fn write(path: &Path, sound: &Stereo, rate: u32, format: Format, repeat: boo
         #[cfg(not(windows))]
         _ => fail("MP3 and M4A can only be written on Windows for now. OGG works everywhere"),
     }
+}
+
+/// The sides of a sound as Ogg Vorbis, one or two. `quality` goes from -0.2 to 1.
+pub fn ogg(sides: &[Vec<f32>], rate: u32, quality: f32) -> Result<Vec<u8>> {
+    vorbis(&sides.iter().map(Vec::as_slice).collect::<Vec<_>>(), rate, quality, vec![])
+}
+fn vorbis<W: std::io::Write>(sides: &[&[f32]], rate: u32, quality: f32, to: W) -> Result<W> {
+    use vorbis_rs::{VorbisBitrateManagementStrategy as Strategy, VorbisEncoderBuilder};
+    let bad = |e: &dyn std::fmt::Display| Error(e.to_string());
+    let (rate, many) = (NonZeroU32::new(rate).ok_or_else(|| bad(&"no sample rate"))?, NonZeroU8::new(sides.len() as u8).ok_or_else(|| bad(&"no sound"))?);
+    // With a fixed number inside, the same sound always gives the same file.
+    let mut e = VorbisEncoderBuilder::new_with_serial(rate, many, to, 1).bitrate_management_strategy(Strategy::QualityVbr { target_quality: quality }).build().map_err(|e| bad(&e))?;
+    let long = sides.iter().map(|s| s.len()).min().unwrap_or(0);
+    for i in (0..long).step_by(4096) { e.encode_audio_block(sides.iter().map(|s| &s[i..(i + 4096).min(long)]).collect::<Vec<_>>()).map_err(|e| bad(&e))?; }
+    e.finish().map_err(|e| bad(&e))
 }
 
 fn wav(data: &[u8], rate: u32, bits: u8, frames: u32, repeat: bool) -> Result<Vec<u8>> {

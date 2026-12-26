@@ -10,6 +10,7 @@ mod crew;
 pub mod reel;
 pub mod desk;
 pub mod extension;
+pub mod packs;
 pub mod patch;
 pub mod scope;
 mod tables;

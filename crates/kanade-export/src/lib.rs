@@ -8,7 +8,7 @@ mod windows_encoder;
 use kanade_core::Result;
 use kanade_engine::render::Stereo;
 
-pub use files::{Format, write};
+pub use files::{Format, ogg, write};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Loudness {

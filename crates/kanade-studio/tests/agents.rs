@@ -56,7 +56,7 @@ fn an_agent_gets_through_a_whole_song() {
     let list = tools["result"]["tools"].as_array().unwrap();
     for t in list {
         assert_eq!(t["inputSchema"]["type"], "object", "{t}");
-        let free = ["songs_list", "song_create", "song_open", "plugins_list", "sounds_find", "settings", "collection", "collection_change", "collection_export", "check", "jobs", "script", "sound_try", "patch_look", "sound_keep", "extensions", "models"].contains(&t["name"].as_str().unwrap());
+        let free = ["songs_list", "song_create", "song_open", "plugins_list", "sounds_find", "settings", "collection", "collection_change", "collection_export", "check", "jobs", "script", "sound_try", "patch_look", "sound_keep", "extensions", "models", "instruments"].contains(&t["name"].as_str().unwrap());
         assert!(free || t["inputSchema"]["required"].as_array().unwrap().contains(&json!("song")), "{} names its song", t["name"]);
     }
     println!("{} tools, {} characters", list.len(), tools["result"].to_string().len());
@@ -360,7 +360,7 @@ fn an_agent_builds_sounds_from_boxes() {
     // Boxes from another sound come along with their wires; a copied track leaves the first one as it was.
     let t = a.ok("track_change", json!({"song": song, "track": "Ready", "copy": true, "rename": "Mine"}));
     assert!(t.contains("Mine"), "{t}");
-    let t = a.ok("patch_change", json!({"song": song, "track": "Mine", "steps": [{"do": "copy", "ready": "Solo cello", "boxes": ["string", "vibrato"]}, {"do": "copy", "track": "Ready", "boxes": ["bell"]}]}));
+    let t = a.ok("patch_change", json!({"song": song, "track": "Mine", "steps": [{"do": "copy", "ready": "Koto", "boxes": ["string", "vibrato"]}, {"do": "copy", "track": "Ready", "boxes": ["bell"]}]}));
     assert!(t.contains("Copied string, vibrato") && t.contains("bell as bell2"), "{t}");
     assert_eq!(a.ok("patch_look", json!({"song": song, "track": "Ready"})), look);
     a.ok("track_change", json!({"song": song, "track": "Mine", "remove": true}));

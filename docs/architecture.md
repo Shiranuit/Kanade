@@ -12,7 +12,7 @@ Kanade is written in Rust. The window uses [egui](https://github.com/emilk/egui)
 | `kanade-studio` | Everything Kanade can do, for several songs at once. Holds the tools for assistants, and scripts |
 | `kanade-app` | The window, and the program `kanade` |
 
-Beside them lie `library`, the ready-made sounds as text, and `extensions`, with a workspace of its own for WebAssembly.
+Beside them lie `library`, the ready-made sounds as text, and `library/sources`, which says how free collections of recordings become instruments (`sources.rs` fetches and prepares them, `packs.rs` plays them, and `library/make_recipes.py` wrote the numbers). No recordings are in this repository. Then there is `extensions`, with a workspace of its own for WebAssembly.
 
 ## Rules worth keeping
 
@@ -36,7 +36,7 @@ cargo run -p kanade-app
 cargo test --workspace
 ```
 
-`cargo test -p kanade-studio --test library -- --nocapture` measures every ready-made sound: tuning, loudness, and whether it ends.
+`cargo test -p kanade-studio --test library -- --nocapture` measures every ready-made sound: tuning, loudness, and whether it ends. Real instruments are only measured where `KANADE_INSTRUMENTS` names a folder that has them. `cargo run --release -p kanade-studio --example collect -- <folder> vsco-2-ce` makes one, in `<folder>/instruments`.
 
 Set `KANADE_SILENT=1` for tests, so that nothing opens your speakers or microphone. The VST2 tests build a small plugin of their own.
 

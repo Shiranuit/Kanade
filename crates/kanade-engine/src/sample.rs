@@ -10,7 +10,7 @@ use kanade_core::{Error, Result, fail};
 use symphonia::core::codecs::audio::AudioDecoderOptions;
 use symphonia::core::errors::Error as Decode;
 use symphonia::core::formats::{TrackType, probe::Hint};
-use symphonia::core::io::MediaSourceStream;
+use symphonia::core::io::{MediaSource, MediaSourceStream};
 
 /// A recording in memory. Mono files share one buffer for both sides.
 #[derive(Debug, Clone)]
@@ -18,6 +18,29 @@ pub struct Sample {
     pub rate: u32,
     pub left: Arc<[f32]>,
     pub right: Arc<[f32]>,
+}
+
+/// Some programs write more into the head of a WAV file than belongs there, and strict readers then refuse it. Takes that out,
+/// and says whether there was any.
+pub fn mend_wav(data: &mut Vec<u8>) -> bool {
+    if data.len() < 12 || &data[..4] != b"RIFF" || &data[8..12] != b"WAVE" { return false }
+    let number = |d: &[u8], at: usize| d.get(at..at + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize);
+    let mut at = 12;
+    while let Some(size) = number(data, at + 4) {
+        let next = at.saturating_add(8).saturating_add(size).saturating_add(size % 2);
+        if next > data.len() { return false }
+        if &data[at..at + 4] == b"fmt " {
+            // Plain samples need 16 bytes. Anything else names its kind there.
+            if size <= 16 || matches!(size, 18 | 40) || !matches!(data[at + 8..at + 10], [1, 0]) { return false }
+            data.drain(at + 24..next);
+            data[at + 4..at + 8].copy_from_slice(&16u32.to_le_bytes());
+            let whole = data.len() as u32 - 8;
+            data[4..8].copy_from_slice(&whole.to_le_bytes());
+            return true;
+        }
+        at = next;
+    }
+    false
 }
 
 impl Sample {
@@ -39,10 +62,18 @@ impl Sample {
         }
         let bad = |e: &dyn std::fmt::Display| Error(format!("Could not read {}: {e}", path.display()));
         let file = std::fs::File::open(path).map_err(|e| bad(&e))?;
+        let ending = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        Self::of(file, ending).or_else(|e| {
+            if !ending.eq_ignore_ascii_case("wav") { return Err(e) }
+            let mut data = std::fs::read(path)?;
+            if mend_wav(&mut data) { Self::of(std::io::Cursor::new(data), ending) } else { Err(e) }
+        }).map_err(|e| bad(&e))
+    }
+    /// Reads a sound file from anywhere. `ending` is what its name would end with.
+    pub fn of(file: impl MediaSource + 'static, ending: &str) -> Result<Self> {
+        let bad = |e: &dyn std::fmt::Display| Error(e.to_string());
         let mut hint = Hint::new();
-        if let Some(e) = path.extension().and_then(|e| e.to_str()) {
-            hint.with_extension(e);
-        }
+        if !ending.is_empty() { hint.with_extension(ending); }
         let stream = MediaSourceStream::new(Box::new(file), Default::default());
         let mut format = symphonia::default::get_probe().probe(&hint, stream, Default::default(), Default::default()).map_err(|e| bad(&e))?;
         let track = format.default_track(TrackType::Audio).ok_or_else(|| bad(&"it has no sound"))?;
@@ -77,7 +108,7 @@ impl Sample {
             }
         }
         if left.is_empty() || rate == 0 {
-            return fail(format!("{} contains no sound", path.display()));
+            return fail("it contains no sound");
         }
         let left: Arc<[f32]> = left.into();
         let right = if stereo { right.into() } else { left.clone() };
@@ -213,11 +244,17 @@ pub struct Library {
     samples: HashMap<PathBuf, Arc<Sample>>,
     reversed: HashMap<PathBuf, Arc<Sample>>,
     fonts: HashMap<PathBuf, Arc<rustysynth::SoundFont>>,
+    packs: HashMap<String, Arc<crate::packs::Pack>>,
 }
 
 impl Library {
     pub fn new(rate: u32) -> Self {
-        Self { rate, cores: std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 4), loading: Arc::default(), samples: HashMap::new(), reversed: HashMap::new(), fonts: HashMap::new() }
+        Self { rate, cores: std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 4), loading: Arc::default(), samples: HashMap::new(), reversed: HashMap::new(), fonts: HashMap::new(), packs: HashMap::new() }
+    }
+    /// Holds a recorded instrument, so that it is there at once when it is wanted again. One that is not here is told by the box that plays it.
+    pub fn hold(&mut self, name: &str) {
+        if self.packs.contains_key(name) { return }
+        if let Ok(p) = crate::packs::load(name, self.rate, self.cores) { self.packs.insert(name.to_owned(), p); }
     }
     /// Reads many recordings at once. What cannot be read is told by `sample`.
     pub fn fetch<'a>(&mut self, paths: impl Iterator<Item = &'a PathBuf>) {

@@ -81,10 +81,11 @@ Every input is a number or a formula. A formula can use the names of parts and k
 | `drift` | `hz` | wanders between -1 and 1 without jumps, as a hand or breath does |
 | `vowel` | `input`, `place`, `size` | a mouth: a is 0, e 1, i 2, o 3, u 4 |
 | `recording` | `file`, `speed`, `begin`, `again` | a sound file |
+| `played` | `set` (such as `violin`, `flute`, `strings`), `hz`, `strength` | a real instrument, recorded note by note, if its [recordings](sounds.md#real-instruments) are here. `strength` picks its tone from soft to strong, not how loud it is |
 | `grains` | `file`, `place`, `speed`, `size`, `many`, `scatter`, `width` | a cloud of pieces from a sound file |
 | `extension` | `extension` (its name), `inputs` | [sound maths from others](extensions.md) |
 
-`stack`, `recording` and `grains` are stereo: use `name.left` and `name.right`. A `knob` is no part, but stands under `knobs`.
+`stack`, `recording`, `played` and `grains` are stereo: use `name.left` and `name.right`. A `knob` is no part, but stands under `knobs`.
 
 Instruments know `hz`, `pitch`, `velocity` and `gate`; effects know `left`, `right` and `input`; both know `beat`, `bpm` and `time`. The functions are `sin cos tanh abs sqrt floor fract db up note min max clamp mix`.
 

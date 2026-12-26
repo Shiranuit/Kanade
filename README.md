@@ -22,7 +22,7 @@
 - **Made for assistants.** Over 50 [MCP tools](docs/assistants.md). Leave a comment on a few bars, and your assistant reads it, does the work and answers.
 - **It hears for those who cannot.** Kanade measures tuning, balance, loudness and tone, so assistants and beginners know how something sounds.
 - **Ready for games and films.** Seamless loops, layers that fit to the sample, scenes, sections, and [descriptions for engines](docs/export.md).
-- **Sounds included.** Over 80 instruments and effects, with nothing to buy or download. Open any of them in the [sound editor](docs/sound-editor.md), and change it with boxes and wires while it plays.
+- **Sounds with nothing to buy.** Synths, pads, drums and effects are included, and real recorded instruments, from violin to harp, are a [free download](docs/sounds.md#real-instruments) that Kanade offers you. Open any of them in the [sound editor](docs/sound-editor.md), and change it with boxes and wires while it plays.
 - **Your sounds too.** SoundFonts, folders of recordings, and [VST3, VST2 and FL Studio instruments](docs/sounds.md).
 - **Open to more.** [Luau scripts](docs/scripts.md) use every tool as one step to undo. [Extensions in WebAssembly](docs/extensions.md) bring panels, settings and new sound maths, and can only do what you allow; two that come along find free sounds and instruments. [Trained networks](docs/models.md) can be added as tools, such as one that turns humming into notes.
 

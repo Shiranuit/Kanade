@@ -30,6 +30,8 @@ pub struct Browser {
     groups: HashSet<String>,
     /// A sound that is about to be kept, with its name, what it is good for, and whether it is an effect.
     keeping: Option<(kanade_core::Patch, String, bool)>,
+    /// Ready-made sounds whose recordings are not here, for one state of the instruments.
+    lacking: (u64, HashSet<String>),
 }
 
 impl Browser {
@@ -124,6 +126,8 @@ pub fn show(app: &mut App, ui: &mut Ui, r: Rect, s: Option<&Shown>) {
             sound::add(app, s, "New sound", crate::nodes::new_sound());
             app.view(s).tab = Some(crate::app::Tab::Nodes);
         }
+        if words.is_empty() && !app.studio.is_fetching() && kanade_studio::sources::all().first().is_some_and(|s| !app.browser.lacking.1.is_empty() && s.here() == 0)
+            && line(ui, 0, "Get real instruments...", Some(WARM), None, false).on_hover_text("Violins, flutes, horns, harp, piano and more, recorded note by note. They are free").clicked() { app.dialogs.offer = Some((kanade_studio::sources::all()[0].name.clone(), String::new())) }
         library(app, ui, false, &words, s);
         plugins(app, ui, &all, |x| x.instrument == Some(true), &hit, searching, s);
         ui.add_space(12.0);
@@ -179,6 +183,9 @@ pub fn show(app: &mut App, ui: &mut Ui, r: Rect, s: Option<&Shown>) {
 fn library(app: &mut App, ui: &mut Ui, effect: bool, words: &[String], s: &Shown) {
     let t = th();
     let all = app.studio.ready();
+    // Looking for files takes a moment, so it is done when instruments come or go.
+    let state = kanade_engine::packs::changes();
+    if app.browser.lacking.0 != state { app.browser.lacking = (state, all.iter().filter(|r| !kanade_studio::sources::missing(&r.patch).is_empty()).map(|r| r.patch.name.clone()).collect()) }
     let mut groups: Vec<&str> = all.iter().filter(|r| r.effect == effect).map(|r| r.group.as_str()).collect();
     groups.dedup();
     for g in groups {
@@ -186,11 +193,20 @@ fn library(app: &mut App, ui: &mut Ui, effect: bool, words: &[String], s: &Shown
         // Both lists may have such a group.
         let title = if g == kanade_studio::ready::OWN { if effect { "Effects you kept" } else { "Sounds you kept" } } else { g };
         if inside.is_empty() || !group(app, ui, title, inside.len(), !words.is_empty()) { continue }
+        let (mut family, mut shown) = ("", true);
         for r in inside {
+            // Collections are large, so each family of theirs is a folder. They follow each other.
+            if words.is_empty() && r.family != family {
+                family = &r.family;
+                shown = fold(app, ui, 1, family, &Path::new("collection").join(g).join(family));
+            }
+            if !shown { continue }
+            let depth = if family.is_empty() { 1 } else { 2 };
             let gift = match (r.instrument(), r.kind()) { (Some(i), _) => Gift::New(r.patch.name.clone(), i), (_, Some(k)) => Gift::Effect(r.patch.name.clone(), k), _ => continue };
             let playing = app.preview.as_ref().is_some_and(|v| v.path == crate::app::taste_of(r) && v.live.status().playing);
-            let about = [r.patch.about.as_str(), &r.patch.tags.join(", "), "Click to hear it"].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("\n");
-            if offer_with(app, ui, 1, &r.patch.name, t.accent, gift, s, &about, r.own.is_some(), playing) { app.taste(r) }
+            let lacks = app.browser.lacking.1.contains(&r.patch.name);
+            let about = [r.patch.about.as_str(), &r.patch.tags.join(", "), if lacks { "Its recordings are not on this computer yet. Click to get them, for free" } else { "Click to hear it" }].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join("\n");
+            if offer_with(app, ui, depth, &r.patch.name, if lacks { t.faint } else { t.accent }, gift, s, &about, r.own.is_some(), playing) { app.taste(r) }
         }
     }
 }
@@ -243,7 +259,7 @@ fn head(ui: &mut Ui, text: &str) {
 fn group(app: &mut App, ui: &mut Ui, name: &str, count: usize, searching: bool) -> bool {
     if searching { return true }
     let open = app.browser.groups.contains(name);
-    let x = line(ui, 0, name, None, Some(open), false);
+    let x = line_beside(ui, 0, name, None, Some(open), false, 34.0).on_hover_text(name);
     label(ui.painter(), count.to_string(), x.rect.right_center() - vec2(18.0, 0.0), Align2::RIGHT_CENTER, 11.0, false, th().faint, 30.0);
     if x.clicked() && !app.browser.groups.remove(name) { app.browser.groups.insert(name.to_owned()); }
     open
@@ -357,6 +373,11 @@ fn arrow(p: &Painter, c: Pos2, open: bool, color: Color32) {
 }
 
 pub fn line(ui: &mut Ui, depth: usize, text: &str, mark: Option<Color32>, open: Option<bool>, on: bool) -> Response {
+    line_beside(ui, depth, text, mark, open, on, 0.0)
+}
+
+/// The same, with some room at its right end for something else.
+fn line_beside(ui: &mut Ui, depth: usize, text: &str, mark: Option<Color32>, open: Option<bool>, on: bool, room: f32) -> Response {
     let (r, x) = ui.allocate_exact_size(vec2(ui.available_width(), 25.0), Sense::click_and_drag());
     if !ui.is_rect_visible(r) { return x }
     let t = th();
@@ -366,7 +387,7 @@ pub fn line(ui: &mut Ui, depth: usize, text: &str, mark: Option<Color32>, open: 
     let mut left = q.left() + 10.0 + depth as f32 * 12.0;
     if let Some(o) = open { arrow(p, pos2(left + 3.0, r.center().y), o, t.dim); left += 14.0; }
     if let Some(c) = mark { flat(p, Rect::from_center_size(pos2(left + 3.5, r.center().y), Vec2::splat(7.0)), 2.0, c); left += 16.0; }
-    label(p, text, pos2(left, r.center().y), Align2::LEFT_CENTER, 12.5, false, if on || x.hovered() { t.text } else { mix(t.text, t.dim, 0.45) }, q.right() - left - 6.0);
+    label(p, text, pos2(left, r.center().y), Align2::LEFT_CENTER, 12.5, false, if on || x.hovered() { t.text } else { mix(t.text, t.dim, 0.45) }, q.right() - left - 6.0 - room);
     x
 }
 

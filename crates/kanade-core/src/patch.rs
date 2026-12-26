@@ -243,6 +243,9 @@ pub enum PartKind {
     Table { #[serde(default = "bright")] table: Table, #[serde(default, skip_serializing_if = "Option::is_none")] file: Option<PathBuf>, hz: Formula, #[serde(default)] place: Formula },
     /// Plays a recording once. `speed` 1 is as recorded: with `hz / note(60)` it follows the keys if it was recorded at C4.
     Recording { file: PathBuf, #[serde(default = "f_one")] speed: Formula, #[serde(default)] begin: f32, #[serde(default)] again: bool },
+    /// A real instrument from recordings of all its notes: `set` is one that comes with Kanade or was fetched, such as "violin".
+    /// `strength` (0 to 1) chooses how hard it was played when recorded. It does not make it louder.
+    Played { set: String, #[serde(default = "f_hz")] hz: Formula, #[serde(default = "f_velocity")] strength: Formula },
     /// A cloud of tiny pieces from a recording, each `size` seconds long, `many` a second, cut out around `place` (0 to 1).
     Grains { file: PathBuf, place: Formula, #[serde(default = "f_one")] speed: Formula, #[serde(default = "f_size")] size: Formula, #[serde(default = "f_many")] many: Formula, #[serde(default = "f_few")] scatter: Formula, #[serde(default = "f_one")] width: Formula },
     /// A string that `input` sets in motion: a short noise plucks it. `ring` in seconds, `bright` and `stiff` from 0 to 1.
@@ -265,6 +268,8 @@ pub enum PartKind {
     Extension { extension: String, #[serde(default)] inputs: BTreeMap<String, Formula> },
 }
 
+fn f_hz() -> Formula { "hz".into() }
+fn f_velocity() -> Formula { "velocity".into() }
 fn bright() -> Table { Table::Named("bright".into()) }
 
 /// What a value is, to show and turn it sensibly.
@@ -297,7 +302,7 @@ pub struct Sort {
 const fn sort(key: &'static str, group: &'static str, title: &'static str, about: &'static str) -> Sort { Sort { key, group, title, about } }
 
 /// Every kind of part but those of extensions.
-pub const SORTS: [Sort; 24] = [
+pub const SORTS: [Sort; 25] = [
     sort("wave", "Tones", "Wave", "A plain tone: sine, triangle, saw or square"),
     sort("stack", "Tones", "Stack of waves", "Many waves at once, slightly apart. Wide and rich"),
     sort("table", "Tones", "Changing wave", "A tone whose colour moves through a row of waves"),
@@ -306,6 +311,7 @@ pub const SORTS: [Sort; 24] = [
     sort("bow", "Things that sound", "Bowed string", "A string under a bow"),
     sort("pipe", "Things that sound", "Pipe", "A flute or a clarinet that is blown"),
     sort("metal", "Things that sound", "Metal and skin", "Bars, bells, bowls, plates, gongs and drums to strike"),
+    sort("played", "Recordings", "Real instrument", "An instrument that was recorded note by note, such as a violin or a flute"),
     sort("recording", "Recordings", "Recording", "Plays a sound file with each note"),
     sort("grains", "Recordings", "Grains", "A cloud of tiny pieces cut from a sound file"),
     sort("filter", "Change a sound", "Filter", "Keeps the low, high or middle part of a sound"),
@@ -343,6 +349,7 @@ impl PartKind {
             "stack" => K::Stack { shape: Wave::Saw, hz: hz(), voices: many(), spread: f_spread(), width: n(1.0) },
             "table" => K::Table { table: bright(), file: None, hz: hz(), place: n(0.3) },
             "recording" => K::Recording { file: PathBuf::new(), speed: "hz / note(60)".into(), begin: 0.0, again: false },
+            "played" => K::Played { set: "violin".into(), hz: hz(), strength: f_velocity() },
             "grains" => K::Grains { file: PathBuf::new(), place: n(0.3), speed: "hz / note(60)".into(), size: f_size(), many: f_many(), scatter: f_few(), width: n(1.0) },
             "string" => K::String { input: n(0.0), hz: hz(), ring: f_ring(), bright: f_half(), stiff: n(0.0), at: n(0.0) },
             "bow" => K::Bow { hz: hz(), speed: f_strong(), force: f_half(), bright: f_half() },
@@ -360,20 +367,24 @@ impl PartKind {
         use PartKind as K;
         match self {
             K::Wave { .. } => "wave", K::Noise => "noise", K::Random { .. } => "random", K::Envelope(_) => "envelope", K::Filter { .. } => "filter", K::Ladder { .. } => "ladder", K::Delay { .. } => "delay",
-            K::Slow { .. } => "slow", K::Level { .. } => "level", K::Value { .. } => "value", K::Stack { .. } => "stack", K::Table { .. } => "table", K::Recording { .. } => "recording",
+            K::Slow { .. } => "slow", K::Level { .. } => "level", K::Value { .. } => "value", K::Stack { .. } => "stack", K::Table { .. } => "table", K::Recording { .. } => "recording", K::Played { .. } => "played",
             K::Grains { .. } => "grains", K::String { .. } => "string", K::Bow { .. } => "bow", K::Pipe { .. } => "pipe", K::Metal { .. } => "metal", K::Body { .. } => "body", K::Tone { .. } => "tone", K::Drift { .. } => "drift", K::Vowel { .. } => "vowel", K::Extension { .. } => "extension",
         }
     }
     /// Does it give a left and a right side?
     pub fn stereo(&self) -> bool {
         match self {
-            Self::Stack { .. } | Self::Recording { .. } | Self::Grains { .. } => true,
+            Self::Stack { .. } | Self::Recording { .. } | Self::Played { .. } | Self::Grains { .. } => true,
             Self::Extension { extension, .. } => extension::find_box(extension).is_some_and(|e| e.about.stereo),
             _ => false,
         }
     }
     pub fn file(&self) -> Option<&PathBuf> {
         match self { Self::Recording { file, .. } | Self::Grains { file, .. } => Some(file), Self::Table { file, .. } => file.as_ref(), _ => None }
+    }
+    /// The recorded instrument it plays, by name.
+    pub fn set(&self) -> Option<&str> {
+        if let Self::Played { set, .. } = self { Some(set) } else { None }
     }
     pub fn file_mut(&mut self) -> Option<&mut PathBuf> {
         match self { Self::Recording { file, .. } | Self::Grains { file, .. } => Some(file), Self::Table { file, .. } => file.as_mut(), _ => None }
@@ -400,6 +411,7 @@ impl PartKind {
             K::Stack { .. } => vec![hz("The pitch"), socket("spread", Plain, 18.0, 0.0, 100.0, "How far the waves lie apart, in hundredths of a semitone"), socket("width", Share, 1.0, 0.0, 1.0, "From the middle to far left and right")],
             K::Table { .. } => vec![hz("The pitch"), socket("place", Share, 0.0, 0.0, 1.0, "Which wave: 0 is the first, 1 the last")],
             K::Recording { .. } => vec![socket("speed", Plain, 1.0, 0.0, 4.0, "1 is as recorded, 2 an octave higher")],
+            K::Played { .. } => vec![hz("The pitch"), socket("strength", Share, 0.7, 0.0, 1.0, "How hard it was played when recorded: from soft to strong. This is its tone, not how loud it is")],
             K::Grains { .. } => vec![socket("place", Share, 0.0, 0.0, 1.0, "Where in the recording: 0 is its beginning, 1 its end"), socket("speed", Plain, 1.0, 0.0, 4.0, "The pitch: 1 is as recorded, 2 an octave higher"), socket("size", Seconds, 0.12, 0.005, 1.0, "How long a piece is"), socket("many", Plain, 24.0, 0.5, 200.0, "Pieces in a second"), socket("scatter", Share, 0.2, 0.0, 1.0, "How far from `place` they may be cut"), socket("width", Share, 1.0, 0.0, 1.0, "From the middle to far left and right")],
             K::String { .. } => vec![sound("What sets it in motion, such as a short noise"), hz("The pitch"), ring(), bright("From dull to clear"), socket("stiff", Share, 0.0, 0.0, 1.0, "From a gut string to a piano wire"), socket("at", Share, 0.0, 0.0, 0.5, "Where it is plucked: 0.5 in the middle, round and hollow; 0.1 near the end, thin and bright. Overtones with a node there stay silent. 0 leaves all of them")],
             K::Bow { .. } => vec![hz("The pitch"), socket("speed", Share, 0.0, 0.0, 1.0, "How fast the bow moves: its loudness"), socket("force", Share, 0.5, 0.0, 1.0, "How hard it presses: from airy to rough"), bright("From dull to clear")],
@@ -435,6 +447,7 @@ impl PartKind {
             K::Stack { hz, spread, width, .. } => vec![("hz", hz), ("spread", spread), ("width", width)],
             K::Table { hz, place, .. } => vec![("hz", hz), ("place", place)],
             K::Recording { speed, .. } => vec![("speed", speed)],
+            K::Played { hz, strength, .. } => vec![("hz", hz), ("strength", strength)],
             K::Grains { place, speed, size, many, scatter, width, .. } => vec![("place", place), ("speed", speed), ("size", size), ("many", many), ("scatter", scatter), ("width", width)],
             K::String { input, hz, ring, bright, stiff, at } => vec![("input", input), ("hz", hz), ("ring", ring), ("bright", bright), ("stiff", stiff), ("at", at)],
             K::Bow { hz, speed, force, bright } => vec![("hz", hz), ("speed", speed), ("force", force), ("bright", bright)],

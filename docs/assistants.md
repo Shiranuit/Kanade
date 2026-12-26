@@ -51,6 +51,7 @@ Assistants learn the details by themselves. This list shows what is possible.
 | Sounds | `sounds_find` `sound_try` `sound_keep` `origins` `plugins_list` `plugin_params` `plugin_set` `plugin_window` |
 | Building sounds | `patch_look` `patch_change` |
 | [Extensions](extensions.md), such as one that finds free sounds | `extensions` |
+| Real instruments, as a free download | [`instruments`](sounds.md#real-instruments) |
 | Trained networks, such as one that hears notes | [`models`](models.md) |
 | Mixing | `effect_add` `effect_change` `balance` |
 | Listening | `listen` `check` `compare` `sections_listen` `covered` `playback` `record` |

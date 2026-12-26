@@ -96,6 +96,8 @@ impl Still {
 /// A value of a box that nothing can be connected to.
 enum What {
     Choice(Vec<&'static str>, String),
+    /// One of the recorded instruments that are here.
+    Set(String),
     Number(f32, Range),
     Whole(u8, u8, u8),
     File(Option<PathBuf>),
@@ -128,6 +130,7 @@ fn settings(k: &PartKind) -> Vec<Setting> {
             all
         }
         PartKind::Recording { file, begin, again, .. } => vec![s("file", "File", What::File(Some(file.clone()))), s("begin", "Begins at", time(*begin, 0.0)), s("again", "Again and again", What::Switch(*again))],
+        PartKind::Played { set, .. } => vec![s("set", "Plays", What::Set(set.clone()))],
         PartKind::Grains { file, .. } => vec![s("file", "File", What::File(Some(file.clone())))],
         _ => vec![],
     }
@@ -888,6 +891,14 @@ fn setting(app: &mut App, ui: &mut Ui, r: Rect, id: Id_, b: &Boxed, set: &Settin
             let q = ui.interact(v, id, Sense::click());
             plain(now, q.hovered());
             Popup::menu(&q).width(110.0).show(|ui| for x in all { if ui.selectable_label(*x == now, *x).clicked() { put(app, false, json!(x)); ui.close() } });
+        }
+        What::Set(now) => {
+            let q = ui.interact(v, id, Sense::click());
+            plain(now, q.hovered());
+            Popup::menu(&q).width(170.0).show(|ui| ScrollArea::vertical().max_height(320.0).show(ui, |ui| for x in kanade_engine::packs::all() {
+                let title = kanade_engine::packs::about(&x).map_or_else(|| x.clone(), |a| a.title.clone());
+                if ui.selectable_label(x == *now, title).clicked() { put(app, false, json!(x)); ui.close() }
+            }));
         }
         What::Number(x, range) => {
             let mut x = *x;

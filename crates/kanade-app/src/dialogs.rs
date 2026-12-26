@@ -50,6 +50,8 @@ pub struct Dialogs {
     details: Option<(String, String, String, u32)>,
     leaving: bool,
     leave: bool,
+    /// A collection of recordings the user is asked about, and why.
+    pub offer: Option<(String, String)>,
 }
 
 struct Exporting {
@@ -67,7 +69,7 @@ struct Exporting {
 
 impl Dialogs {
     pub fn open(&self) -> bool {
-        self.settings || self.rename.is_some() || self.closing.is_some() || !self.recover.is_empty() || self.export.is_some() || self.details.is_some() || self.leaving
+        self.settings || self.rename.is_some() || self.closing.is_some() || !self.recover.is_empty() || self.export.is_some() || self.details.is_some() || self.leaving || self.offer.is_some()
     }
     pub fn start_export(&mut self, s: &Shown) {
         if self.export.is_none() {
@@ -111,6 +113,7 @@ pub fn show(app: &mut App, ui: &mut Ui, s: Option<&Shown>) {
     closing(app, ui);
     recover(app, ui);
     settings(app, ui);
+    offer(app, ui);
     if !app.dialogs.settings { crate::panels::arrivals(app, ui) }
     let Some(s) = s else { return };
     crate::sections::window(app, ui.ctx(), s);
@@ -126,14 +129,16 @@ pub fn show(app: &mut App, ui: &mut Ui, s: Option<&Shown>) {
 }
 
 /// The groups of the settings, each with its name and what it is about.
-pub const EXTENSIONS: usize = 8;
-pub const MODELS: usize = 6;
-const GROUPS: [(&str, &str); 9] = [
+pub const EXTENSIONS: usize = 9;
+pub const MODELS: usize = 7;
+pub const INSTRUMENTS: usize = 5;
+const GROUPS: [(&str, &str); 10] = [
     ("Sound", "Where you hear Kanade, and what it records from"),
     ("Performance", "How much of the computer Kanade may use"),
     ("Kept sounds", "Tracks that nobody changes can be played from the disk instead of being calculated again and again. You hear no difference"),
     ("Look", "Colours and movement"),
     ("Folders", "Where Kanade finds sounds and plugins"),
+    ("Instruments", "Real instruments, recorded note by note. They are free, and none comes with Kanade: you choose what is downloaded"),
     ("Assistants", "Let an AI assistant work in Kanade with you"),
     ("Models", "Trained networks that others have made, as extra tools. They run on this computer only"),
     ("Keys", "The most useful keys and mouse moves"),
@@ -190,9 +195,10 @@ fn settings(app: &mut App, ui: &Ui) {
                         ui.checkbox(&mut x.follow, "Scroll along with the song while it plays");
                     }
                     4 => folders_page(app, ui, &mut x),
-                    5 => assistants_page(app, ui),
+                    INSTRUMENTS => instruments_page(app, ui),
+                    6 => assistants_page(app, ui),
                     MODELS => models_page(app, ui, &mut x),
-                    7 => keys_page(ui),
+                    8 => keys_page(ui),
                     _ => match &own { Some(n) => crate::panels::page(app, ui, n), None => crate::panels::overview(app, ui, &mut x.no_installs) },
                 });
             });
@@ -349,6 +355,66 @@ fn assistants_page(app: &mut App, ui: &mut Ui) {
     });
     line(ui, "Claude Code", "Run this once in a terminal. Assistants then see the same songs as this window, and every change they make can be undone.", format!("claude mcp add --scope user kanade -- \"{exe}\" mcp"));
     line(ui, "Other assistants", "For any program that speaks MCP: the command that connects it, and its argument", format!("\"{exe}\" mcp"));
+}
+
+fn instruments_page(app: &mut App, ui: &mut Ui) {
+    let busy = app.studio.is_fetching();
+    for s in kanade_studio::sources::all() {
+        let (here, all) = (s.here(), s.instruments.len());
+        setting(ui, &s.title, &format!("By {}, licence {}. {}", s.maker, s.licence, if s.complete() { format!("All {all} instruments are on this computer") } else { format!("A download of {}. Only the {all} finished instruments are kept, which need {}", s.large(), s.small()) }), |ui| {
+            ui.add(Label::new(&s.about).wrap());
+            ui.horizontal(|ui| {
+                if !s.complete() {
+                    let text = if busy { "Fetching..." } else if here > 0 { "Download the rest" } else { "Download" };
+                    if ui.add_enabled(!busy, Button::new(text)).on_hover_text("From its makers' page on GitHub").clicked() { get(app, &s.name, false) }
+                    if ui.add_enabled(!busy, Button::new("I have the zip...")).on_hover_text("Choose the archive if you have downloaded it yourself. Nothing is fetched then").clicked() { get(app, &s.name, true) }
+                }
+                if here > 0 && ui.add_enabled(!busy, Button::new("Remove")).on_hover_text("Deletes its instruments from this computer. Songs that use them are silent there until you download them again").clicked() && let Err(e) = app.studio.drop_source(&s.name) { app.toast(e.0, true) }
+                ui.hyperlink_to("About it", &s.link);
+            });
+        });
+    }
+    setting(ui, "They lie in", "", |ui| { ui.add(Label::new(app.studio.instruments.display().to_string()).truncate().selectable(true)); });
+}
+
+/// Has a collection fetched, or made from an archive the user chooses.
+fn get(app: &mut App, name: &str, own: bool) {
+    let (studio, name) = (app.studio.clone(), name.to_owned());
+    let title = kanade_studio::sources::named(&name).map_or(String::new(), |s| s.title.clone());
+    app.work(&format!("{} {title}", if own { "Reading" } else { "Downloading" }), move || {
+        let file = if own { Some(crate::files::FileDialog::new().add_filter("Archive", &["zip"]).pick_file().ok_or(kanade_core::Error(String::new()))?) } else { None };
+        studio.fetch_source(&name, file.as_deref(), &kanade_core::Author::User)
+    }, |app, l| app.toast(format!("{} real instruments are ready to play", l.len()), false));
+}
+
+/// Asks whether a collection may be fetched: at the first start, when a sound needs it, or when an assistant would like it.
+fn offer(app: &mut App, ui: &Ui) {
+    let wish = app.studio.wished.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(n) = wish { app.dialogs.offer = Some((n, "An assistant would like to use them.".into())) }
+    // One question at a time.
+    if app.dialogs.settings || !app.dialogs.recover.is_empty() { return }
+    let Some((name, why)) = app.dialogs.offer.clone() else { return };
+    let Some(s) = kanade_studio::sources::named(&name).ok().filter(|s| !s.complete() && !app.studio.is_fetching()) else { app.dialogs.offer = None; return };
+    let t = th();
+    let mut answer = None;
+    let closed = modal(ui, "offer", 470.0, |ui| {
+        ui.heading("Download free real instruments?");
+        ui.add_space(8.0);
+        if !why.is_empty() { ui.add(Label::new(why).wrap()); ui.add_space(4.0); }
+        ui.add(Label::new(format!("{}.", s.about)).wrap());
+        ui.add_space(6.0);
+        ui.add(Label::new(RichText::new(format!("They were recorded note by note by {} for \"{}\" and may be used for everything ({}). Kanade downloads {} from GitHub, makes {} instruments of it and keeps only those, {}. You can go on working meanwhile.", s.maker, s.title, s.licence, s.large(), s.instruments.len(), s.small())).color(t.dim)).wrap());
+        ui.hyperlink_to("About it", &s.link);
+        row(ui, |ui| {
+            if accent(ui, "Download") { answer = Some(Some(false)) }
+            if plain(ui, "Not now") { answer = Some(None) }
+            if plain(ui, "I have the zip...") { answer = Some(Some(true)) }
+        });
+    });
+    if answer.is_none() && !closed { return }
+    app.dialogs.offer = None;
+    if !app.settings.offered { app.settings.offered = true; app.save_settings() }
+    match answer { Some(Some(own)) => get(app, &name, own), _ => app.toast("You find them later under Settings > Instruments", false) }
 }
 
 fn models_page(app: &mut App, ui: &mut Ui, x: &mut Prefs) {

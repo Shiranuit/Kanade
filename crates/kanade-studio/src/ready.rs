@@ -15,6 +15,8 @@ use crate::{Studio, lock};
 #[derive(Debug, Clone, PartialEq)]
 pub struct Ready {
     pub group: String,
+    /// Within a collection of recordings: strings, winds and so on.
+    pub family: String,
     pub effect: bool,
     pub patch: Patch,
     /// Its file, when the user kept it.
@@ -34,7 +36,7 @@ pub const OWN: &str = "Your own";
 macro_rules! library {
     ($($name:literal, $file:literal, $effect:literal;)*) => { [$(($name, include_str!(concat!("../../../library/", $file, ".json")), $effect)),*] };
 }
-/// What comes with Kanade. The groups are in this order in the browser.
+/// Real instruments, whose recordings may have to be fetched, and what comes with Kanade. The groups are in this order in the browser.
 static LIBRARY: LazyLock<Vec<Ready>> = LazyLock::new(|| {
     let all = library! {
         "Keys", "keys", false;
@@ -51,10 +53,11 @@ static LIBRARY: LazyLock<Vec<Ready>> = LazyLock::new(|| {
         "Space and echo", "space", true;
         "Colour and movement", "colour", true;
     };
-    all.into_iter().flat_map(|(group, text, effect)| {
+    let real = crate::sources::all().iter().flat_map(|s| s.instruments.iter().map(|i| Ready { group: s.title.clone(), family: i.family.clone(), effect: false, patch: i.sound(), own: None }));
+    real.chain(all.into_iter().flat_map(|(group, text, effect)| {
         let list: Vec<Patch> = serde_json::from_str(text).unwrap_or_default();
-        list.into_iter().map(move |patch| Ready { group: group.into(), effect, patch, own: None })
-    }).collect()
+        list.into_iter().map(move |patch| Ready { group: group.into(), family: String::new(), effect, patch, own: None })
+    })).collect()
 });
 
 /// The extensions that come with Kanade.
@@ -67,9 +70,13 @@ impl Ready {
     pub fn kind(&self) -> Option<EffectKind> {
         self.effect.then(|| EffectKind::Patch(self.patch.clone()))
     }
+    /// The lowest and highest key it was recorded for, if it plays recordings.
+    pub fn keys(&self) -> Option<(u8, u8)> {
+        self.patch.parts.iter().filter_map(|q| Some(kanade_engine::packs::about(q.kind.set()?)?.keys())).reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
+    }
     /// Does it have all of these words, in small letters, somewhere in what is said about it?
     pub fn fits(&self, words: &[String]) -> bool {
-        let text = format!("{} {} {} {}", self.patch.name, self.group, self.patch.about, self.patch.tags.join(" ")).to_lowercase();
+        let text = format!("{} {} {} {} {}", self.patch.name, self.group, self.family, self.patch.about, self.patch.tags.join(" ")).to_lowercase();
         words.iter().all(|w| text.contains(w.as_str()))
     }
 }
@@ -117,7 +124,14 @@ pub fn taste(r: &Ready) -> Result<Project> {
     for x in &mut p.tempo { x.bpm = 96.0 }
     let kit = r.patch.name.contains("kit");
     // Start, length and key of each note.
+    let things: Vec<(f64, f64, u8)>;
     let notes: &[(f64, f64, u8)] = match r.group.as_str() {
+        // A few of the things on its keys.
+        _ if let Some(n) = crate::sources::names(&r.patch) => {
+            let keys: Vec<u8> = n.keys().copied().collect();
+            things = (0..8).map(|i| (i as f64 * 0.75, 0.75, keys[(i * keys.len() / 8).min(keys.len() - 1)])).collect();
+            &things
+        }
         _ if kit => &[(0.0, 0.5, 36), (0.0, 0.5, 42), (0.5, 0.5, 42), (1.0, 0.5, 38), (1.0, 0.5, 42), (1.5, 0.5, 46), (2.0, 0.5, 36), (2.5, 0.5, 36), (3.0, 0.5, 38), (3.5, 0.5, 45), (4.0, 1.0, 49)],
         "Drums" => &[(0.0, 0.5, 48), (1.0, 0.5, 48), (1.5, 0.5, 48), (2.0, 0.5, 55), (3.0, 1.0, 43)],
         "Basses" => &[(0.0, 1.0, 38), (1.0, 0.5, 38), (1.5, 0.5, 45), (2.0, 2.0, 41)],
@@ -129,14 +143,19 @@ pub fn taste(r: &Ready) -> Result<Project> {
     let source = match r.instrument() {
         Some(i) => i,
         None => {
-            let Some(plain) = LIBRARY.iter().find(|x| x.patch.name == "Harp").or_else(|| LIBRARY.iter().find(|x| !x.effect)).and_then(Ready::instrument) else { return fail("There is no sound to try it with") };
+            let Some(plain) = LIBRARY.iter().find(|x| x.patch.name == "Koto").or_else(|| LIBRARY.iter().find(|x| !x.effect)).and_then(Ready::instrument) else { return fail("There is no sound to try it with") };
             plain
         }
     };
+    // In the middle of what it can play.
+    let by = r.keys().filter(|_| crate::sources::names(&r.patch).is_none()).map_or(0, |(low, high)| {
+        let (least, most) = notes.iter().fold((127, 0), |a, n| (a.0.min(n.2 as i32), a.1.max(n.2 as i32)));
+        ((low as i32 + high as i32 - least - most) as f32 / 24.0 - 0.1).round() as i32 * 12
+    });
     let t = p.add_track("Listen", Source::Instrument(Arc::new(source)));
     if let Some(k) = r.kind() { p.add_effect(t, k, None)?; }
     let q = p.add_pattern("Listen", 8.0);
-    p.pattern_mut(q)?.notes = notes.iter().map(|&(start, length, pitch)| Note { start, length, pitch, velocity: 96, bend: Default::default() }).collect();
+    p.pattern_mut(q)?.notes = notes.iter().map(|&(start, length, pitch)| Note { start, length, pitch: (pitch as i32 + by).clamp(0, 127) as u8, velocity: 96, bend: Default::default() }).collect();
     p.add_clip(t, 0.0, 8.0, Content::Pattern { pattern: q })?;
     Ok(p)
 }
@@ -181,7 +200,7 @@ impl Studio {
         if let Some(k) = &*known { return k.clone() }
         let mut own: Vec<Ready> = std::fs::read_dir(&self.own_sounds).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "json")).filter_map(|f| {
             let k: Kept = serde_json::from_slice(&std::fs::read(&f).ok()?).ok()?;
-            Some(Ready { group: OWN.into(), effect: k.effect, patch: k.sound, own: Some(f) })
+            Some(Ready { group: OWN.into(), family: String::new(), effect: k.effect, patch: k.sound, own: Some(f) })
         }).collect();
         own.sort_by_key(|r| r.patch.name.to_lowercase());
         own.extend(LIBRARY.iter().cloned());

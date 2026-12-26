@@ -84,7 +84,12 @@ What listeners notice when it is taken away, most noticeable first [6]:
 4. overtones that are not exact multiples,
 5. tiny quick movements of pitch, and last those of loudness.
 
-So spend effort in that order:
+For an instrument people know, begin with a recorded one: strings, winds, brass, piano, organ and percussion are recordings, most of them in several ways of playing
+(`Trumpet, short`, `Trumpet, muted`), so change the instrument with the music. `instruments` with `look` tells what is on the keys of percussion,
+and the box `played` puts them into sounds of your own. They are not part of Kanade: look with the tool `instruments` whether they are here. If not,
+`fetch` asks the user in the window, who decides. Do not go on with a silent track or a poor stand-in without telling them. Calculated boxes alone rarely pass for a violin, a flute or a voice.
+
+For calculated sounds, spend effort in that order:
 
 - Uneven overtones: a `body` box, and `at` on a `string` (where it is plucked).
 - Changing colour: an `envelope` or `drift` on a filter, on `bright` or on the pressure; high overtones that die sooner; strength

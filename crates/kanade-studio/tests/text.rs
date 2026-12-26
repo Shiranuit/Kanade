@@ -219,7 +219,7 @@ fn a_part_can_be_performed_and_still_read() {
     assert!(notes(0).swell == before.swell && notes(0).notes.last() == before.notes.last() && notes(0).notes[0] != before.notes[0]);
     assert!(a.no("pattern_shape", json!({"song": s, "pattern": "Tune", "perform": {"much": 4}})).contains("very free"));
     // An instrument that wavers by itself stops doing so, once its notes do: together they would sound steady.
-    a.ok("track_add", json!({"song": s, "name": "Bamboo", "kind": "ready", "ready": "Bamboo flute"}));
+    a.ok("track_add", json!({"song": s, "name": "Bamboo", "kind": "ready", "ready": "Shinobue"}));
     a.ok("pattern_write", json!({"song": s, "parts": [{"pattern": "Long", "track": "Bamboo", "melody": "D5:6 A5:6"}]}));
     let knob = || { let p = studio.song(s as SongId).unwrap().project(); match &p.tracks.iter().find(|t| t.name == "Bamboo").unwrap().source { kanade_core::Source::Instrument(i) => match &**i { kanade_core::Instrument::Patch(x) => x.knobs.iter().find(|k| k.name == "vibrato").unwrap().value, _ => panic!() }, _ => panic!() } };
     assert!(knob() > 0.0 && !a.ok("pattern_shape", json!({"song": s, "pattern": "Long", "transpose": 1})).contains("knob") && knob() > 0.0);

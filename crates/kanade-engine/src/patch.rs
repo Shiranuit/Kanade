@@ -17,6 +17,7 @@ use crate::instruments::{loudness, wave};
 use crate::sample::Sample;
 use crate::scope::Scope;
 use crate::tables::{Waves, waves};
+use crate::packs::{self, Pack};
 use crate::unit::{Context, Event, Queue, Spec, Unit};
 
 /// How much of a softer moment within a note is played as less strength, which boxes turn into tone.
@@ -43,6 +44,8 @@ enum State {
     Stack([f32; 16]),
     /// Where in the recording it is.
     Recording(f64),
+    /// Which recording of the instrument, once it is chosen, and where in it.
+    Played { zone: Option<usize>, at: f64, seed: u32 },
     Grains(Box<Cloud>),
     String(Box<StringBody>),
     Bow(Box<BowBody>, u32),
@@ -113,6 +116,7 @@ enum Fixed {
     Level(f32, f32),
     Sample(Arc<Sample>),
     Waves(Arc<Waves>),
+    Pack(Arc<Pack>),
     /// How far each voice of a stack lies from the pitch (-1 to 1), and how loud it is on both sides at full width.
     Stack(Box<[(f32, [f32; 2]); 16]>),
     /// Its place among the runners.
@@ -269,7 +273,7 @@ fn rested(state: &State, input: f32) -> Option<f32> {
 #[inline(always)]
 fn alone(state: &mut State, kind: &PartKind, fixed: &Fixed, input: [&Row; extension::INPUTS], still: [bool; extension::INPUTS], after: &mut [Row], n: usize, rate: f32) -> bool {
     let [a, b, c, d, e, f, ..] = input;
-    if let State::Stack(_) | State::Recording(_) | State::Grains(_) = &state {
+    if let State::Stack(_) | State::Recording(_) | State::Played { .. } | State::Grains(_) = &state {
         let [both, left, right, ..] = after else { return false };
         (*left, *right) = ([0.0; PIECE], [0.0; PIECE]);
         match (state, kind, fixed) {
@@ -307,6 +311,19 @@ fn alone(state: &mut State, kind: &PartKind, fixed: &Fixed, input: [&Row; extens
                     if *at >= len as f64 { if *again && len > 64 { *at %= len as f64 } else { break } }
                     [left[i], right[i]] = read(s, *at);
                     *at = (*at + a[i].clamp(0.0, 32.0) as f64).max(0.0);
+                }
+            }
+            (State::Played { zone, at, seed }, _, Fixed::Pack(p)) => {
+                // The note keeps the recording it began with, however far it slides.
+                let i = *zone.get_or_insert_with(|| p.zone(69.0 + 12.0 * (a[0].max(1.0) / 440.0).log2(), b[0], (noise(seed) + 1.0) * 0.5));
+                if let Some(z) = p.zones.get(i) {
+                    let len = z.sample.len() as f64;
+                    for i in 0..n {
+                        if let Some((from, to)) = z.round { if *at >= to { *at = from + (*at - to) % (to - from) } } else if *at >= len { break }
+                        let [l, r] = read(&z.sample, *at);
+                        (left[i], right[i]) = (l * z.gain, r * z.gain);
+                        *at += (a[i] / z.hz).clamp(0.0, 32.0) as f64;
+                    }
                 }
             }
             (State::Grains(cloud), _, Fixed::Sample(s)) => {
@@ -482,6 +499,7 @@ impl PatchUnit {
                 PartKind::Level { attack, release, .. } => Ok(Fixed::Level(pace(*attack, rate), pace(*release, rate))),
                 PartKind::Recording { file, .. } | PartKind::Grains { file, .. } => if file.as_os_str().is_empty() { kanade_core::fail(format!("{}: choose a recording for \"{}\"", patch.name, p.name)) } else { sample(file).map(Fixed::Sample) },
                 PartKind::Table { table, file, .. } => waves(table, file.as_ref()).map(Fixed::Waves),
+                PartKind::Played { set, .. } => packs::load(set, rate as u32, 3).map(Fixed::Pack),
                 PartKind::Stack { voices, .. } => Ok(Fixed::Stack(Box::new(spread(*voices as usize)))),
                 PartKind::Extension { extension: name, .. } => match extension::find_box(name) {
                     Some(e) => Runner::new(&e, rate, 32).map(|r| { runners.push(r); Fixed::Runner(runners.len() - 1) }),
@@ -505,6 +523,7 @@ impl PatchUnit {
                 PartKind::Value { .. } | PartKind::Extension { .. } => State::Nothing,
                 PartKind::Stack { .. } => State::Stack(scattered(seed)),
                 PartKind::Recording { .. } => State::Recording(0.0),
+                PartKind::Played { .. } => State::Played { zone: None, at: 0.0, seed },
                 PartKind::Grains { .. } => State::Grains(Box::new(Cloud { grains: [Grain::default(); CLOUD], next: 0.0, seed })),
                 PartKind::String { .. } => State::String(Box::new(StringBody::new(rate))),
                 PartKind::Bow { .. } => State::Bow(Box::new(BowBody::new(rate)), seed),
@@ -605,6 +624,7 @@ impl PatchUnit {
                         match s {
                             State::Noise(Hiss { own: seed, .. }) | State::Bow(_, seed) | State::Pipe(_, seed) | State::Random { seed, .. } | State::Drift { seed, .. } => *seed = own,
                             State::Grains(c) => c.seed = own,
+                            State::Played { seed, .. } => *seed = own,
                             State::Stack(x) => *x = scattered(own),
                             _ => {}
                         }
@@ -619,6 +639,7 @@ impl PatchUnit {
                         State::Line { data, low, .. } => { data.fill(0.0); *low = 0.0 }
                         State::One(x) => *x = f32::NAN,
                         State::Recording(at) => *at = if let PartKind::Recording { begin, .. } = p.kind { (begin * self.rate) as f64 } else { 0.0 },
+                        State::Played { zone, at, .. } => (*zone, *at) = (None, 0.0),
                         State::Grains(c) => { c.grains = [Grain::default(); CLOUD]; c.next = 0.0 }
                         State::String(b) => b.start(),
                         State::Bow(b, _) => b.start(),

@@ -317,3 +317,39 @@ fn equal_strikes_are_alike_but_no_copies() {
     assert!((0.05..4.0).contains(&apart), "{apart} dB from the softest to the loudest: {db:.1?}");
     assert!(all.windows(2).all(|w| w[0] != w[1]));
 }
+
+/// Every instrument made of recordings can be read, says who made it, and holds a note far longer than it was recorded.
+/// None comes with Kanade, so this needs a folder that has them all, in KANADE_INSTRUMENTS.
+#[test]
+fn recorded_instruments_hold_their_notes() {
+    use kanade_engine::packs;
+    // One that is missing says so and stays silent.
+    let play = |set: &str| patch(json!({"voices": 2, "parts": [{"name": "it", "part": "played", "set": set}], "out": "it.left", "right": "it.right"}));
+    let mut u = unit(&play("lost"));
+    assert!(u.problems[0].contains("lost"), "{:?}", u.problems);
+    on(&mut u, 72);
+    assert_eq!(loud(&run(&mut u, 0.3)), 0.0);
+    assert!(packs::find("../violin").is_none());
+    let Some(folder) = std::env::var_os("KANADE_INSTRUMENTS") else { return eprintln!("NOT CHECKED: no recorded instruments. Give their folder in KANADE_INSTRUMENTS") };
+    packs::look_in(folder.as_ref());
+    let all = packs::all();
+    assert!(all.len() > 30, "{all:?}");
+    for name in &all {
+        let a = packs::about(name).unwrap();
+        assert!(a.licence.starts_with("CC0") && !a.maker.is_empty() && a.link.starts_with("https://"), "{name}");
+        assert!(a.keys().0 < a.keys().1, "{name}");
+    }
+    for set in ["violin", "flute", "strings", "ocarina"] {
+        let mut u = unit(&play(set));
+        assert!(u.problems.is_empty(), "{set}");
+        on(&mut u, 72);
+        let x = run(&mut u, 20.0);
+        let each: Vec<f32> = x[RATE as usize..].chunks(RATE as usize / 2).map(loud).collect();
+        let (low, high) = each.iter().fold((f32::MAX, 0f32), |m, l| (m.0.min(*l), m.1.max(*l)));
+        assert!(low > high * 0.3, "{set} goes from {high} to {low}");
+        // No step where it goes round: nothing jumps more than it does while it is played for the first time.
+        let jump = |x: &[f32]| x.windows(3).map(|w| (w[2] - 2.0 * w[1] + w[0]).abs()).fold(0f32, f32::max);
+        let first = jump(&x[4800..RATE as usize * 3]);
+        assert!(jump(&x[RATE as usize * 3..]) < first * 2.5, "{set} clicks: {} after {first}", jump(&x[RATE as usize * 3..]));
+    }
+}

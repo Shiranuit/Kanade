@@ -1790,6 +1790,18 @@ pub struct ModelFile {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct Instruments {
+    /// Name of a collection to fetch. The user is asked in Kanade's window, and nothing is fetched before they agree.
+    pub fetch: Option<String>,
+    /// Its archive (.zip), if it lies on this computer already. Nothing is fetched then, and nobody is asked.
+    pub file: Option<PathBuf>,
+    /// Name of an instrument such as percussion, to see what is on its keys.
+    pub look: Option<String>,
+    /// Name of one whose instruments are deleted from this computer. Only when the user wants that.
+    pub remove: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct Models {
     /// Name of a model to fetch. One that Kanade knows needs nothing more.
     pub install: Option<String>,
@@ -1877,7 +1889,7 @@ macro_rules! tools {
         }
     };
 }
-tools!(patch_look patch_change sound_keep extensions models balance covered sections_listen songs_list song_create song_open song_save song_close song_read song_change track_add track_change pattern_write pattern_read pattern_shape clips_place clips_change effect_add effect_change layer_change collection collection_change collection_place collection_export version alternatives proposal origins scene_change scene_run section_order automation_set plugins_list plugin_params plugin_set plugin_window harmony tune_look playback record compose settings show comments_read comment_write listen sound_try compare check jobs export history midi_import midi_export sounds_find script);
+tools!(patch_look patch_change sound_keep extensions models instruments balance covered sections_listen songs_list song_create song_open song_save song_close song_read song_change track_add track_change pattern_write pattern_read pattern_shape clips_place clips_change effect_add effect_change layer_change collection collection_change collection_place collection_export version alternatives proposal origins scene_change scene_run section_order automation_set plugins_list plugin_params plugin_set plugin_window harmony tune_look playback record compose settings show comments_read comment_write listen sound_try compare check jobs export history midi_import midi_export sounds_find script);
 
 impl Server {
     /// Does the tool only look?
@@ -2131,6 +2143,7 @@ fn sound_from(s: &Studio, a: &Sound) -> Result<(Instrument, String)> {
             let mut r = s.ready_named(a.ready.as_deref().ok_or_else(|| Error("Give `ready`, the name of the sound".into()))?, false)?.patch;
             turn_knobs(&mut r, a.settings.clone().unwrap_or_default())?;
             about = format!("{}. {}{}", r.name, r.about, if r.knobs.is_empty() { String::new() } else { format!(". Knobs: {}", r.knobs.iter().map(|k| format!("{} {} ({} to {})", k.name, k.value, k.low, k.high)).collect::<Vec<_>>().join(", ")) });
+            for x in crate::sources::missing(&r) { let _ = write!(about, ". It is SILENT: its recordings are not on this computer. They belong to {}, which the tool instruments can fetch if the user agrees", x.name); }
             Instrument::Patch(r)
         }
         Kind::Recordings | Kind::Shared => return fail("This is no instrument"),
@@ -3907,10 +3920,10 @@ impl Server {
                 let all = s.ready();
                 let hits: Vec<_> = all.iter().filter(|r| r.fits(&words)).collect();
                 let mut t = format!("{} ready-made sounds. Use instruments with track_add {{kind: \"ready\", ready: name}}, effects with effect_add {{effect: name}}.", hits.len());
-                let mut group = "";
+                let mut group = ("", "");
                 for r in hits.iter().take(most) {
-                    if group != r.group { group = &r.group; let _ = write!(t, "\n\n{}{}", group.to_uppercase(), if r.effect { " (effects)" } else { "" }); }
-                    let _ = write!(t, "\n{}: {}{}", r.patch.name, r.patch.about, if r.patch.tags.is_empty() { String::new() } else { format!(" [{}]", r.patch.tags.join(", ")) });
+                    if group != (&*r.group, &*r.family) { group = (&r.group, &r.family); let _ = write!(t, "\n\n{}{}{}{}", group.0.to_uppercase(), if group.1.is_empty() { "" } else { ": " }, group.1, if r.effect { " (effects)" } else { "" }); }
+                    let _ = write!(t, "\n{}{}: {}{}", r.patch.name, if crate::sources::missing(&r.patch).is_empty() { "" } else { " (NOT HERE, see the tool instruments)" }, r.patch.about, if r.patch.tags.is_empty() { String::new() } else { format!(" [{}]", r.patch.tags.join(", ")) });
                 }
                 return Ok(t.into());
             };
@@ -4061,6 +4074,34 @@ impl Server {
             }
             for b in &s.broken { let _ = writeln!(t, "NOT USABLE {b}"); }
             let _ = write!(t, "They lie in {}", s.extensions.display());
+            Ok(t.into())
+        })
+        .await
+    }
+
+    #[tool(description = "Real instruments, recorded note by note, such as violins, flutes, horns, harp and piano. None comes with Kanade: they are made from free collections of recordings (CC0), which the user can have fetched. Without anything, lists the collections, what each has and whether it is here. `fetch` asks the user in the window; look again later whether it has arrived")]
+    async fn instruments(&self, Parameters(a): Parameters<Instruments>, call: Call) -> Out {
+        self.run(call, move |s, by| {
+            use crate::sources;
+            if let Some(n) = &a.remove { let x = s.drop_source(n)?; return Ok(format!("The instruments of {} are gone from this computer", x.title).into()) }
+            if let Some(n) = &a.look {
+                let r = sources::all().iter().flat_map(|x| &x.instruments).find(|i| i.name.eq_ignore_ascii_case(n) || i.title.eq_ignore_ascii_case(n)).ok_or_else(|| Error(format!("There is no instrument \"{n}\"")))?;
+                if r.names.is_empty() { return Ok(format!("{} is played like any instrument, from low to high", r.title).into()) }
+                return Ok(format!("{}: {}", r.title, r.names.iter().map(|(k, x)| format!("{} ({k}) {x}", theory::note_name(*k, false))).collect::<Vec<_>>().join(", ")).into());
+            }
+            match (&a.fetch, &a.file) {
+                (Some(n), Some(f)) => return Ok(format!("Here now: {}", s.fetch_source(n, Some(f), by)?.join(", ")).into()),
+                (Some(n), None) => { let x = s.ask_for(n)?; return Ok(format!("Kanade's window now asks the user whether {} ({}) may be fetched. Tell them. If no window is open, they can start Kanade and look under Settings > Instruments", x.title, x.large()).into()) }
+                (None, Some(_)) => return fail("Say with `fetch` which collection that file is"),
+                _ => {}
+            }
+            let mut t = String::new();
+            for x in sources::all() {
+                let state = if x.complete() { "here".into() } else if x.here() > 0 { format!("{} of {} instruments are here", x.here(), x.instruments.len()) } else { "NOT HERE".into() };
+                let _ = writeln!(t, "{} ({state}): {}. {}. By {}, {}, {}. A download of {}, of which only the finished instruments are kept\n  {}", x.name, x.title, x.about, x.maker, x.licence, x.link, x.large(), x.instruments.iter().map(|i| i.title.as_str()).collect::<Vec<_>>().join("; "));
+            }
+            if s.is_fetching() { t += "Some are on their way right now\n" }
+            let _ = write!(t, "They lie in {}", s.instruments.display());
             Ok(t.into())
         })
         .await

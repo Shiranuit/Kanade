@@ -129,6 +129,13 @@ impl Studio {
             let (o, from) = self.origin_of(p, &path, &known, &mut seen);
             add(path.file_name().unwrap_or_default().to_string_lossy().into_owned(), what, path.parent().map(Path::to_owned), track, o, from);
         }
+        for (track, x) in kanade_core::file::patches(p) {
+            for set in x.parts.iter().filter_map(|q| q.kind.set()) {
+                let about = kanade_engine::packs::about(set);
+                let title = about.as_ref().map_or_else(|| set.to_owned(), |a| a.title.clone());
+                add(title, What::Recordings, None, track, about.map(|a| Origin { title: a.work.clone(), maker: a.maker.clone(), licence: a.licence.clone(), link: a.link.clone(), ..Default::default() }), None);
+            }
+        }
         for (name, track) in plugins {
             let o = p.origins.iter().find(|o| o.holds(&name)).map(|o| Origin { of: vec![], ..o.clone() });
             add(name, What::Plugin, None, track, o, None);

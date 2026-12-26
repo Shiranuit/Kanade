@@ -174,6 +174,7 @@ impl Kept {
             files.push(r.path.clone());
             (id, &r.state.component, &r.state.controller).hash(&mut Bytes(&mut text));
         }
+        files.extend(file::patches(alone).iter().flat_map(|x| &x.1.parts).filter_map(|q| kanade_engine::packs::find(q.kind.set()?)));
         files.sort();
         files.dedup();
         for f in files {

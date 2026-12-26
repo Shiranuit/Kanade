@@ -69,6 +69,20 @@ pub fn each_path(p: &mut Project, mut f: impl FnMut(&mut PathBuf)) {
     p.tracks.iter_mut().for_each(|t| effects(&mut t.effects, &mut f));
 }
 
+/// The patches of a song, with the tracks they are on or belong to.
+pub fn patches(p: &Project) -> Vec<(Id, &crate::Patch)> {
+    fn effects(id: Id, l: &[crate::Effect]) -> impl Iterator<Item = (Id, &crate::Patch)> {
+        l.iter().filter_map(move |e| if let EffectKind::Patch(x) = &*e.kind { Some((id, x)) } else { None })
+    }
+    let mut all = vec![];
+    for t in &p.tracks {
+        if let Some(Instrument::Patch(x)) = t.instrument().map(|i| &**i) { all.push((t.id, x)) }
+        all.extend(effects(t.id, &t.effects));
+    }
+    for c in &p.clips { all.extend(effects(c.track, c.effects())) }
+    all
+}
+
 /// The extensions that the patches of a song use, by name.
 pub fn extensions(p: &Project) -> std::collections::BTreeSet<String> {
     let a = p.tracks.iter().filter_map(|t| if let Some(Instrument::Patch(x)) = t.instrument().map(|i| &**i) { Some(x) } else { None });

@@ -78,24 +78,6 @@
     "right": "(all * 0.7 + far_wall * 0.35) * 0.418"
   },
   {
-    "name": "Harpsichord",
-    "about": "Two rows of strings plucked by quills",
-    "tags": ["old", "lively", "chords", "castle"],
-    "voices": 20,
-    "knobs": [],
-    "parts": [
-      {"name": "hiss", "part": "noise"},
-      {"name": "quill", "part": "envelope", "attack": 0.0003, "decay": 0.002, "sustain": 0, "release": 0.005},
-      {"name": "pick", "part": "filter", "shape": "low", "input": "quill + hiss * quill * 0.3", "hz": "1500 + hz * 6", "resonance": 0},
-      {"name": "long", "part": "string", "input": "pick", "hz": "hz", "ring": "3.5 * up((60 - pitch) / 30)", "bright": 0.8, "stiff": 0.05},
-      {"name": "short", "part": "string", "input": "pick", "hz": "hz * 2.001", "ring": "2.4 * up((60 - pitch) / 30)", "bright": 0.84, "stiff": 0.05},
-      {"name": "damper", "part": "envelope", "attack": 0.001, "decay": 0.1, "sustain": 1, "release": 0.09}
-    ],
-    "out": "((long + short * 0.35) * damper * (0.75 + 0.25 * velocity)) * 0.811",
-    "right": "((long * 0.8 + short * 0.6) * damper * (0.75 + 0.25 * velocity)) * 0.811",
-    "room": {"amount": 0.26, "seconds": 1.2, "soft": 0.5}
-  },
-  {
     "name": "Music box",
     "about": "Small steel teeth in a wooden box",
     "tags": ["childhood", "calm", "strange", "melody"],

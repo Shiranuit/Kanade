@@ -118,28 +118,6 @@
     "right": "(air * pass * pass * velocity * sin(side * 1.57)) * 4.23"
   },
   {
-    "name": "Engine",
-    "about": "A motor that hums; \"speed\" makes it work harder",
-    "tags": ["unpitched", "effect", "machine", "space", "background", "loop"],
-    "voices": 4,
-    "knobs": [
-      {"name": "speed", "value": 0.3, "low": 0, "high": 1}
-    ],
-    "parts": [
-      {"name": "start", "part": "envelope", "attack": 0.4, "decay": 0.1, "sustain": 1, "release": 0.7},
-      {"name": "speedy", "part": "slow", "input": "speed", "seconds": 0.3},
-      {"name": "rev", "part": "value", "value": "hz * 0.5 * up(speedy * 1.6)"},
-      {"name": "pistons", "part": "stack", "shape": "saw", "hz": "rev", "voices": 4, "spread": 12, "width": 0.6},
-      {"name": "beat_wave", "part": "wave", "shape": "square", "hz": "rev * 0.25"},
-      {"name": "hiss", "part": "noise"},
-      {"name": "exhaust", "part": "filter", "shape": "band", "input": "hiss * (0.6 + beat_wave * 0.4)", "hz": "260 * up(speedy * 2)", "resonance": 0.4},
-      {"name": "left_box", "part": "filter", "shape": "low", "input": "pistons.left * (0.8 + beat_wave * 0.2) + exhaust * 0.8", "hz": "240 + 1800 * speedy", "resonance": 0.2},
-      {"name": "right_box", "part": "filter", "shape": "low", "input": "pistons.right * (0.8 + beat_wave * 0.2) + exhaust * 0.8", "hz": "240 + 1800 * speedy", "resonance": 0.2}
-    ],
-    "out": "(left_box * start * velocity) * 0.65",
-    "right": "(right_box * start * velocity) * 0.65"
-  },
-  {
     "name": "Wind",
     "about": "Gusts over an empty plain, for as long as the key is held",
     "tags": ["unpitched", "effect", "nature", "lonely", "background", "loop"],
@@ -159,27 +137,6 @@
     ],
     "out": "(left_air * swell * (0.65 + blow * 0.35) * velocity) * 3.34",
     "right": "(right_air * swell * (0.65 + turn_wind * 0.35) * velocity) * 3.34"
-  },
-  {
-    "name": "Rain",
-    "about": "Steady rain with single drops close by",
-    "tags": ["unpitched", "effect", "nature", "calm", "sad", "background", "loop"],
-    "voices": 3,
-    "knobs": [
-      {"name": "drops", "value": 0.6, "low": 0, "high": 1}
-    ],
-    "parts": [
-      {"name": "hiss", "part": "noise"},
-      {"name": "swell", "part": "envelope", "attack": 1, "decay": 0.5, "sustain": 1, "release": 1.8},
-      {"name": "sheet", "part": "filter", "shape": "high", "input": "hiss", "hz": 2400, "resonance": 0},
-      {"name": "far_rain", "part": "filter", "shape": "low", "input": "sheet", "hz": 9000, "resonance": 0},
-      {"name": "chance", "part": "random", "hz": 130},
-      {"name": "drop", "part": "value", "value": "max(0, chance - 0.93) * 10"},
-      {"name": "pool", "part": "metal", "shape": "drum", "input": "hiss * drop * 0.5", "hz": "1100 * up(chance2 * 0.7)", "ring": 0.03, "bright": 0.6},
-      {"name": "chance2", "part": "random", "hz": 22}
-    ],
-    "out": "((far_rain * 0.3 + pool * drops) * swell * velocity) * 3.3",
-    "right": "((far_rain * 0.3 + pool * drops * (0.6 + chance2 * 0.4)) * swell * velocity) * 3.3"
   },
   {
     "name": "Heartbeat",
@@ -219,23 +176,6 @@
     ],
     "out": "(left_horn * hold * velocity) * 0.311",
     "right": "(right_horn * hold * velocity) * 0.311"
-  },
-  {
-    "name": "Footstep",
-    "about": "One step on gravel; each a little different",
-    "tags": ["unpitched", "effect", "movement", "nature"],
-    "voices": 8,
-    "knobs": [],
-    "parts": [
-      {"name": "hiss", "part": "noise"},
-      {"name": "luck", "part": "random", "hz": 0},
-      {"name": "heel", "part": "envelope", "attack": 0.001, "decay": 0.03, "sustain": 0, "release": 0.02},
-      {"name": "sole", "part": "envelope", "attack": 0.05, "decay": 0.09, "sustain": 0, "release": 0.04},
-      {"name": "stones", "part": "random", "hz": 900},
-      {"name": "thump", "part": "filter", "shape": "low", "input": "hiss", "hz": "180 + luck * 40", "resonance": 0},
-      {"name": "gravel", "part": "filter", "shape": "band", "input": "hiss * max(0, stones)", "hz": "2600 * up(luck * 0.3) * hz / note(60)", "resonance": 0.3}
-    ],
-    "out": "((thump * heel * 1.4 + gravel * (heel * 0.5 + sole)) * velocity) * 6.24"
   },
   {
     "name": "Water drop",

@@ -318,6 +318,8 @@ impl App {
             Err(_) => app.toast("Another Kanade is open. Agents work in that one", true),
         }
         app.dialogs.recover = app.studio.recoverable();
+        // Once, at the first start.
+        if !cfg!(test) && app.shot.is_none() && !app.settings.offered && let Some(s) = kanade_studio::sources::all().first().filter(|s| s.here() == 0) { app.dialogs.offer = Some((s.name.clone(), "Kanade comes with synths, pads, drums and more. Violins, flutes or a piano sound right only as recordings, which are not included.".into())) }
         files.into_iter().for_each(|f| app.open(f));
         app
     }
@@ -631,6 +633,11 @@ impl App {
     }
     /// A few notes with a ready-made sound, or a tune through a ready-made effect.
     pub fn taste(&mut self, r: &kanade_studio::ready::Ready) {
+        if let Some(s) = kanade_studio::sources::missing(&r.patch).first() {
+            self.dialogs.offer = Some((s.name.clone(), format!("The recordings of {} are not on this computer yet.", r.patch.name)));
+            if self.studio.is_fetching() { self.toast("Its recordings are on their way", false) }
+            return;
+        }
         let r = r.clone();
         self.listen_with(taste_of(&r), move || kanade_studio::ready::taste(&r))
     }
@@ -1148,6 +1155,10 @@ impl App {
                     "sound" => v.tab = Some(Tab::Sound),
                     "nodes" => v.tab = Some(Tab::Nodes),
                     "groups" => self.browser.open_groups(&["Bowed strings", "Winds", "Voices"]),
+                    "real" => for s in kanade_studio::sources::all().iter().take(1) {
+                        self.browser.open_groups(&[&s.title]);
+                        for f in ["Brass", "Percussion"] { self.browser.show_recordings(&std::path::Path::new("collection").join(&s.title).join(f)) }
+                    },
                     w if w.starts_with("key") => { let (t, k) = (v.track, w[3..].parse().unwrap_or(57)); s.live.ready(); s.live.key(t, k, Some(0.8)) }
                     "play" => {
                         // The picture needs movement, not noise.
@@ -1168,6 +1179,8 @@ impl App {
                     w if w.starts_with("page:") => (self.dialogs.settings, self.dialogs.group, self.dialogs.extension) = (true, dialogs::EXTENSIONS, Some(w[5..].into())),
                     w if w.starts_with("panel:") => v.tab = Some(Tab::Extension(crate::panels::Name(crate::panels::lasting(&w[6..])))),
                     "models" => (self.dialogs.settings, self.dialogs.group) = (true, dialogs::MODELS),
+                    "instruments" => (self.dialogs.settings, self.dialogs.group) = (true, dialogs::INSTRUMENTS),
+                    "offer" => self.dialogs.offer = Some(("vsco-2-ce".into(), String::new())),
                     "compare" => if let Ok(f) = std::env::var("KANADE_BESIDE") { let t = self.view(&s).track; crate::ear::listen(self, &s, t); crate::ear::compare(self, &s, t, f.into()) },
                     "react" => { let t = self.view(&s).track; crate::ear::listen(self, &s, t); crate::ear::react(self, &s, t) }
                     "ear" => { let t = self.view(&s).track; crate::ear::listen(self, &s, t) }

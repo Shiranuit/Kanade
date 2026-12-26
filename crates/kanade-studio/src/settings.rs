@@ -59,13 +59,15 @@ pub struct Settings {
     pub kept: Option<u32>,
     /// Assistants may not install models and extensions, nor allow extensions more. Only the user changes this.
     pub no_installs: bool,
+    /// The user was asked once whether free recordings may be fetched.
+    pub offered: bool,
     /// How the parts of the window are arranged.
     pub layout: Option<serde_json::Value>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: 0, folders: vec![], plugin_folders: vec![], follow: true, recent: vec![], collection: None, output: None, input: None, block: None, rate: 48000, cores: None, live_cores: None, memory: None, cache: When::Large, cache_plugins: false, cache_folder: None, kept: None, no_installs: false, layout: None }
+        Self { theme: 0, folders: vec![], plugin_folders: vec![], follow: true, recent: vec![], collection: None, output: None, input: None, block: None, rate: 48000, cores: None, live_cores: None, memory: None, cache: When::Large, cache_plugins: false, cache_folder: None, kept: None, no_installs: false, offered: false, layout: None }
     }
 }
 

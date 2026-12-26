@@ -8,6 +8,34 @@ use kanade_studio::serve;
 use serde_json::json;
 
 #[test]
+fn only_the_user_lets_instruments_be_fetched() {
+    let (channel, dir, studio) = setup("instruments");
+    serve::start(studio.clone(), channel.clone()).unwrap();
+    let mut a = Agent::new(&channel, "Tester");
+    let t = a.ok("instruments", json!({}));
+    assert!(t.contains("vsco-2-ce (NOT HERE)") && t.contains("CC0") && t.contains("A download of 2.3 GB") && t.contains("Trumpet, muted"), "{t}");
+    assert!(a.ok("instruments", json!({"look": "percussion"})).contains("C2 (36) bass drum, "));
+    assert!(a.no("instruments", json!({"look": "nothing"})).contains("no instrument"));
+    assert!(a.ok("sounds_find", json!({"search": "violin"})).contains("Solo violin (NOT HERE"));
+    // A track can have it already, and says why nothing is heard.
+    let s = song(&mut a, json!({"name": "Strings"}));
+    assert!(a.ok("track_add", json!({"song": s, "name": "V", "kind": "ready", "ready": "Solo violin"})).contains("SILENT"));
+    assert!(!a.ok("track_add", json!({"song": s, "name": "K", "kind": "ready", "ready": "Koto"})).contains("SILENT"));
+    // An assistant can ask, and that is all.
+    assert!(studio.wished.lock().unwrap().is_none());
+    assert!(a.ok("instruments", json!({"fetch": "vsco-2-ce"})).contains("asks the user"));
+    assert_eq!(studio.wished.lock().unwrap().take().as_deref(), Some("vsco-2-ce"));
+    assert!(!studio.is_fetching() && !studio.instruments.exists());
+    assert!(a.no("instruments", json!({"fetch": "other"})).contains("vcsl"));
+    let no = dir.join("no.zip");
+    std::fs::write(&no, b"nothing of the kind").unwrap();
+    assert!(a.no("instruments", json!({"fetch": "vsco-2-ce", "file": no})).contains("cannot be read"));
+    assert!(a.no("instruments", json!({"remove": "vsco-2-ce"})).contains("No instrument"));
+    drop(a);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn models_are_looked_after() {
     let (channel, dir, studio) = setup("models");
     serve::start(studio.clone(), channel.clone()).unwrap();
@@ -111,8 +139,8 @@ fn soft_and_hard_playing_are_compared() {
     serve::start(studio, channel.clone()).unwrap();
     let mut a = Agent::new(&channel, "Tester");
     let s = song(&mut a, json!({"name": "Answers"}));
-    for (n, ready) in [("Violin", "Solo violin"), ("Kit", "Drum kit")] { a.ok("track_add", json!({"song": s, "name": n, "kind": "ready", "ready": ready})); }
-    let t = a.ok("sound_try", json!({"song": s, "track": "Violin", "react": true, "notes": ["G3", "D4", "A4"]}));
+    for (n, ready) in [("Guitar", "Nylon guitar"), ("Kit", "Drum kit")] { a.ok("track_add", json!({"song": s, "name": n, "kind": "ready", "ready": ready})); }
+    let t = a.ok("sound_try", json!({"song": s, "track": "Guitar", "react": true, "notes": ["G3", "D4", "A4"]}));
     assert!(t.contains("G3: ") && t.contains("Playing harder makes it") && !t.contains("silent"), "{t}");
     drop(a);
     std::fs::remove_dir_all(dir).unwrap();

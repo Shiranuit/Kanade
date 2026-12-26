@@ -50,7 +50,7 @@ Boxes pasted into another sound keep the wires between them. Wires that came fro
 
 **Things that sound**: a string to pluck, a bowed string, a pipe to blow into, and metal or skin to strike. They are calculated the way they move in nature. A string and metal need something that sets them in motion: a very short noise does it.
 
-**Recordings**: play one, or cut it into a cloud of tiny grains.
+**Recordings**: *Real instrument* plays one that was recorded note by note, such as a violin, a flute or a string orchestra. It follows slides and vibrato like any other sound. Or play a single recording, or cut it into a cloud of tiny grains.
 
 **Change a sound**: filter, the warm filter of the first synthesizers, the wooden body of an instrument, tone balance (deep, warm, middle, clear, air), vowels, echo.
 

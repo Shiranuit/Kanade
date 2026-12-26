@@ -8,9 +8,12 @@ use kanade_studio::serve;
 use serde_json::json;
 
 const TRIAL: &[u8] = include_bytes!("trial.wasm");
+/// A program has one list of extensions, as there is one Kanade. So the tests that change it take turns.
+static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[test]
 fn an_extension_does_only_what_it_may() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let (channel, dir, studio) = setup("desks");
     serve::start(studio.clone(), channel.clone()).unwrap();
     let mut a = Agent::new(&channel, "Tester");
@@ -48,6 +51,7 @@ fn an_extension_does_only_what_it_may() {
 
 #[test]
 fn settings_and_keys_are_kept() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let (channel, dir, studio) = setup("desk-settings");
     serve::start(studio.clone(), channel.clone()).unwrap();
     let mut a = Agent::new(&channel, "Tester");
@@ -82,6 +86,7 @@ fn settings_and_keys_are_kept() {
 
 #[test]
 fn it_works_on_the_song_and_recovers() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let (channel, dir, studio) = setup("desk-song");
     serve::start(studio.clone(), channel.clone()).unwrap();
     let mut a = Agent::new(&channel, "Tester");
@@ -109,6 +114,7 @@ fn it_works_on_the_song_and_recovers() {
 
 #[test]
 fn those_that_come_with_kanade_show_their_panels() {
+    let _turn = TURN.lock().unwrap_or_else(|e| e.into_inner());
     let (channel, dir, studio) = setup("desk-ready");
     serve::start(studio.clone(), channel.clone()).unwrap();
     let mut a = Agent::new(&channel, "Tester");
