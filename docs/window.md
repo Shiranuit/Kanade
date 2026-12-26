@@ -47,6 +47,10 @@ A **collection** is a folder of songs that share melodies, sounds, style sheets 
 
 A `.kanade` file holds the whole song. You can also save a song as a folder of readable text, with one file per track and pattern, to keep in git. Unsaved work is kept as a copy and offered again after a crash.
 
+## When a large song stutters
+
+*Settings > Performance* has what helps: more **processor cores for listening**, a safer **response**, and the **samples per second**. Kanade calculates 48,000 of them, which holds everything people can hear, whatever your sound card is set to. 96,000 needs about twice the processor time. Exports are not affected: they never stutter, and have their own choice.
+
 ## Extensions
 
 The *View* menu lists the panels of [extensions](extensions.md), such as the **Sound finder**. The first time, a panel asks what it may do; untick what you do not want. Then it is a part of the window like all others: drag it where you like, or give it a window of its own.

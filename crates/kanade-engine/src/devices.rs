@@ -18,6 +18,8 @@ pub struct Wanted {
     pub output: Option<String>,
     /// Samples per block. Fewer react faster, more never stutter.
     pub block: Option<u32>,
+    /// Samples per second to calculate. The system converts them for the sound card. Its own rate when `None`.
+    pub rate: Option<u32>,
     /// How many processor cores may play tracks at once. The sound is the same with any number.
     pub cores: usize,
 }

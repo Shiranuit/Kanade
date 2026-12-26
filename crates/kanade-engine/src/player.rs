@@ -86,6 +86,12 @@ impl Feed {
     }
 }
 
+type Started = (cpal::Stream, Producer<Command>, Consumer<Box<Plan>>, Arc<Shared>);
+
+fn bad(e: &dyn std::fmt::Display) -> Error {
+    Error(format!("The sound output could not be opened: {e}"))
+}
+
 /// Keeps a song playing while it is being edited.
 pub struct Player {
     _stream: cpal::Stream,
@@ -100,7 +106,6 @@ pub struct Player {
 
 impl Player {
     pub fn open(host: Box<dyn Host>, wanted: &Wanted) -> Result<Self> {
-        let bad = |e: &dyn std::fmt::Display| Error(format!("The sound output could not be opened: {e}"));
         let device = devices::output(wanted.output.as_deref())?;
         let config = device.default_output_config().map_err(|e| bad(&e))?;
         let range = *config.buffer_size();
@@ -108,11 +113,29 @@ impl Player {
         if let (Some(n), cpal::SupportedBufferSize::Range { min, max }) = (wanted.block, range) {
             config.buffer_size = cpal::BufferSize::Fixed(n.clamp(min, max));
         }
+        let own = config.sample_rate;
+        config.sample_rate = wanted.rate.unwrap_or(own);
+        let started = match Self::start(&device, format, config, wanted.cores) {
+            // Better at the sound card's own rate than not at all.
+            Err(e) if config.sample_rate != own => {
+                eprintln!("Not at {} Hz: {e}", config.sample_rate);
+                config.sample_rate = own;
+                Self::start(&device, format, config, wanted.cores)
+            }
+            x => x,
+        };
+        let (stream, commands, old, shared) = started?;
+        let rate = config.sample_rate;
+        let device = device.description().map(|d| d.name().to_string()).unwrap_or_else(|_| "Default output".into());
+        Ok(Self { _stream: stream, commands, old, builder: Builder::new(rate, host, false), shared, rate, device, latency: 0 })
+    }
+
+    fn start(device: &cpal::Device, format: cpal::SampleFormat, config: cpal::StreamConfig, cores: usize) -> Result<Started> {
         let (rate, channels) = (config.sample_rate, config.channels as usize);
         let (commands, inbox) = RingBuffer::<Command>::new(1024);
         let (outbox, old) = RingBuffer::<Box<Plan>>::new(1024);
         let mut mixer = Mixer::new(rate);
-        mixer.set_cores(wanted.cores, true);
+        mixer.set_cores(cores, true);
         let shared = mixer.shared.clone();
         let mut feed = Feed { mixer, inbox, outbox, left: vec![0.0; 16384], right: vec![0.0; 16384], channels, rate: rate as f32, settled: false, silent: std::env::var_os("KANADE_SILENT").is_some() };
         let late = |i: &cpal::OutputCallbackInfo| { let t = i.timestamp(); t.playback.saturating_duration_since(t.callback) };
@@ -125,8 +148,7 @@ impl Player {
         }
         .map_err(|e| bad(&e))?;
         stream.play().map_err(|e| bad(&e))?;
-        let device = device.description().map(|d| d.name().to_string()).unwrap_or_else(|_| "Default output".into());
-        Ok(Self { _stream: stream, commands, old, builder: Builder::new(rate, host, false), shared, rate, device, latency: 0 })
+        Ok((stream, commands, old, shared))
     }
 
     fn send(&mut self, c: Command) {

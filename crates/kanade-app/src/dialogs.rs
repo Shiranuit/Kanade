@@ -245,6 +245,10 @@ fn performance_page(ui: &mut Ui, x: &mut Prefs) {
             if ui.checkbox(&mut own, "Choose myself").changed() || slide.changed() { x.live_cores = own.then_some(n) }
         });
     });
+    setting(ui, "Samples per second while listening", "How finely sound is calculated. 48,000 holds everything people can hear, and Windows fits it to your sound card. 96,000 needs about twice the processor time. Exports have their own choice.", |ui| {
+        let name = |r: u32| match r { 0 => "The same as the sound card".into(), 48000 => "48,000 (recommended)".into(), r => format!("{},{:03}", r / 1000, r % 1000) };
+        ComboBox::from_id_salt("rate").width(300.0).selected_text(name(x.rate)).show_ui(ui, |ui| for r in kanade_studio::settings::RATES { ui.selectable_value(&mut x.rate, r, name(r)); });
+    });
     let whole = kanade_studio::cores::memory().round() as u32;
     setting(ui, "Memory", &format!("When Kanade and its plugins use more than this, heavy work waits for its turn instead of running side by side. In use now: {:.1} GB.", kanade_studio::cores::memory_used()), |ui| {
         ui.horizontal(|ui| {

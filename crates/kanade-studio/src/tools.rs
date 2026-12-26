@@ -24,7 +24,7 @@ use crate::export::describe;
 use crate::text::{self, num};
 use crate::mapping::font_sounds;
 use crate::jobs::Reply;
-use crate::settings::THEMES;
+use crate::settings::{RATES, THEMES};
 use crate::{Studio, View, mapping};
 
 const GUIDE: &str = "Kanade is a music studio. Several songs can be open at once, and several agents can work at the same time: every tool takes `song`, the number that song_create, song_open or songs_list gives. Work only on your own song unless asked otherwise.
@@ -1247,6 +1247,9 @@ pub struct Preferences {
     pub input: Option<String>,
     /// Samples per block of sound: fewer react faster, more never stutter. 0 leaves it to the system.
     pub block: Option<u32>,
+    /// Samples calculated per second while listening: 44100, 48000 (the default), 88200 or 96000. Twice as many need
+    /// about twice the processor time. 0 takes the sound card's own rate. Exports choose their own.
+    pub rate: Option<u32>,
     /// Folders with sounds to show in the browser.
     pub add_sound_folder: Option<PathBuf>,
     pub remove_sound_folder: Option<PathBuf>,
@@ -3524,6 +3527,7 @@ impl Server {
             };
             let (output, input) = (pick(&a.output, &outs)?, pick(&a.input, &ins)?);
             let theme = a.theme.as_deref().map(|t| THEMES.iter().position(|x| x.eq_ignore_ascii_case(t)).ok_or_else(|| Error(format!("Themes: {}", THEMES.join(", "))))).transpose()?;
+            if let Some(r) = a.rate && !RATES.contains(&r) { return fail("Rates for listening: 44100, 48000, 88200, 96000, or 0 for the sound card's own") }
             for f in [&a.add_sound_folder, &a.add_plugin_folder].into_iter().flatten() {
                 if !f.is_dir() { return fail(format!("{} is not a folder", f.display())) }
             }
@@ -3531,6 +3535,7 @@ impl Server {
                 if let Some(o) = output { x.output = o }
                 if let Some(i) = input { x.input = i }
                 if let Some(b) = a.block { x.block = (b > 0).then_some(b.clamp(32, 8192)) }
+                if let Some(r) = a.rate { x.rate = r }
                 if let Some(n) = a.cores { x.cores = (n > 0).then_some(n.min(crate::cores::all())) }
                 if let Some(n) = a.live_cores { x.live_cores = (n > 0).then_some(n.min(crate::cores::all())) }
                 if let Some(n) = a.memory_gb { x.memory = (n > 0).then_some(n) }
@@ -3544,8 +3549,8 @@ impl Server {
             });
             let x = s.settings.get();
             let all = |f: &[PathBuf]| if f.is_empty() { "none".into() } else { f.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join("; ") };
-            Ok(format!("output: {} (there are: {})\ninput: {} (there are: {})\nblock: {}\nprocessor cores for exports: {} of {}, for listening: {}\nmemory: at most {} of {:.0} GB before heavy work waits, {:.1} in use\nkept sounds: {:.1} of {} GB\nsound folders: {}\nplugin folders besides the usual: {}\ntheme: {} (there are: {})\nfollow: {}\nassistants may install models: {}\nrecent songs: {}\nrecordings are kept in {}",
-                x.output.as_deref().unwrap_or("system"), outs.join(", "), x.input.as_deref().unwrap_or("system"), ins.join(", "), x.block.map_or("system".into(), |b| b.to_string()), x.cores(), crate::cores::all(), x.live_cores(), x.memory_gb(), crate::cores::memory(), crate::cores::memory_used(), s.kept.size() as f64 / 1e9, x.kept_gb(), all(&x.folders), all(&x.plugin_folders), THEMES[x.theme.min(THEMES.len() - 1)], THEMES.join(", "), x.follow, !x.no_installs, all(&x.recent), s.recordings.display()).into())
+            Ok(format!("output: {} (there are: {})\ninput: {} (there are: {})\nblock: {}\nsamples per second while listening: {}\nprocessor cores for exports: {} of {}, for listening: {}\nmemory: at most {} of {:.0} GB before heavy work waits, {:.1} in use\nkept sounds: {:.1} of {} GB\nsound folders: {}\nplugin folders besides the usual: {}\ntheme: {} (there are: {})\nfollow: {}\nassistants may install models: {}\nrecent songs: {}\nrecordings are kept in {}",
+                x.output.as_deref().unwrap_or("system"), outs.join(", "), x.input.as_deref().unwrap_or("system"), ins.join(", "), x.block.map_or("system".into(), |b| b.to_string()), if x.rate == 0 { "the sound card's own".into() } else { x.rate.to_string() }, x.cores(), crate::cores::all(), x.live_cores(), x.memory_gb(), crate::cores::memory(), crate::cores::memory_used(), s.kept.size() as f64 / 1e9, x.kept_gb(), all(&x.folders), all(&x.plugin_folders), THEMES[x.theme.min(THEMES.len() - 1)], THEMES.join(", "), x.follow, !x.no_installs, all(&x.recent), s.recordings.display()).into())
         })
         .await
     }

@@ -162,6 +162,9 @@ fn an_agent_records_and_gets_help_with_composing() {
     a.ok("show", json!({"song": song, "panel": "piano_roll", "pattern": "Verse"}));
     assert!(a.ok("settings", json!({"theme": "night sea", "block": 512})).contains("theme: Night sea"));
     assert!(a.no("settings", json!({"output": "Nowhere"})).contains("There are"));
+    assert!(a.ok("settings", json!({})).contains("samples per second while listening: 48000"));
+    assert!(a.ok("settings", json!({"rate": 0})).contains("listening: the sound card's own"));
+    assert!(a.no("settings", json!({"rate": 12345})).contains("48000"));
     // The song goes on with the new block size.
     std::thread::sleep(std::time::Duration::from_millis(300));
     a.ok("playback", json!({"song": song, "action": "play"}));

@@ -77,13 +77,16 @@ fn main() -> Result<()> {
     if let Some(tracks) = tracks {
         let p = many(&sounds, tracks)?;
         if std::env::args().any(|a| a == "live") {
-            for cores in cores {
-                let mut q = Player::open(Box::new(NoPlugins), &Wanted { cores, ..Default::default() })?;
+            for cores in cores { for rate in [None, Some(48000)] {
+                let mut q = Player::open(Box::new(NoPlugins), &Wanted { cores, rate, ..Default::default() })?;
                 q.update(&p, None);
                 q.play();
+                std::thread::sleep(Duration::from_secs(1));
+                let (t, from) = (Instant::now(), q.beat(&p));
                 let load: Vec<f32> = (0..15).map(|_| { std::thread::sleep(Duration::from_millis(200)); q.shared.load.load(std::sync::atomic::Ordering::Relaxed) as f32 / 10.0 }).collect();
-                println!("{tracks} tracks on {}, {} Hz, {cores} cores: load {load:?} %, now at beat {:.2}", q.device, q.rate, q.beat(&p));
-            }
+                let pace = (p.clock().seconds(q.beat(&p)) - p.clock().seconds(from)) / t.elapsed().as_secs_f64();
+                println!("{tracks} tracks at {} Hz on {cores} cores: load {:.1} % on average, {pace:.3} s of the song in a second", q.rate, load.iter().sum::<f32>() / load.len() as f32);
+            } }
             return Ok(());
         }
         for cores in cores { say(&format!("{tracks} tracks, {} notes, {cores} cores", tracks * 4), play(&p, cores, 2.0, true)) }

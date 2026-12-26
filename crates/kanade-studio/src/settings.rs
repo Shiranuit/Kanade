@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::lock;
 
+/// Samples per second to choose from while listening. 0 is the sound card's own rate.
+pub const RATES: [u32; 5] = [44100, 48000, 88200, 96000, 0];
+
 pub const THEMES: [&str; 3] = ["Dark studio", "Night sea", "Plum blossom"];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -27,6 +30,8 @@ pub struct Settings {
     pub input: Option<String>,
     /// Samples per block of sound.
     pub block: Option<u32>,
+    /// Samples calculated per second while listening. The sound card's own rate when 0.
+    pub rate: u32,
     /// Processor cores for exports and other heavy work. Chosen by Kanade when `None`.
     pub cores: Option<usize>,
     /// Processor cores that play tracks live. Chosen by Kanade when `None`.
@@ -43,7 +48,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: 0, folders: vec![], plugin_folders: vec![], follow: true, recent: vec![], collection: None, output: None, input: None, block: None, cores: None, live_cores: None, memory: None, kept: None, no_installs: false, layout: None }
+        Self { theme: 0, folders: vec![], plugin_folders: vec![], follow: true, recent: vec![], collection: None, output: None, input: None, block: None, rate: 48000, cores: None, live_cores: None, memory: None, kept: None, no_installs: false, layout: None }
     }
 }
 
@@ -96,6 +101,25 @@ impl Shelf {
     }
     pub(crate) fn sound(&self) -> kanade_engine::Wanted {
         let s = lock(&self.now);
-        kanade_engine::Wanted { output: s.output.clone(), block: s.block, cores: s.live_cores() }
+        kanade_engine::Wanted { output: s.output.clone(), block: s.block, rate: (s.rate > 0).then_some(s.rate), cores: s.live_cores() }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn listening_is_at_48000_unless_chosen() {
+        let file = std::env::temp_dir().join(format!("kanade-rate-{}.json", std::process::id()));
+        // Settings from before there was a choice.
+        std::fs::write(&file, r#"{ "theme": 1, "block": 1024 }"#).unwrap();
+        let s = Shelf::open(file.clone());
+        assert_eq!((s.get().theme, s.sound().rate), (1, Some(48000)));
+        s.change(|x| x.rate = 96000);
+        assert_eq!(Shelf::open(file.clone()).sound().rate, Some(96000));
+        s.change(|x| x.rate = 0);
+        assert_eq!(Shelf::open(file.clone()).sound().rate, None);
+        let _ = std::fs::remove_file(file);
     }
 }
