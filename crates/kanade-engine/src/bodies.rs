@@ -236,19 +236,19 @@ pub struct BowBody {
     neck: Line,
     bridge: Line,
     low: f32,
-    body: [f32; 4],
+    pub(crate) body: [f32; 2],
     ear: Ear,
 }
 
 impl BowBody {
     pub fn new(rate: f32) -> Self {
         let n = (rate / LOWEST) as usize + 8;
-        Self { neck: Line::new(n), bridge: Line::new(n / 4), low: 0.0, body: [0.0; 4], ear: Ear::new() }
+        Self { neck: Line::new(n), bridge: Line::new(n / 4), low: 0.0, body: [0.0; 2], ear: Ear::new() }
     }
     pub fn start(&mut self) {
         self.neck.clear();
         self.bridge.clear();
-        (self.low, self.body, self.ear) = (0.0, [0.0; 4], Ear::new());
+        (self.low, self.body, self.ear) = (0.0, [0.0; 2], Ear::new());
     }
     /// Pitch, darkness, how far it is to both ends, how steep the grip is and how rough.
     fn tune(&self, [hz, force, bright]: [f32; 3], rate: f32) -> [f32; 6] {
@@ -261,9 +261,24 @@ impl BowBody {
         [f, dark, near, far, 4.0 - 3.1 * force.clamp(0.02, 0.98), 0.012 + 0.02 * (1.0 - force.clamp(0.0, 1.0))]
     }
     #[inline(always)]
-    pub fn run(&mut self, [hz, speed, force, bright]: [&Row; 4], out: &mut [f32], rate: f32, noise: &mut u32) {
+    pub fn run(&mut self, input: [&Row; 4], out: &mut [f32], rate: f32, noise: &mut u32) {
+        self.string(input, out, rate, noise);
+        let [warm, thin] = Self::wood(rate);
+        for o in out {
+            let s = &mut self.body;
+            s[0] += (*o - s[0]) * warm;
+            s[1] += (s[0] - s[1]) * thin;
+            *o = (s[0] - s[1]) * 2.4;
+        }
+    }
+    /// The wood: a little warmer than the bare string, and without rumble.
+    pub(crate) fn wood(rate: f32) -> [f32; 2] {
+        [(TAU * 3600.0 / rate).min(0.8), TAU * 170.0 / rate]
+    }
+    /// The string alone, as it pulls at the bridge.
+    #[inline(always)]
+    pub(crate) fn string(&mut self, [hz, speed, force, bright]: [&Row; 4], out: &mut [f32], rate: f32, noise: &mut u32) {
         let [f, dark, near, far, slope, rough] = self.tune([hz[out.len() - 1], force[0], bright[0]], rate);
-        let (warm, thin) = (TAU * 3600.0 / rate, TAU * 170.0 / rate);
         let (near, far) = ([near; PIECE], [far; PIECE]);
         let mut done = 0;
         while done < out.len() {
@@ -290,13 +305,7 @@ impl BowBody {
             }
             self.neck.write(&one[..m]);
             self.bridge.write(&two[..m]);
-            for i in 0..m {
-                // The wood: a little warmer than the bare string, and without rumble.
-                let s = &mut self.body;
-                s[0] += (b[i] - s[0]) * warm.min(0.8);
-                s[1] += (s[0] - s[1]) * thin;
-                out[done + i] = (s[0] - s[1]) * 2.4;
-            }
+            out[done..done + m].copy_from_slice(&b[..m]);
             self.ear.hear(&b[..m], f, rate);
             done += m;
         }

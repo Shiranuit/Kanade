@@ -136,6 +136,16 @@ impl Env {
     pub fn value(&self) -> f32 {
         self.value
     }
+    /// Its value, when it will not change until a key is pressed or let go.
+    #[inline(always)]
+    pub fn rested(&mut self, r: &EnvelopeRates) -> Option<f32> {
+        match self.stage {
+            Stage::Idle => self.value = 0.0,
+            Stage::Decay if r.sustain > 0.0 && self.value + (r.sustain - self.value) * r.decay == self.value => {}
+            _ => return None,
+        }
+        Some(self.value)
+    }
     #[inline(always)]
     pub fn next(&mut self, r: &EnvelopeRates) -> f32 {
         match self.stage {

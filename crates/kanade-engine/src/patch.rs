@@ -123,6 +123,7 @@ struct Voice {
     state: Vec<State>,
     id: u32,
     pitch: u8,
+    hz: f32,
     velocity: f32,
     bend: Glide,
     held: bool,
@@ -182,6 +183,10 @@ pub struct PatchUnit {
     apart: bool,
     fixed: Vec<Fixed>,
     rows: Vec<Row>,
+    /// Which rows hold one and the same number throughout, in every voice that is being worked out.
+    still: Vec<bool>,
+    /// How fast bends go on, for one piece.
+    glide: f32,
     /// Where the knobs stand, and where they are going.
     knobs: [(f32, f32); MOST_KNOBS],
     /// Numbers that are on their way to another one: where they are, and where they go.
@@ -232,12 +237,40 @@ pub(crate) fn noise(seed: &mut u32) -> f32 {
     *seed as i32 as f32 / i32::MAX as f32
 }
 
-/// What one box gives for one voice.
+/// A delay whose settings stand still, and that is longer than a piece.
+#[derive(Clone, Copy)]
+struct Echo {
+    back: f32,
+    feedback: f32,
+    bright: f32,
+}
+impl Echo {
+    #[inline(always)]
+    fn new(still: [bool; extension::INPUTS], [seconds, feedback, dark]: [f32; 3], len: usize, rate: f32) -> Option<Self> {
+        if !(still[1] && still[2] && still[3]) { return None }
+        let dark = dark.clamp(0.0, 0.99);
+        // Darkening delays a little by itself. Without this, high strings would be flat.
+        let own = if feedback == 0.0 { 0.0 } else { dark / (1.0 - dark) };
+        let back = (seconds * rate - own).max(3.0).min((len - 4) as f32);
+        (back as usize > PIECE).then_some(Self { back, feedback: feedback.clamp(-0.9999, 0.9999), bright: 1.0 - dark })
+    }
+}
+
+/// What a box gives that has come to rest: its input stands still, and nothing moves in it any more.
 #[inline(always)]
-fn alone(state: &mut State, kind: &PartKind, fixed: &Fixed, input: [&Row; extension::INPUTS], after: &mut [Row], n: usize, rate: f32) {
+fn rested(state: &State, input: f32) -> Option<f32> {
+    match state {
+        State::Filter { svf, .. } if input == 0.0 && svf.s == [0.0; 2] => Some(0.0),
+        _ => None,
+    }
+}
+
+/// What one box gives for one voice. True when that is one and the same number throughout.
+#[inline(always)]
+fn alone(state: &mut State, kind: &PartKind, fixed: &Fixed, input: [&Row; extension::INPUTS], still: [bool; extension::INPUTS], after: &mut [Row], n: usize, rate: f32) -> bool {
     let [a, b, c, d, e, f, ..] = input;
     if let State::Stack(_) | State::Recording(_) | State::Grains(_) = &state {
-        let [both, left, right, ..] = after else { return };
+        let [both, left, right, ..] = after else { return false };
         (*left, *right) = ([0.0; PIECE], [0.0; PIECE]);
         match (state, kind, fixed) {
             (State::Stack(at), PartKind::Stack { shape, .. }, Fixed::Stack(places)) => {
@@ -314,7 +347,7 @@ fn alone(state: &mut State, kind: &PartKind, fixed: &Fixed, input: [&Row; extens
             _ => {}
         }
         for i in 0..PIECE { both[i] = (left[i] + right[i]) * 0.5 }
-        return;
+        return false;
     }
     let o = &mut after[0][..n];
     match (state, kind, fixed) {
@@ -368,6 +401,10 @@ fn alone(state: &mut State, kind: &PartKind, fixed: &Fixed, input: [&Row; extens
                 *set = now;
                 *rates = EnvelopeRates::new(&kanade_core::Envelope { attack: ok(now[0], 0.002), decay: ok(now[1], 0.1), sustain: ok(now[2], 1.0), release: ok(now[3], 0.15) }, rate);
             }
+            if let Some(x) = e.rested(rates) {
+                o.fill(x);
+                return true;
+            }
             o.fill_with(|| e.next(rates))
         }
         (State::Filter { svf, rates, at }, PartKind::Filter { shape, .. }, _) => for i in 0..n {
@@ -378,6 +415,18 @@ fn alone(state: &mut State, kind: &PartKind, fixed: &Fixed, input: [&Row; extens
             let [low, band, high] = svf.all(rates, a[i]);
             o[i] = match shape { Pass::Low => low, Pass::Band => band, Pass::High => high };
         },
+        // An echo that is always equally late: all of the piece can be read before any of it is written.
+        (State::Line { data, at, low }, ..) if let Some(e) = Echo::new(still, [b[0], c[0], d[0]], data.len(), rate) => {
+            bodies::read_row(data, *at, &[e.back; PIECE][..n], &mut o[..n]);
+            if e.feedback == 0.0 { bodies::write_row(data, at, &a[..n]) } else {
+                let mut new = [0.0; PIECE];
+                for i in 0..n {
+                    *low += (o[i] - *low) * e.bright;
+                    new[i] = a[i] + *low * e.feedback;
+                }
+                bodies::write_row(data, at, &new[..n]);
+            }
+        }
         (State::Line { data, at, low }, ..) => {
             let mut back = [0.0; PIECE];
             for i in 0..n {
@@ -402,6 +451,10 @@ fn alone(state: &mut State, kind: &PartKind, fixed: &Fixed, input: [&Row; extens
         }
         (State::One(x), PartKind::Slow { .. }, _) => {
             if !x.is_finite() { *x = a[0] }
+            if still[0] && *x == a[0] {
+                o.fill(*x);
+                return true;
+            }
             let p = pace(b[0], rate);
             for i in 0..n { *x += (a[i] - *x) * p; o[i] = *x }
         }
@@ -415,6 +468,7 @@ fn alone(state: &mut State, kind: &PartKind, fixed: &Fixed, input: [&Row; extens
         }
         _ => o.fill(0.0),
     }
+    false
 }
 
 impl PatchUnit {
@@ -463,10 +517,12 @@ impl PatchUnit {
                 PartKind::Ladder { .. } => State::Ladder(LadderBody::new()),
             }
         }).collect::<Vec<_>>();
-        let voices = (0..many).map(|i| Voice { state: state(i), id: 0, pitch: 60, velocity: 0.0, bend: Glide::default(), held: effect, active: effect, age: 0, free: 0, quiet: 0, time: 0.0, fade: 1.0 }).collect();
+        let voices = (0..many).map(|i| Voice { state: state(i), id: 0, pitch: 60, hz: 261.625_58, velocity: 0.0, bend: Glide::default(), held: effect, active: effect, age: 0, free: 0, quiet: 0, time: 0.0, fade: 1.0 }).collect();
         // One set for each voice of a chord. What all of them share stands in each.
         let mut rows = vec![[0.0; PIECE]; program.registers * many.min(CHORD)];
         for rows in rows.chunks_exact_mut(program.registers) { for (r, x) in &program.fixed { rows[*r] = [*x; PIECE] } }
+        let mut still = vec![false; program.registers];
+        for (r, _) in &program.fixed { still[*r] = true }
         let mut used = vec![false; patch.parts.len()];
         for i in program.used() { used[i] = true }
         #[cfg(target_arch = "x86_64")]
@@ -482,7 +538,7 @@ impl PatchUnit {
         let memory = (effect && quiet && !timed).then_some(((longest + 0.5) * rate) as usize);
         let mut knobs = [(0.0, 0.0); MOST_KNOBS];
         for (k, n) in knobs.iter_mut().zip(&patch.knobs) { *k = (n.value, n.value) }
-        Ok(Self { room: patch.room.filter(|_| !effect).and_then(|r| Around::new(r, rate)), shaped: patch.has_envelope(), memory, clocks, patch: patch.clone(), moving: Vec::with_capacity(program.fixed.len()), program, used, wide, apart: false, fixed, rows, knobs, runners, voices, queue: Queue::default(), clock: 0, rate, effect, scope, problems })
+        Ok(Self { room: patch.room.filter(|_| !effect).and_then(|r| Around::new(r, rate)), shaped: patch.has_envelope(), memory, clocks, patch: patch.clone(), moving: Vec::with_capacity(program.fixed.len()), program, used, wide, apart: false, fixed, rows, still, glide: Glide::pace(rate, PIECE), knobs, runners, voices, queue: Queue::default(), clock: 0, rate, effect, scope, problems })
     }
 
     /// Goes on where another one is, so that notes sound through a change. What the other one had is left with it.
@@ -525,7 +581,7 @@ impl PatchUnit {
             }
         }
         for (v, o) in self.voices.iter_mut().zip(&old.voices) {
-            (v.id, v.pitch, v.velocity, v.bend, v.held, v.active, v.age, v.free, v.quiet, v.time, v.fade) = (o.id, o.pitch, o.velocity, o.bend, o.held, o.active, o.age, o.free, o.quiet, o.time, o.fade);
+            (v.id, v.pitch, v.hz, v.velocity, v.bend, v.held, v.active, v.age, v.free, v.quiet, v.time, v.fade) = (o.id, o.pitch, o.hz, o.velocity, o.bend, o.held, o.active, o.age, o.free, o.quiet, o.time, o.fade);
         }
     }
 
@@ -580,6 +636,7 @@ impl PatchUnit {
                     }
                 }
                 (v.id, v.pitch, v.velocity, v.age) = (id, pitch, loudness(velocity), self.clock);
+                v.hz = 440.0 * 2f32.powf((pitch as f32 - 69.0) / 12.0);
                 v.bend = Glide::default();
                 (v.held, v.active, v.free, v.quiet, v.time, v.fade) = (true, true, 0, 0, 0.0, 1.0);
             }
@@ -598,6 +655,9 @@ impl PatchUnit {
         let mut left = self.voices.iter_mut().enumerate().filter(|(v, _)| who.contains(v)).map(|v| v.1);
         let mut chord: [Option<&mut Voice>; CHORD] = std::array::from_fn(|_| left.next());
         let mut before = [1.0f32; CHORD];
+        // What each voice is told stands still, unless one of them moves.
+        for (r, still) in self.still[..7].iter_mut().enumerate() { *still = !self.effect && r < 4 }
+        (self.still[7], self.still[8], self.still[9]) = (false, true, false);
         for ((voice, soft), rows) in chord.iter_mut().flatten().zip(&mut before).zip(self.rows.chunks_exact_mut(size)) {
             *soft = voice.bend.gain;
             let soft = *soft;
@@ -606,15 +666,21 @@ impl PatchUnit {
                 rows[5][..n].copy_from_slice(r);
                 for i in 0..n { rows[6][i] = (l[i] + r[i]) * 0.5 }
             } else {
-                let hz = 440.0 * 2f32.powf((voice.pitch as f32 - 69.0) / 12.0);
+                let hz = voice.hz;
                 let old = voice.bend.ratio;
-                let step = (voice.bend.step(Glide::pace(rate, PIECE)) - old) / n as f32;
-                for i in 0..n { rows[0][i] = hz * (old + step * (i + 1) as f32) }
+                let step = (voice.bend.step(self.glide) - old) / n as f32;
+                if step == 0.0 { rows[0] = [hz * old; PIECE] } else {
+                    for i in 0..n { rows[0][i] = hz * (old + step * (i + 1) as f32) }
+                    self.still[0] = false;
+                }
                 rows[1] = [voice.pitch as f32 + voice.bend.semitones(); PIECE];
                 // A softer moment is not only quieter but also darker, as when it is played more softly. Only a small part goes
                 // this way: how much louder strength makes a sound, if at all, is up to its boxes.
                 let (from, to) = if soft == 1.0 && voice.bend.gain == 1.0 { (1.0, 1.0) } else { (soft.powf(DARKER), voice.bend.gain.powf(DARKER)) };
-                for i in 0..n { rows[2][i] = voice.velocity * (from + (to - from) * (i + 1) as f32 / n as f32) }
+                if from == to { rows[2] = [voice.velocity * from; PIECE] } else {
+                    for i in 0..n { rows[2][i] = voice.velocity * (from + (to - from) * (i + 1) as f32 / n as f32) }
+                    self.still[2] = false;
+                }
                 rows[3] = [if voice.held { 1.0 } else { 0.0 }; PIECE];
             }
             if self.clocks[0] {
@@ -632,10 +698,13 @@ impl PatchUnit {
         for s in &self.program.steps[..heard] {
             match *s {
                 Step::One(f, a, o) => {
+                    let still = self.still[a];
+                    self.still[o] = still;
                     macro_rules! each { ($f:expr) => { each!($f, $f, |_: f32| true) }; ($f:expr, $far:expr, $near:expr) => { for rows in self.rows.chunks_exact_mut(size).take(who.len()) {
                         let (before, after) = rows.split_at_mut(o);
                         let (a, o) = (&before[a], &mut after[0]);
-                        if a.iter().all(|x| $near(*x)) { for i in 0..PIECE { o[i] = $f(a[i]) } } else { for i in 0..PIECE { o[i] = $far(a[i]) } }
+                        if still { *o = [if $near(a[0]) { $f(a[0]) } else { $far(a[0]) }; PIECE] }
+                        else if a.iter().all(|x| $near(*x)) { for i in 0..PIECE { o[i] = $f(a[i]) } } else { for i in 0..PIECE { o[i] = $far(a[i]) } }
                     } } }
                     match f {
                         One::Minus => each!(|x: f32| -x),
@@ -652,10 +721,12 @@ impl PatchUnit {
                     }
                 }
                 Step::Two(f, a, b, o) => {
+                    let still = self.still[a] && self.still[b];
+                    self.still[o] = still;
                     macro_rules! each { ($f:expr) => { for rows in self.rows.chunks_exact_mut(size).take(who.len()) {
                         let (before, after) = rows.split_at_mut(o);
                         let (a, b, o) = (&before[a], &before[b], &mut after[0]);
-                        for i in 0..PIECE { o[i] = $f(a[i], b[i]) }
+                        if still { *o = [$f(a[0], b[0]); PIECE] } else { for i in 0..PIECE { o[i] = $f(a[i], b[i]) } }
                     } } }
                     match f {
                         Two::Add => each!(|x, y| x + y),
@@ -665,7 +736,10 @@ impl PatchUnit {
                         Two::Pow => for rows in self.rows.chunks_exact_mut(size).take(who.len()) {
                             let (before, after) = rows.split_at_mut(o);
                             let (a, b, o) = (&before[a], &before[b], &mut after[0]);
-                            if b.iter().all(|y| *y == 2.0) { for i in 0..PIECE { o[i] = a[i] * a[i] } }
+                            if still {
+                                let (x, y) = (a[0], b[0]);
+                                *o = [if y == 2.0 { x * x } else if (0.0..1e7).contains(&x) && y > 0.0 && y <= 4.0 { dsp::pow(x, y) } else { let z = x.powf(y); if z.is_finite() { z } else { 0.0 } }; PIECE];
+                            } else if b.iter().all(|y| *y == 2.0) { for i in 0..PIECE { o[i] = a[i] * a[i] } }
                             else if a.iter().zip(b).all(|(x, y)| (0.0..1e7).contains(x) && *y > 0.0 && *y <= 4.0) { for i in 0..PIECE { o[i] = dsp::pow(a[i], b[i]) } }
                             else { for i in 0..PIECE { let z = a[i].powf(b[i]); o[i] = if z.is_finite() { z } else { 0.0 } } }
                         }
@@ -677,6 +751,8 @@ impl PatchUnit {
                 }
                 Step::Part(p, input, o) => {
                     let kind = &self.patch.parts[p].kind;
+                    self.still[o] = false;
+                    if kind.stereo() { (self.still[o + 1], self.still[o + 2]) = (false, false) }
                     if let Fixed::Runner(k) = self.fixed[p] {
                         for (v, rows) in who.iter().zip(self.rows.chunks_exact_mut(size)) {
                             let (before, after) = rows.split_at_mut(o);
@@ -688,11 +764,19 @@ impl PatchUnit {
                         continue;
                     }
                     let mut states = chord.each_mut().map(|v| v.as_mut().map(|v| &mut v.state[p]));
-                    if who.len() > 1 && !self.apart && chords::run(kind, &mut states, &mut chords::Rows { all: &mut self.rows, size, input, out: o }, n, rate) { continue }
+                    let still = input.map(|r| self.still[r]);
+                    if still[0] && states.iter().flatten().zip(self.rows.chunks_exact(size)).all(|(s, rows)| rested(s, rows[input[0]][0]).is_some()) {
+                        for (s, rows) in states.iter().flatten().zip(self.rows.chunks_exact_mut(size)) { rows[o] = [rested(s, rows[input[0]][0]).unwrap_or(0.0); PIECE] }
+                        self.still[o] = true;
+                        continue;
+                    }
+                    let mut all = true;
+                    if who.len() > 1 && !self.apart && chords::run(kind, &mut states, &mut chords::Rows { all: &mut self.rows, size, input, still, out: o }, n, rate) { continue }
                     for (state, rows) in states.into_iter().flatten().zip(self.rows.chunks_exact_mut(size)) {
                         let (before, after) = rows.split_at_mut(o);
-                        alone(state, kind, &self.fixed[p], input.map(|r| &before[r]), after, n, rate);
+                        all &= alone(state, kind, &self.fixed[p], input.map(|r| &before[r]), still, after, n, rate);
                     }
+                    self.still[o] = all;
                 }
             }
         }
@@ -757,7 +841,8 @@ impl PatchUnit {
             let n = (l.len() - at).min(PIECE);
             for (i, k) in self.knobs.iter_mut().enumerate().take(self.patch.knobs.len()) {
                 let row = &mut self.rows[KNOBS + i];
-                if k.0 == k.1 && row[0] == k.0 && row[PIECE - 1] == k.0 { continue }
+                self.still[KNOBS + i] = k.0 == k.1 && row[0] == k.0 && row[PIECE - 1] == k.0;
+                if self.still[KNOBS + i] { continue }
                 let new = if (k.1 - k.0).abs() < 1e-6 { k.1 } else { k.0 + (k.1 - k.0) * slow };
                 for (j, x) in row.iter_mut().enumerate() { *x = k.0 + (new - k.0) * j as f32 / PIECE as f32 }
                 everywhere(&mut self.rows, self.program.registers, KNOBS + i);
@@ -768,6 +853,8 @@ impl PatchUnit {
                 for (j, x) in self.rows[*r].iter_mut().enumerate() { *x = *now + (new - *now) * (j + 1) as f32 / PIECE as f32 }
                 everywhere(&mut self.rows, self.program.registers, *r);
                 let there = *now == new;
+                // Equal from one end to the other only in the piece after the last step.
+                self.still[*r] = there;
                 *now = new;
                 !there
             });

@@ -350,38 +350,51 @@ impl Work for Reverb {
         for (l, r) in l.chunks_mut(ROW).zip(r.chunks_mut(ROW)) {
             let many = l.len();
             let mut x = [[0.0f32; ROW]; 2];
+            let mut late = back(self.before_at, self.predelay, n);
+            for (l, r) in l.iter().zip(r.iter()) { self.before[self.before_at] = [*l, *r]; self.before_at = next(self.before_at, n) }
             for k in 0..many {
-                self.before[self.before_at] = [l[k], r[k]];
-                let mut y = self.before[back(self.before_at, self.predelay, n)];
-                self.before_at = next(self.before_at, n);
+                let mut y = self.before[late];
+                late = next(late, n);
                 if let Some(f) = &self.low_cut { y = f.both(&mut self.cut, y) }
                 (x[0][k], x[1][k]) = (y[0], y[1]);
             }
             for (x, all) in x.iter_mut().zip(&mut self.diffuse) { for a in all { a.run(&mut x[..many]) } }
             // The lines drift slowly in length, which keeps the tail from ringing.
-            let mut long = [[0.0f32; 8]; ROW];
-            for long in &mut long[..many] {
-                self.phase = (self.phase + 0.7 / self.rate as f64).fract();
-                let turn = self.phase as f32;
-                for i in 0..8 { long[i] = self.lengths[i] + 6.0 * sin(TAU * (turn + i as f32 / 8.0)) }
-            }
-            // For each sample, what all eight give: this one, and the one before it.
-            let (mut a, mut b) = ([[0.0f32; 8]; ROW], [[0.0f32; 8]; ROW]);
+            let step = 0.7 / self.rate as f64;
+            let (first, last) = ((self.phase + step) as f32, (self.phase + step * many as f64) as f32);
+            self.phase = (self.phase + step * many as f64).fract();
+            let long = |phase: f32| -> [f32; 8] { std::array::from_fn(|i| self.lengths[i] + 6.0 * sin(TAU * (phase + i as f32 / 8.0))) };
+            // So slowly that it is a straight line from the first of a few samples to the last.
+            let (first, last) = (long(first), long(last));
+            // For each sample, what all eight give.
+            let mut a = [[0.0f32; 8]; ROW];
             for (i, line) in self.lines.iter().enumerate() {
-                let mut at = self.write;
-                for k in 0..many {
-                    let whole = long[k][i] as usize;
-                    (a[k][i], b[k][i], long[k][i]) = (line[back(at, whole, size)], line[back(at, whole + 1, size)], long[k][i] - whole as f32);
-                    at = next(at, size);
+                let (whole, slope) = (first[i] as usize, (last[i] - first[i]) / (many.max(2) - 1) as f32);
+                let part = first[i] - whole as f32;
+                let from = back(self.write, whole + 1, size);
+                let mut y = [0.0f32; ROW];
+                // Nearly always they lie in a row, each of them behind the one that is a little older.
+                if last[i] as usize == whole && from + many < size {
+                    let row = &line[from..from + many + 1];
+                    for k in 0..many { y[k] = row[k + 1] + (row[k] - row[k + 1]) * (part + slope * k as f32) }
+                } else {
+                    let mut at = self.write;
+                    for (k, y) in y[..many].iter_mut().enumerate() {
+                        let long = first[i] + slope * k as f32;
+                        let (new, old) = (line[back(at, long as usize, size)], line[back(at, long as usize + 1, size)]);
+                        *y = new + (old - new) * long.fract();
+                        at = next(at, size);
+                    }
                 }
+                for k in 0..ROW { a[k][i] = y[k] }
             }
             for k in 0..many {
                 let mut out = [0.0f32; 8];
                 for i in 0..8 {
-                    self.dull[i] += (a[k][i] + (b[k][i] - a[k][i]) * long[k][i] - self.dull[i]) * self.damp;
+                    self.dull[i] += (a[k][i] - self.dull[i]) * self.damp;
                     out[i] = self.dull[i] * self.feedback[i];
                 }
-                let shared = out.iter().sum::<f32>() * 0.25;
+                let shared = (0..4).map(|i| out[i] + out[i + 4]).sum::<f32>() * 0.25;
                 let sides = [x[0][k], x[1][k], x[0][k], x[1][k], x[0][k], x[1][k], x[0][k], x[1][k]];
                 for i in 0..8 { a[k][i] = sides[i] * 0.5 + out[i] - shared }
                 let left = out[0] - out[2] + out[4] - out[6] + 0.3 * (out[1] - out[5]);
@@ -390,14 +403,12 @@ impl Work for Reverb {
                 l[k] = (mid + side) * 0.6;
                 r[k] = (mid - side) * 0.6;
             }
-            let start = self.write;
+            let (now, later) = a[..many].split_at(many.min(size - self.write));
             for (i, line) in self.lines.iter_mut().enumerate() {
-                self.write = start;
-                for new in &a[..many] {
-                    line[self.write] = new[i];
-                    self.write = next(self.write, size);
-                }
+                for (d, new) in line[self.write..].iter_mut().zip(now) { *d = new[i] }
+                for (d, new) in line.iter_mut().zip(later) { *d = new[i] }
             }
+            self.write = (self.write + many) % size;
         }
     }
 }
@@ -416,7 +427,7 @@ impl Unit for Reverb {
             && let EffectKind::Reverb { size, damping, predelay_ms, low_cut_hz, width } = **k {
                 self.feedback = self.lengths.map(|n| 10f32.powf(-3.0 * n / (size.clamp(0.1, 30.0) * self.rate)));
                 self.damp = 1.0 - (-TAU * (16000.0 * (1.0 - damping.clamp(0.0, 1.0)).powi(2) + 700.0) / self.rate).exp();
-                self.predelay = ((predelay_ms * 1e-3 * self.rate).max(0.0) as usize).min(self.before.len() - 1);
+                self.predelay = ((predelay_ms * 1e-3 * self.rate).max(0.0) as usize).min(self.before.len() - ROW);
                 self.low_cut = (low_cut_hz > 10.0).then(|| Biquad::new(&Band { shape: Shape::LowCut, hz: low_cut_hz, gain_db: 0.0, q: 0.7 }, self.rate));
                 self.width = width.clamp(0.0, 2.0);
             }

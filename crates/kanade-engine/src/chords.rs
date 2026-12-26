@@ -13,6 +13,7 @@ pub(super) struct Rows<'a> {
     pub all: &'a mut [Row],
     pub size: usize,
     pub input: [usize; extension::INPUTS],
+    pub still: [bool; extension::INPUTS],
     pub out: usize,
 }
 
@@ -59,6 +60,9 @@ fn wide<const W: usize>(kind: &PartKind, states: States, rows: &mut Rows, n: usi
         PartKind::Filter { shape, .. } => filter::<W>(*shape, states, rows, many, n, rate),
         PartKind::Ladder { .. } => ladder::<W>(states, rows, many, n, rate),
         PartKind::Tone { .. } => tone::<W>(states, rows, many, n, rate),
+        PartKind::Bow { .. } => bow::<W>(states, rows, many, n, rate),
+        PartKind::Slow { .. } => return slow::<W>(states, rows, many, n, rate),
+        PartKind::Delay { .. } => return delay::<W>(states, rows, many, n, rate),
         PartKind::String { .. } => return string::<W>(states, rows, many, n, rate),
         _ => return false,
     }
@@ -91,6 +95,80 @@ fn filter<const W: usize>(shape: Pass, states: States, rows: &mut Rows, many: us
     }
     each!(states, k, State::Filter { svf, .. } => svf.s = [s[0][k], s[1][k]]);
     rows.put(&out, many);
+}
+
+/// Each string by itself, as the bow answers it at once, and then the wood of all of them.
+#[inline(always)]
+fn bow<const W: usize>(states: States, rows: &mut Rows, many: usize, n: usize, rate: f32) {
+    let (mut x, mut s) = ([[0.0f32; W]; PIECE], [[0.0f32; W]; 2]);
+    each!(states, k, State::Bow(b, seed) => {
+        let mut one = [0.0; PIECE];
+        b.string([0, 1, 2, 3].map(|i| &rows.all[k * rows.size + rows.input[i]]), &mut one[..n], rate, seed);
+        for i in 0..PIECE { x[i][k] = one[i] }
+        (s[0][k], s[1][k]) = (b.body[0], b.body[1]);
+    });
+    let [warm, thin] = bodies::BowBody::wood(rate);
+    for x in &mut x[..n] {
+        for k in 0..W {
+            s[0][k] += (x[k] - s[0][k]) * warm;
+            s[1][k] += (s[0][k] - s[1][k]) * thin;
+            x[k] = (s[0][k] - s[1][k]) * 2.4;
+        }
+    }
+    each!(states, k, State::Bow(b, _) => b.body = [s[0][k], s[1][k]]);
+    rows.put(&x, many);
+}
+
+#[inline(always)]
+fn slow<const W: usize>(states: States, rows: &mut Rows, many: usize, n: usize, rate: f32) -> bool {
+    let (mut now, mut p) = ([0.0f32; W], [0.0f32; W]);
+    let mut rest = rows.still[0];
+    each!(states, k, State::One(x) => {
+        if !x.is_finite() { *x = rows.at(0, k, 0) }
+        rest &= *x == rows.at(0, k, 0);
+        (now[k], p[k]) = (*x, pace(rows.at(1, k, 0), rate));
+    });
+    // Alone, each says that it stands still.
+    if rest { return false }
+    let mut x = rows.get::<W>(0, many);
+    for x in &mut x[..n] {
+        for k in 0..W { now[k] += (x[k] - now[k]) * p[k] }
+        *x = now;
+    }
+    each!(states, k, State::One(x) => *x = now[k]);
+    rows.put(&x, many);
+    true
+}
+
+/// Only for echoes of a fixed length that come more than once. For others there is a shorter way.
+#[inline(always)]
+fn delay<const W: usize>(states: States, rows: &mut Rows, many: usize, n: usize, rate: f32) -> bool {
+    let mut echoes = [None; W];
+    each!(states, k, State::Line { data, .. } => echoes[k] = Echo::new(rows.still, [1, 2, 3].map(|i| rows.at(i, k, 0)), data.len(), rate));
+    if !echoes[..many].iter().all(|e| e.is_some_and(|e| e.feedback != 0.0)) { return false }
+    let (back, bright) = (echoes.map(|e| e.map_or(0.0, |e| e.back)), echoes.map(|e| e.map_or(0.0, |e| e.bright)));
+    let feedback = echoes.map(|e| e.map_or(0.0, |e| e.feedback));
+    let (mut y, mut new, mut low) = ([[0.0f32; W]; PIECE], [[0.0f32; W]; PIECE], [0.0f32; W]);
+    let x = rows.get::<W>(0, many);
+    each!(states, k, State::Line { data, at, low: l } => {
+        let row = &mut rows.all[k * rows.size + rows.out];
+        bodies::read_row(data, *at, &[back[k]; PIECE][..n], &mut row[..n]);
+        for i in 0..PIECE { y[i][k] = row[i] }
+        low[k] = *l;
+    });
+    for i in 0..n {
+        for k in 0..W {
+            low[k] += (y[i][k] - low[k]) * bright[k];
+            new[i][k] = x[i][k] + low[k] * feedback[k];
+        }
+    }
+    each!(states, k, State::Line { data, at, low: l } => {
+        let mut row = [0.0; PIECE];
+        for i in 0..PIECE { row[i] = new[i][k] }
+        bodies::write_row(data, at, &row[..n]);
+        *l = low[k];
+    });
+    true
 }
 
 #[inline(always)]
