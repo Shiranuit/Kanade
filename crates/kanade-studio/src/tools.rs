@@ -2575,6 +2575,10 @@ impl Server {
                 if let Some(n) = a.rename { q.name = n }
                 q.sort();
                 t = format!("{count} notes changed in [{id}] {}, {} beats{played}", q.name, num(q.length));
+                if a.perform.is_some() {
+                    let still = kanade_core::perform::one_vibrato(p, id);
+                    if !still.is_empty() { t += &format!(". The `vibrato` knob of {} is at 0 now, for all its parts: the notes waver by themselves", still.join(", ")) }
+                }
                 Ok(())
             })?;
             Ok(if t.is_empty() { "Removed".into() } else { t }.into())

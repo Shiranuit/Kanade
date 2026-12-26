@@ -103,6 +103,21 @@ pub fn perform(notes: &mut [Note], how: Player, much: f64, bar: f64, seed: u32) 
     Ok((done, swell))
 }
 
+/// Once the notes of a pattern waver by themselves, an instrument that wavers as well would do it twice, and steadily:
+/// its own `vibrato` knob goes to 0. Tells which tracks that was.
+pub fn one_vibrato(p: &mut crate::Project, pattern: crate::Id) -> Vec<String> {
+    if !p.pattern(pattern).is_ok_and(|q| q.notes.iter().any(|n| n.bend.vibrato > 0.0)) { return vec![] }
+    let on: Vec<crate::Id> = p.clips.iter().filter(|c| c.pattern() == Some(pattern)).map(|c| c.track).collect();
+    p.tracks.iter_mut().filter(|t| on.contains(&t.id)).filter_map(|t| {
+        let crate::Source::Instrument(i) = &mut t.source else { return None };
+        if !matches!(**i, crate::Instrument::Patch(_)) { return None }
+        let crate::Instrument::Patch(x) = std::sync::Arc::make_mut(i) else { return None };
+        let k = x.knobs.iter_mut().find(|k| k.name == "vibrato" && k.value > 0.0 && k.low <= 0.0)?;
+        k.value = 0.0;
+        Some(t.name.clone())
+    }).collect()
+}
+
 fn louder(n: &mut Note, by: f64) {
     n.velocity = (n.velocity as f64 + by).round().clamp(12.0, 122.0) as u8
 }

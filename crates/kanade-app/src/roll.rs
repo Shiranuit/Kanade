@@ -514,7 +514,7 @@ fn tools(app: &mut App, ui: &mut Ui, rect: Rect, track: Option<Id>, s: &Shown) {
                             let seed = s.song.lock().revision() as u32;
                             let (id, all, mut l) = (q.id, chosen.is_empty(), scope.clone());
                             match perform(&mut l, who, much, bar, seed) {
-                                Ok((_, swell)) if all => { app.edit(s, "Perform", |p| { let q = p.pattern_mut(id)?; q.notes = l; if !swell.is_empty() { q.set_swell(swell)? } q.sort(); Ok(()) }); }
+                                Ok((_, swell)) if all => { app.edit(s, "Perform", |p| { let q = p.pattern_mut(id)?; q.notes = l; if !swell.is_empty() { q.set_swell(swell)? } q.sort(); kanade_core::perform::one_vibrato(p, id); Ok(()) }); }
                                 Ok(_) => apply = Some(("Perform", l)),
                                 Err(e) => app.toast(e.0, true),
                             }
