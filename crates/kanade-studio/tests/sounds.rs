@@ -123,3 +123,25 @@ fn instruments_are_heard_and_put_in_tune() {
     assert!(a.no("sound_try", json!({"song": s, "track": "Synth", "tune": true})).contains("Only instruments made of recordings"));
     assert!(a.ok("sound_try", json!({"song": s, "track": "Synth"})).contains("In tune: C3, C4, C5"));
 }
+
+/// From the lowest strings to the top of a flute, with strong and weak lowest tones.
+#[test]
+fn notes_are_recognised_from_low_to_high() {
+    let shapes: [(&str, fn(f32) -> f32); 5] = [
+        ("pure", |a| a.sin()),
+        ("rich", |a| (1..9).map(|h| (a * h as f32).sin() / h as f32).sum::<f32>()),
+        ("strong second", |a| 0.5 * a.sin() + (2.0 * a).sin()),
+        ("weak lowest", |a| 0.12 * a.sin() + (2.0 * a).sin() + 0.12 * (3.0 * a).sin()),
+        ("hollow", |a| a.sin() + (3.0 * a).sin() / 3.0),
+    ];
+    for key in (28..=106).step_by(3) {
+        for (name, f) in &shapes {
+            // So high, no instrument has overtones that strong.
+            let hz = 440.0 * 2f32.powf((key as f32 + 0.3 - 69.0) / 12.0);
+            if *name != "pure" && hz > 2400.0 { continue }
+            let x = made(hz, 0.0, 1.0, |_, a| f(a));
+            let n = kanade_studio::mapping::note_heard(&x, RATE as f32);
+            assert!(n.is_some_and(|n| (n - key as f32 - 0.3).abs() < 0.04), "{name} {}: {n:?}", key as f32 + 0.3);
+        }
+    }
+}

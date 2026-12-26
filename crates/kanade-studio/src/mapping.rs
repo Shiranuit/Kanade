@@ -184,7 +184,7 @@ pub fn even(zones: &mut [Zone], levels: &[Option<f32>]) -> Vec<String> {
 /// The note of a steady sound, as a key number with fractions. `None` for noise and drums.
 pub fn note_heard(x: &[f32], rate: f32) -> Option<f32> {
     let window = (rate * 0.06) as usize;
-    let (shortest, longest) = ((rate / 1600.0) as usize, (rate / 45.0) as usize);
+    let (shortest, longest) = (((rate / 4800.0) as usize).max(2), (rate / 26.0) as usize);
     let peak = x.iter().fold(0f32, |a, b| a.max(b.abs()));
     if peak < 1e-4 || x.len() < window + longest + 2 {
         return None;
@@ -201,11 +201,30 @@ pub fn note_heard(x: &[f32], rate: f32) -> Option<f32> {
             sum += e;
             if sum > 0.0 { e * lag as f32 / sum } else { 1.0 }
         }).collect();
-        let Some(mut i) = (shortest..longest - 1).find(|i| d[*i] < 0.12) else { continue };
-        while i + 1 < longest - 1 && d[i + 1] < d[i] { i += 1 }
-        let (a, b, c) = (d[i - 1], d[i], d[i + 1]);
-        let bend = if a + c - 2.0 * b > 1e-9 { (a - c) / (2.0 * (a + c - 2.0 * b)) } else { 0.0 };
-        found.push(69.0 + 12.0 * (rate / (i as f32 + 1.0 + bend) / 440.0).log2());
+        // The first valley that is deep enough. Its floor may lie between two samples.
+        let floor = |i: usize| { let (a, b, c) = (d[i - 1], d[i], d[i + 1]); b - if a + c - 2.0 * b > 1e-9 { (a - c).powi(2) / (8.0 * (a + c - 2.0 * b)) } else { 0.0 } };
+        let Some(i) = (shortest..longest - 1).find(|i| d[*i] <= d[*i - 1] && d[*i] < d[*i + 1] && floor(*i) < 0.12) else { continue };
+        // The lowest point near a distance, between the samples too.
+        let dip = |near: f32, reach: usize| {
+            let m = near.round() as usize;
+            let i = (m.saturating_sub(reach).max(1)..=(m + reach).min(longest - 2)).min_by(|a, b| d[*a].total_cmp(&d[*b]))?;
+            let (a, b, c) = (d[i - 1], d[i], d[i + 1]);
+            Some((i as f32 + if a + c - 2.0 * b > 1e-9 { ((a - c) / (2.0 * (a + c - 2.0 * b))).clamp(-0.5, 0.5) } else { 0.0 }, b))
+        };
+        let Some((mut turn, mut left)) = dip(i as f32, 0).map(|x| (x.0 + 1.0, x.1)) else { continue };
+        // Where the lowest tone is weak, its overtones alone nearly repeat after a half or a third of the way.
+        for k in [2.0, 3.0] {
+            if left > 0.02 && turn * k < longest as f32 - 3.0 && let Some((at, b)) = dip(turn * k - 1.0, 2) && b < left * 0.2 { (turn, left) = (at + 1.0, b); break }
+        }
+        // High tones turn within a few samples. Many turns together tell their length much more exactly.
+        for k in 2..=12 {
+            let k = k as f32;
+            if turn * k > longest as f32 - 3.0 { break }
+            let Some((at, b)) = dip(turn * k - 1.0, 1) else { break };
+            if b > left.max(0.02) * 2.5 { break }
+            turn = (at + 1.0) / k;
+        }
+        found.push(69.0 + 12.0 * (rate / turn / 440.0).log2());
     }
     found.sort_by(f32::total_cmp);
     let middle = *found.get(found.len() / 2)?;
