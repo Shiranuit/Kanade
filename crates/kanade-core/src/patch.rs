@@ -340,7 +340,7 @@ impl PartKind {
     pub fn stereo(&self) -> bool {
         match self {
             Self::Stack { .. } | Self::Recording { .. } | Self::Grains { .. } => true,
-            Self::Extension { extension, .. } => extension::find(extension).is_some_and(|e| e.about.stereo),
+            Self::Extension { extension, .. } => extension::find_box(extension).is_some_and(|e| e.about.stereo),
             _ => false,
         }
     }
@@ -383,7 +383,7 @@ impl PartKind {
             }
             K::Drift { .. } => vec![socket("hz", Hz, 3.0, 0.05, 40.0, "How often it turns somewhere else, each second")],
             K::Vowel { .. } => vec![sound("The sound to colour. Rich ones suit best"), socket("place", Plain, 0.0, 0.0, 4.0, "a is 0, e 1, i 2, o 3, u 4, and everything between"), socket("size", Plain, 1.0, 0.5, 2.0, "Below 1 a giant, above 1 a child")],
-            K::Extension { extension, inputs } => match extension::find(extension) {
+            K::Extension { extension, inputs } => match extension::find_box(extension) {
                 Some(e) => e.about.inputs.iter().map(|i| Socket { name: i.name.clone().into(), about: i.about.clone().into(), unit: match i.name.as_str() { "input" => Sound, "hz" => Hz, _ => Plain }, empty: i.value, low: i.low, high: i.high }).collect(),
                 None => inputs.keys().take(extension::INPUTS).map(|k| Socket { name: k.clone().into(), about: "".into(), unit: Plain, empty: 0.0, low: -1.0, high: 1.0 }).collect(),
             },
@@ -419,7 +419,7 @@ impl PartKind {
     pub fn input_mut(&mut self, name: &str) -> Option<&mut Formula> {
         if let Self::Extension { extension, inputs } = self {
             if !inputs.contains_key(name) {
-                let start = extension::find(extension)?.about.inputs.iter().find(|i| i.name == name)?.value;
+                let start = extension::find_box(extension)?.about.inputs.iter().find(|i| i.name == name)?.value;
                 inputs.insert(name.to_owned(), n(start));
             }
             return inputs.get_mut(name);

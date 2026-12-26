@@ -168,7 +168,7 @@ impl PatchUnit {
                 PartKind::Recording { file, .. } | PartKind::Grains { file, .. } => if file.as_os_str().is_empty() { kanade_core::fail(format!("{}: choose a recording for \"{}\"", patch.name, p.name)) } else { sample(file).map(Fixed::Sample) },
                 PartKind::Table { table, file, .. } => waves(table, file.as_ref()).map(Fixed::Waves),
                 PartKind::Stack { voices, .. } => Ok(Fixed::Stack(Box::new(spread(*voices as usize)))),
-                PartKind::Extension { extension: name, .. } => match extension::find(name) {
+                PartKind::Extension { extension: name, .. } => match extension::find_box(name) {
                     Some(e) => Runner::new(&e, rate, 32).map(|r| { runners.push(r); Fixed::Runner(runners.len() - 1) }),
                     None => kanade_core::fail(format!("{} needs the extension \"{name}\", which is not installed", patch.name)),
                 },

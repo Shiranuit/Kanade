@@ -51,6 +51,8 @@ Two of them, a whole tone apart, make an octave: miyako-bushi on D and on A give
 - Slides, slow vibrato that begins late, and silence carry as much as the scale does.
 - Never copy a tune the user likes: measure its balance with `compare`, nothing more. The model `beat-this` finds its tempo
   and bars, and `demucs` takes its drums and bass apart. `models` fetches them (86 and 304 MB).
+- Missing a sound? `extensions` with `panel` "sound_finder" searches Freesound (with the user's key) and Wikimedia Commons
+  for sounds that may be used in games, and has four free sampled libraries. Take CC0 first; CC BY needs the maker in the credits.
 - When the user hums or plays an idea of their own, `models` with `basic-pitch` writes it down with its slides.
 
 ## A string section

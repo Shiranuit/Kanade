@@ -7,4 +7,4 @@ Wanted, without an order yet:
 - MIDI keyboards
 - Effect plugins inside the window
 - Slides in MIDI files
-- Extensions with windows of their own, and for file formats
+- Extensions that draw freely in their panel, and for file formats

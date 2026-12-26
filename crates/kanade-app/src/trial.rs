@@ -24,6 +24,36 @@ impl Hand {
         let app = &mut self.app;
         self.ctx.run_ui(input, |ui| app.frame(ui)).textures_delta.clear();
     }
+    /// Where a text stands, such as that of a button.
+    fn find(&mut self, text: &str) -> Option<Pos2> {
+        fn look(s: &Shape, text: &str, out: &mut Option<Pos2>) {
+            match s {
+                Shape::Text(t) if t.galley.text() == text => *out = Some(t.visual_bounding_rect().center()),
+                Shape::Vec(l) => l.iter().for_each(|s| look(s, text, out)),
+                _ => {}
+            }
+        }
+        self.time += 1.0;
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0))), time: Some(self.time), focused: true, ..Default::default() };
+        let app = &mut self.app;
+        let mut out = self.ctx.run_ui(input, |ui| app.frame(ui));
+        out.textures_delta.clear();
+        let mut at = None;
+        out.shapes.iter().for_each(|s| look(&s.shape, text, &mut at));
+        at
+    }
+    /// Is this text there? What opens takes a few frames to appear.
+    fn sees(&mut self, text: &str) -> bool {
+        (0..4).any(|_| self.find(text).is_some())
+    }
+    /// Clicks what bears this text, once it is there.
+    fn choose(&mut self, text: &str) {
+        for _ in 0..200 {
+            if let Some(at) = self.find(text) { self.rest(); self.click(at); return self.rest() }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        panic!("There is no \"{text}\"");
+    }
     fn rest(&mut self) {
         // Longer than a double click takes.
         self.time += 1.0;
@@ -128,6 +158,37 @@ fn wav(seconds: f32) -> Vec<u8> {
     b
 }
 
+/// The panel of an extension, what it may do, and its page in the settings.
+fn an_extension_asks_first(h: &mut Hand) {
+    let may = |h: &Hand| h.app.studio.kept_of(&kanade_core::extension::find("free_instruments").unwrap()).may;
+    let s = h.shown();
+    h.app.view(&s).tab = Some(Page::Extension(crate::panels::Name(crate::panels::lasting("free_instruments"))));
+    h.rest();
+    assert!(may(h).nothing(), "nothing is allowed by itself");
+    h.choose("Reach github.com on the internet");
+    h.choose("Allow what is ticked");
+    let now = may(h);
+    assert!(now.programs && now.site("api.github.com") && !now.site("github.com"), "only what was left ticked: {now:?}");
+    // The panel came, and its button reaches the extension, which finds no internet here.
+    h.choose("Get the newest");
+    h.wait();
+    assert!((0..200).any(|_| { std::thread::sleep(std::time::Duration::from_millis(10)); h.find("Kanade is offline").is_some() }), "the panel says what went wrong");
+    // A program that has arrived is only started when the user says so.
+    let file = home().join("setup.exe");
+    std::fs::write(&file, b"nothing").unwrap();
+    h.app.studio.desks.arrivals.lock().unwrap().push(kanade_studio::desks::Arrival { file, title: "Koto".into(), maker: "Somebody".into(), licence: "MIT".into(), site: "example.com".into(), by: "Trial".into() });
+    assert!(h.sees("Koto is here"));
+    h.choose("Not now");
+    assert!(!h.sees("Koto is here") && h.app.studio.desks.arrivals.lock().unwrap().len() == 1);
+    // Settings, Extensions, and the page of this one.
+    (h.app.dialogs.settings, h.app.dialogs.group) = (true, crate::dialogs::EXTENSIONS);
+    assert!(h.sees("Start the installer"), "it still waits there");
+    h.app.dialogs.extension = Some("free_instruments".into());
+    h.choose("Fetch programs, such as instruments. Only you can start them");
+    assert!(!may(h).programs, "taken back");
+    h.choose("Done");
+}
+
 #[test]
 fn a_person_can_make_a_song_and_a_random_one_breaks_nothing() {
     let folder = std::env::temp_dir().join(format!("kanade-window-{}", std::process::id()));
@@ -136,6 +197,7 @@ fn a_person_can_make_a_song_and_a_random_one_breaks_nothing() {
     unsafe {
         std::env::set_var("KANADE_HOME", &folder);
         std::env::set_var("KANADE_SILENT", "1");
+        std::env::set_var("KANADE_OFFLINE", "1");
     }
     let ctx = Context::default();
     let app = App::new(&ctx, Studio::new(&home()), kanade_core::fail("alone"), vec![]);
@@ -457,6 +519,10 @@ fn a_person_can_make_a_song_and_a_random_one_breaks_nothing() {
     }
     h.wait();
     println!("{changes} changes, {} songs", h.app.studio.workspace.songs().len());
+    h.app.dialogs = Default::default();
+    h.app.create();
+    h.rest();
+    an_extension_asks_first(&mut h);
     // Every step can be taken back, down to where the song began, and done again.
     for s in h.app.studio.workspace.songs() {
         let mut s = s.lock();

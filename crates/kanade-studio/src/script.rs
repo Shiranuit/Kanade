@@ -24,6 +24,9 @@ const MOST_TEXT: usize = 200_000;
 
 /// Tools that read or write files, or change what is outside the song.
 const FILES: [&str; 13] = ["models", "song_open", "song_save", "export", "midi_import", "midi_export", "collection_change", "collection_export", "collection_place", "sound_keep", "extensions", "record", "settings"];
+pub(crate) fn reaches_files(tool: &str) -> bool {
+    FILES.contains(&tool)
+}
 /// Tools that mean the song itself and not the copy a script works on.
 const ITSELF: [&str; 11] = ["song_save", "song_close", "version", "playback", "history", "record", "proposal", "show", "plugin_window", "jobs", "comment_write"];
 

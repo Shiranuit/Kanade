@@ -189,7 +189,7 @@ impl Patch {
             self.knobs.push(Knob { name: name.clone(), value: 0.5, low: 0.0, high: 1.0 });
             return Ok(name);
         }
-        let kind = match (PartKind::new(kind), extension::find(kind)) {
+        let kind = match (PartKind::new(kind), extension::find_box(kind)) {
             (Some(k), _) => k,
             (None, Some(e)) => PartKind::Extension { extension: kind.to_owned(), inputs: e.about.inputs.iter().map(|i| (i.name.clone(), if ["hz", "velocity", "gate", "input"].contains(&i.name.as_str()) { Formula::from(i.name.as_str()) } else { Formula::Number(i.value) })).collect() },
             _ => return fail(format!("There is no box \"{kind}\". There are {}, and extensions: {}", SORTS.iter().map(|s| s.key).filter(|k| *k != "extension").collect::<Vec<_>>().join(", "), extension::all().iter().map(|e| e.about.name.clone()).collect::<Vec<_>>().join(", "))),

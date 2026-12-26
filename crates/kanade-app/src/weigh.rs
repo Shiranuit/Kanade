@@ -64,7 +64,7 @@ fn covered(app: &App, ui: &mut Ui, s: &Shown) {
     ui.separator();
     ui.add(Label::new(RichText::new("How much of each track disappears under the others. What accompanies may be hidden in part; what tells the melody should not.").color(t.dim)).wrap());
     if *revision != s.song.lock().revision() { ui.label(RichText::new("The song has changed since").color(t.faint).size(11.5)); }
-    ScrollArea::vertical().id_salt("covered").max_height(200.0).show(ui, |ui| for c in list {
+    ScrollArea::vertical().id_salt("covered").max_height(220.0).min_scrolled_height(220.0).show(ui, |ui| for c in list {
         let (r, q) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
         let (y, p) = (r.center().y, ui.painter());
         let color = s.p.track(c.track).map_or(t.accent, |k| col(k.color));

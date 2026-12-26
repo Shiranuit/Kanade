@@ -36,6 +36,8 @@ pub struct Dialogs {
     pub settings: bool,
     /// Which group of them is shown.
     pub group: usize,
+    /// The extension whose page is shown, below all others.
+    pub extension: Option<String>,
     devices: Option<(Vec<String>, Vec<String>)>,
     /// The models that are known or installed. Asked for when the page opens.
     models: Option<Vec<kanade_studio::models::Model>>,
@@ -109,6 +111,7 @@ pub fn show(app: &mut App, ui: &mut Ui, s: Option<&Shown>) {
     closing(app, ui);
     recover(app, ui);
     settings(app, ui);
+    if !app.dialogs.settings { crate::panels::arrivals(app, ui) }
     let Some(s) = s else { return };
     crate::sections::window(app, ui.ctx(), s);
     crate::scripts::window(app, ui.ctx(), s);
@@ -123,7 +126,8 @@ pub fn show(app: &mut App, ui: &mut Ui, s: Option<&Shown>) {
 }
 
 /// The groups of the settings, each with its name and what it is about.
-const GROUPS: [(&str, &str); 7] = [
+pub const EXTENSIONS: usize = 7;
+const GROUPS: [(&str, &str); 8] = [
     ("Sound", "Where you hear Kanade, and what it records from"),
     ("Performance", "How much of the computer Kanade may use"),
     ("Look", "Colours and movement"),
@@ -131,6 +135,7 @@ const GROUPS: [(&str, &str); 7] = [
     ("Assistants", "Let an AI assistant work in Kanade with you"),
     ("Models", "Trained networks that others have made, as extra tools. They run on this computer only"),
     ("Keys", "The most useful keys and mouse moves"),
+    ("Extensions", "Small programs that add to Kanade. Each can only do what you allow it"),
 ];
 
 fn settings(app: &mut App, ui: &Ui) {
@@ -144,26 +149,36 @@ fn settings(app: &mut App, ui: &Ui) {
     done |= modal(ui, "settings", 720.0, |ui| {
         ui.heading("Settings");
         ui.add_space(10.0);
-        let (list, page) = (150.0, vec2(720.0 - 150.0 - 22.0, 380.0));
+        let (list, page) = (150.0, vec2(720.0 - 150.0 - 22.0, 430.0));
         ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 22.0;
-            ui.allocate_ui_with_layout(vec2(list, page.y), Layout::top_down(Align::LEFT), |ui| {
+            ui.allocate_ui_with_layout(vec2(list, page.y), Layout::top_down(Align::LEFT), |ui| ScrollArea::vertical().id_salt("settings groups").auto_shrink(false).show(ui, |ui| {
                 ui.set_width(list);
                 ui.spacing_mut().item_spacing.y = 4.0;
                 for (i, (name, _)) in GROUPS.iter().enumerate() {
                     let (r, b) = ui.allocate_exact_size(vec2(list, 32.0), Sense::click());
-                    let here = app.dialogs.group == i;
+                    let here = app.dialogs.group == i && (i != EXTENSIONS || app.dialogs.extension.is_none());
                     if here || b.hovered() { flat(ui.painter(), r, 7.0, if here { mix(t.accent, t.raised, 0.78) } else { lift(t.raised, 8) }) }
                     label(ui.painter(), *name, r.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, 13.5, here, if here { t.text } else { t.dim }, list - 20.0);
-                    if b.clicked() { app.dialogs.group = i }
+                    if b.clicked() { (app.dialogs.group, app.dialogs.extension) = (i, None) }
                 }
-            });
+                for e in crate::panels::with_pages() {
+                    let (r, b) = ui.allocate_exact_size(vec2(list, 28.0), Sense::click());
+                    let r = r.with_min_x(r.min.x + 14.0);
+                    let here = app.dialogs.group == EXTENSIONS && app.dialogs.extension.as_ref() == Some(&e.about.name);
+                    if here || b.hovered() { flat(ui.painter(), r, 7.0, if here { mix(t.accent, t.raised, 0.78) } else { lift(t.raised, 8) }) }
+                    label(ui.painter(), e.about.title(), r.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, 12.5, here, if here { t.text } else { t.dim }, list - 34.0);
+                    if b.clicked() { (app.dialogs.group, app.dialogs.extension) = (EXTENSIONS, Some(e.about.name.clone())) }
+                }
+            }));
             ui.allocate_ui_with_layout(page, Layout::top_down(Align::LEFT), |ui| {
                 ui.set_min_size(page);
                 let group = app.dialogs.group.min(GROUPS.len() - 1);
-                ui.label(RichText::new(GROUPS[group].1).color(t.dim));
+                let own = app.dialogs.extension.clone().filter(|_| group == EXTENSIONS);
+                let about = own.as_ref().and_then(|n| kanade_core::extension::find(n)).map_or(GROUPS[group].1.to_owned(), |e| e.about.about.clone());
+                ui.add(Label::new(RichText::new(about).color(t.dim)).wrap());
                 ui.add_space(10.0);
-                ScrollArea::vertical().id_salt(("settings page", group)).auto_shrink(false).show(ui, |ui| match group {
+                ScrollArea::vertical().id_salt(("settings page", group, &own)).auto_shrink(false).show(ui, |ui| match group {
                     0 => sound_page(ui, &mut x, &outs, &ins),
                     1 => performance_page(ui, &mut x),
                     2 => {
@@ -174,7 +189,8 @@ fn settings(app: &mut App, ui: &Ui) {
                     3 => folders_page(app, ui, &mut x),
                     4 => assistants_page(app, ui),
                     5 => models_page(app, ui, &mut x),
-                    _ => keys_page(ui),
+                    6 => keys_page(ui),
+                    _ => match &own { Some(n) => crate::panels::page(app, ui, n), None => crate::panels::overview(app, ui, &mut x.no_installs) },
                 });
             });
         });
@@ -299,8 +315,8 @@ fn models_page(app: &mut App, ui: &mut Ui, x: &mut Prefs) {
             });
         });
     }
-    let mut may = !x.no_models;
-    setting(ui, "Assistants", "Models are data and cannot start programs. Every one that an assistant installs is listed here.", |ui| if ui.checkbox(&mut may, "Assistants may install models").changed() { x.no_models = !may });
+    let mut may = !x.no_installs;
+    setting(ui, "Assistants", "Models are data and cannot start programs. Every one that an assistant installs is listed here.", |ui| if ui.checkbox(&mut may, "Assistants may install models and extensions, and allow extensions things").changed() { x.no_installs = !may });
 }
 
 /// Installs a model, and then does something with it.

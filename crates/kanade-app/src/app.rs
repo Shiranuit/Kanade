@@ -29,6 +29,8 @@ pub enum Tab {
     Collection,
     Versions,
     Scripts,
+    /// The panel of an extension.
+    Extension(crate::panels::Name),
 }
 
 /// Which part of the window Delete, Ctrl+A and the like act on.
@@ -152,6 +154,7 @@ pub struct App {
     pub helper: helper::Helper,
     pub browser: browser::Browser,
     pub dialogs: dialogs::Dialogs,
+    pub panels: crate::panels::Panels,
     pub levels: HashMap<Id, Level>,
     pub timeline_drag: timeline::Drag,
     pub spectrum: mixer::Spectrum,
@@ -277,6 +280,7 @@ impl App {
             focus: Focus::Timeline,
             browser: Default::default(),
             dialogs: Default::default(),
+            panels: Default::default(),
             levels: HashMap::new(),
             timeline_drag: Default::default(),
             spectrum: Default::default(),
@@ -844,6 +848,15 @@ impl App {
                 let mut on = self.layout.has(t);
                 if ui.checkbox(&mut on, t.name()).changed() { if on { self.layout.reveal(ui.ctx(), t) } else { self.layout.hide(t) } }
             }
+            let panels = crate::panels::with_panels();
+            if !panels.is_empty() { ui.separator(); }
+            for n in panels {
+                let t = Tab::Extension(n);
+                let mut on = self.layout.has(t);
+                if ui.checkbox(&mut on, n.title()).changed() { if on { self.layout.reveal(ui.ctx(), t) } else { self.layout.hide(t) } }
+            }
+            if ui.button("More extensions...").clicked() { (self.dialogs.settings, self.dialogs.group, self.dialogs.extension) = (true, dialogs::EXTENSIONS, None) }
+            ui.separator();
             if ui.button("Arrange as at first").clicked() { self.layout = Default::default() }
             ui.separator();
             let mut changed = ui.checkbox(&mut self.settings.follow, "Follow while playing").changed();
@@ -1143,6 +1156,9 @@ impl App {
                     "balance" => crate::weigh::balance(self, &s),
                     "sections" => crate::weigh::scenes(self, &s),
                     "hides" => { crate::weigh::balance(self, &s); crate::weigh::cover(self, &s) }
+                    "extensions" => (self.dialogs.settings, self.dialogs.group) = (true, dialogs::EXTENSIONS),
+                    w if w.starts_with("page:") => (self.dialogs.settings, self.dialogs.group, self.dialogs.extension) = (true, dialogs::EXTENSIONS, Some(w[5..].into())),
+                    w if w.starts_with("panel:") => v.tab = Some(Tab::Extension(crate::panels::Name(crate::panels::lasting(&w[6..])))),
                     "models" => (self.dialogs.settings, self.dialogs.group) = (true, 5),
                     "compare" => if let Ok(f) = std::env::var("KANADE_BESIDE") { let t = self.view(&s).track; crate::ear::listen(self, &s, t); crate::ear::compare(self, &s, t, f.into()) },
                     "react" => { let t = self.view(&s).track; crate::ear::listen(self, &s, t); crate::ear::react(self, &s, t) }

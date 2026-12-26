@@ -26,6 +26,7 @@ impl Tab {
             Self::Scripts => "Scripts",
             Self::Helper => "Helper",
             Self::Comments => "Comments",
+            Self::Extension(n) => n.title(),
         }
     }
     fn about(self) -> &'static str {
@@ -41,6 +42,7 @@ impl Tab {
             Self::Versions => "What assistants propose, how the song was before, and alternatives for parts of it",
             Self::Collection => "Songs that belong together, and the melodies, sounds and styles they share",
             Self::Helper => "Ideas for chords, and a look over your notes",
+            Self::Extension(_) => "The panel of an extension",
             Self::Comments => "What you and your assistant say about parts of the song",
         }
     }
@@ -145,6 +147,7 @@ fn draw(app: &mut App, ui: &mut Ui, t: Tab, s: &Shown) {
         Tab::Comments => comments::show(app, &mut c, rect, s),
         Tab::Versions => crate::versions::show(app, &mut c, rect, s),
         Tab::Scripts => crate::scripts::show(app, &mut c, rect, s),
+        Tab::Extension(n) => crate::panels::show(app, &mut c, rect, s, n),
     }
 }
 

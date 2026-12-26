@@ -226,7 +226,12 @@ pub fn ask_extension(app: &mut App) {
     app.work("Installing an extension", move || {
         let f = FileDialog::new().add_filter("Extension", &["wasm", "wat"]).pick_file().ok_or(kanade_core::Error(String::new()))?;
         studio.install(&std::fs::read(f)?)
-    }, |app, e| app.toast(format!("Installed {}: {}", e.about.name, e.about.about), false));
+    }, |app, e| {
+        crate::panels::forget(app, &e.about.name);
+        // The first thing to see is its panel, which asks what it may do.
+        if e.about.panel { crate::panels::open(app, &e.about.name) }
+        app.toast(format!("Installed {}: {}", e.about.title(), e.about.about), false)
+    });
 }
 
 fn head(ui: &mut Ui, text: &str) {

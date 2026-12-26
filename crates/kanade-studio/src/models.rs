@@ -172,7 +172,7 @@ impl Studio {
 
     /// Fetches a model. One that Kanade does not know needs its files, a licence and a script. Returns it, and what goes in and out.
     pub fn install_model(&self, m: Model, by: &Author) -> Result<(Model, String)> {
-        if *by != Author::User && self.settings.get().no_models { return fail("The user has turned off that assistants install models, under Settings. Ask them") }
+        if *by != Author::User && self.settings.get().no_installs { return fail("The user has turned off that assistants install models, under Settings. Ask them") }
         named(&m.name)?;
         let own = known().iter().any(|k| k.name == m.name);
         if own && !m.known { return fail(format!("Kanade knows a model called {} already. Choose another name", m.name)) }

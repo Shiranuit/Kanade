@@ -21,7 +21,7 @@ Beside them lie `library`, the ready-made sounds as text, and `extensions`, with
 - **A plugin can crash.** Sound goes to its process through shared memory, everything else as lines of JSON. If it dies, the song goes on.
 - **Every change is a step.** `Song::edit` works on a copy, which takes the song's place only if all went well.
 - **Sounds can change while they play.** A changed patch is built beside the old one, takes over its notes, and numbers glide to their new values.
-- **Extensions are closed in.** Wasmtime runs them with a limit on time and memory, and without any way out.
+- **Extensions are closed in.** Wasmtime runs them with a limit on time and memory. Boxes have no way out at all. Panels can ask for a few things through three functions (`desk.rs` in the engine), and `desks.rs` in the studio answers only what the user allowed. A panel describes itself once as data; the window draws that at every frame without asking the program.
 - **Kanade is polite.** Heavy work uses a limited number of processor cores, at low priority.
 
 ## Working on it

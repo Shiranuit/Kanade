@@ -49,7 +49,8 @@ Assistants learn the details by themselves. This list shows what is possible.
 | Placing | `clips_place` `clips_change` `automation_set` `section_order` |
 | Composing | `compose` `harmony` `tune_look` |
 | Sounds | `sounds_find` `sound_try` `sound_keep` `origins` `plugins_list` `plugin_params` `plugin_set` `plugin_window` |
-| Building sounds | `patch_look` `patch_change` `extensions` |
+| Building sounds | `patch_look` `patch_change` |
+| [Extensions](extensions.md), such as one that finds free sounds | `extensions` |
 | Trained networks, such as one that hears notes | [`models`](models.md) |
 | Mixing | `effect_add` `effect_change` `balance` |
 | Listening | `listen` `check` `compare` `sections_listen` `covered` `playback` `record` |
@@ -58,6 +59,8 @@ Assistants learn the details by themselves. This list shows what is possible.
 | Collections | `collection` `collection_change` `collection_place` `collection_export` |
 | Together | `comments_read` `comment_write` `show` |
 | Export and more | `export` `script` `jobs` `settings` |
+
+**Panels of extensions** are text for an assistant: it opens one with `extensions`, fills in its fields and presses its buttons. So "find me a deep gong I may sell in a game" works with the Sound finder. It can also allow an extension what it wants, unless you turn that off under *Settings > Extensions*. It never sees your keys, and can never start a program that was fetched.
 
 Any tool can run in the background: it answers at once with a job number for `jobs`.
 

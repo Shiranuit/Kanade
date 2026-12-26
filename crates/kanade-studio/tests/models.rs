@@ -25,7 +25,7 @@ fn models_are_looked_after() {
     assert!(a.no("models", json!({"install": "basic-pitch", "files": file("a.onnx", "https://example.org/a.onnx"), "about": "x", "licence": "MIT"})).contains("knows a model called"));
     assert!(a.no("models", json!({"install": "mine", "files": file("a.onnx", "https://example.org/a.onnx"), "about": "x", "licence": "MIT", "script": "return ("})).contains("mine, line 1"));
     // The user can forbid it.
-    studio.settings.change(|x| x.no_models = true);
+    studio.settings.change(|x| x.no_installs = true);
     assert!(a.no("models", json!({"install": "basic-pitch"})).contains("turned off"));
     assert!(std::fs::read_dir(dir.join("models")).map_or(0, |d| d.count()) == 0);
     drop(a);

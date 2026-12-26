@@ -58,7 +58,7 @@ static LIBRARY: LazyLock<Vec<Ready>> = LazyLock::new(|| {
 });
 
 /// The extensions that come with Kanade.
-const PROGRAMS: [(&str, &[u8]); 2] = [("fold", include_bytes!("../../../extensions/ready/fold.wasm")), ("ladder", include_bytes!("../../../extensions/ready/ladder.wasm"))];
+const PROGRAMS: [(&str, &[u8]); 4] = [("sound_finder", include_bytes!("../../../extensions/ready/sound_finder.wasm")), ("free_instruments", include_bytes!("../../../extensions/ready/free_instruments.wasm")), ("fold", include_bytes!("../../../extensions/ready/fold.wasm")), ("ladder", include_bytes!("../../../extensions/ready/ladder.wasm"))];
 
 impl Ready {
     pub fn instrument(&self) -> Option<Instrument> {
@@ -222,6 +222,7 @@ impl Studio {
         std::fs::write(&file, code)?;
         // Not both, or the older one might win at the next start.
         let _ = std::fs::remove_file(self.extensions.join(format!("{}.{}", about.name, ending(!binary))));
+        self.close_desk(&about.name, false)?;
         extension::put(code, Some(file))
     }
     pub fn uninstall(&self, name: &str) -> Result<()> {
@@ -230,6 +231,7 @@ impl Studio {
         let users: Vec<String> = self.workspace.songs().iter().filter_map(|s| { let p = s.lock().project().clone(); kanade_core::file::extensions(&p).contains(name).then(|| p.name.clone()) }).collect();
         if !users.is_empty() { return fail(format!("{name} is used in {}", users.join(", "))) }
         if let Some(f) = &e.file { std::fs::remove_file(f)? }
+        self.close_desk(name, true)?;
         extension::remove(name);
         if let Some(p) = PROGRAMS.iter().find(|p| p.0 == name) { extension::put(p.1, None)?; }
         Ok(())

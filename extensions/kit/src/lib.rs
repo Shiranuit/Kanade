@@ -1,4 +1,5 @@
-//! Write new sound maths for Kanade, as a box for its sound editor.
+//! Write extensions for Kanade: new sound maths, as a box for its sound editor, or a panel with abilities of its own (see
+//! [`desk`]), or both with `extension!(Sound, Panel)`.
 //!
 //! Say what it is with [`About`], work out sound in [`Extension::run`], and close with [`extension!`]:
 //!
@@ -17,6 +18,10 @@
 //! extension!(Louder);
 //! ```
 
+pub mod desk;
+pub use desk::{Event, Panel};
+pub use serde_json::{Value, json};
+
 /// Samples in one piece, at most.
 pub const PIECE: usize = 32;
 
@@ -33,50 +38,85 @@ pub trait Extension: Sized {
 
 #[doc(hidden)]
 pub struct Room<T> {
-    pub about: Vec<u8>,
     pub rate: f32,
     pub voices: Vec<Option<T>>,
     pub inputs: [[f32; PIECE]; 8],
     pub outputs: [[f32; PIECE]; 2],
 }
 
-/// Makes a type usable from Kanade.
+#[doc(hidden)]
 #[macro_export]
-macro_rules! extension {
-    ($t:ty) => {
-        static mut ROOM: $crate::Room<$t> = $crate::Room { about: Vec::new(), rate: 48000.0, voices: Vec::new(), inputs: [[0.0; $crate::PIECE]; 8], outputs: [[0.0; $crate::PIECE]; 2] };
-        /// There is only one thread, and Kanade calls one function at a time.
-        #[allow(static_mut_refs)]
-        fn room() -> &'static mut $crate::Room<$t> { unsafe { &mut ROOM } }
-
+macro_rules! says {
+    ($about:expr) => {
         #[unsafe(no_mangle)]
         pub extern "C" fn about() -> *const u8 {
-            let r = room();
-            r.about = [<$t as $crate::Extension>::ABOUT.as_bytes(), &[0]].concat();
-            r.about.as_ptr()
+            [$about.as_bytes(), &[0]].concat().leak().as_ptr()
         }
+    };
+}
+
+/// Makes a type usable from Kanade as a box, and a second one as its panel.
+#[macro_export]
+macro_rules! extension {
+    ($t:ty, $p:ty) => { $crate::extension!($t); $crate::on_desk!($p); };
+    ($t:ty) => {
+        $crate::says!(<$t as $crate::Extension>::ABOUT);
+        static mut ROOM: $crate::Room<$t> = $crate::Room { rate: 48000.0, voices: Vec::new(), inputs: [[0.0; $crate::PIECE]; 8], outputs: [[0.0; $crate::PIECE]; 2] };
+        /// There is only one thread, and Kanade calls one function at a time.
+        #[allow(static_mut_refs)]
+        fn sound_room() -> &'static mut $crate::Room<$t> { unsafe { &mut ROOM } }
+
         #[unsafe(no_mangle)]
-        pub extern "C" fn inputs() -> *const f32 { room().inputs.as_ptr().cast() }
+        pub extern "C" fn inputs() -> *const f32 { sound_room().inputs.as_ptr().cast() }
         #[unsafe(no_mangle)]
-        pub extern "C" fn outputs() -> *const f32 { room().outputs.as_ptr().cast() }
+        pub extern "C" fn outputs() -> *const f32 { sound_room().outputs.as_ptr().cast() }
         #[unsafe(no_mangle)]
         pub extern "C" fn setup(rate: f32, voices: i32) {
-            let r = room();
+            let r = sound_room();
             r.rate = rate;
             r.voices = (0..voices).map(|_| None).collect();
         }
         #[unsafe(no_mangle)]
         pub extern "C" fn start(voice: i32) {
-            let r = room();
+            let r = sound_room();
             r.voices[voice as usize] = Some(<$t as $crate::Extension>::new(r.rate));
         }
         #[unsafe(no_mangle)]
         pub extern "C" fn run(voice: i32, samples: i32) {
-            let r = room();
+            let r = sound_room();
             let n = samples as usize;
             let v = r.voices[voice as usize].get_or_insert_with(|| <$t as $crate::Extension>::new(r.rate));
             let [left, right] = &mut r.outputs;
             $crate::Extension::run(v, ::core::array::from_fn(|i| &r.inputs[i][..n]), &mut left[..n], &mut right[..n]);
+        }
+    };
+}
+
+/// Makes a type usable from Kanade as a panel, without a box.
+#[macro_export]
+macro_rules! panel {
+    ($p:ty) => { $crate::says!(<$p as $crate::Panel>::ABOUT); $crate::on_desk!($p); };
+}
+
+#[doc(hidden)]
+#[macro_export]
+macro_rules! on_desk {
+    ($p:ty) => {
+        static mut DESK: (Vec<u8>, Option<$p>) = (Vec::new(), None);
+        #[unsafe(no_mangle)]
+        #[allow(static_mut_refs)]
+        pub extern "C" fn room(bytes: i32) -> *mut u8 {
+            let d = unsafe { &mut DESK };
+            d.0 = vec![0; bytes as usize];
+            d.0.as_mut_ptr()
+        }
+        #[unsafe(no_mangle)]
+        #[allow(static_mut_refs)]
+        pub extern "C" fn event(_bytes: i32) {
+            let d = unsafe { &mut DESK };
+            let e = $crate::Event::read(&d.0);
+            let p = d.1.get_or_insert_with(<$p as $crate::Panel>::new);
+            match e.what.clone() { $crate::desk::What::Press(id) => $crate::Panel::press(p, &id, &e), $crate::desk::What::Set(id) => $crate::Panel::set(p, &id, &e), $crate::desk::What::Open => $crate::Panel::open(p, &e) }
         }
     };
 }

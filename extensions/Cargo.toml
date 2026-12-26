@@ -3,7 +3,7 @@
 #   cargo build --release --target wasm32-unknown-unknown
 [workspace]
 resolver = "3"
-members = ["kit", "fold", "ladder"]
+members = ["kit", "fold", "ladder", "sound_finder", "free_instruments", "trial", "dice"]
 
 [profile.release]
 opt-level = 3

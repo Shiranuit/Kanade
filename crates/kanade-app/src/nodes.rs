@@ -961,7 +961,7 @@ fn adding(app: &mut App, ui: &mut Ui, canvas: Rect, s: &Shown, owner_: Id, x: &P
                 if r.clicked() || enter && pick.is_none() { pick = Some(key.to_owned()) }
             };
             for k in SORTS.iter().filter(|k| k.key != "extension" && !(effect && k.key == "envelope") && !(from.is_some() && ["knob", "noise", "envelope"].contains(&k.key)) && fits(k.title, k.about, k.key)) { line(ui, k.group, k.key, k.title, k.about) }
-            for e in extension::all().iter().filter(|e| fits(&e.about.name, &e.about.about, "extension")) { line(ui, "Extensions", &e.about.name, &e.about.name, &e.about.about) }
+            for e in extension::all().iter().filter(|e| e.about.sound && fits(&e.about.name, &e.about.about, "extension")) { line(ui, "Extensions", &e.about.name, &e.about.name, &e.about.about) }
             if from.is_none() {
                 ui.add_space(4.0);
                 if ui.button("Install an extension...").on_hover_text("A WebAssembly file with sound maths of its own. It can reach nothing but the sound").clicked() { open = false; crate::browser::ask_extension(app) }

@@ -14,7 +14,7 @@
 - [Assistants](assistants.md): connecting them, comments, proposals, all tools
 - [Notes as text](notation.md): the short way to write melodies, chords and drums
 - [Scripts](scripts.md): changing songs with Luau, and sounds of your own
-- [Extensions](extensions.md): new sound maths in WebAssembly
+- [Extensions](extensions.md): free sounds and instruments, and how to write panels, settings and sound maths of your own
 - [Models](models.md): trained networks as extra tools, such as one that writes down a hummed tune
 
 **About the project**

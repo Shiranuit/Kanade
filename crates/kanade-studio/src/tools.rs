@@ -1680,8 +1680,22 @@ pub struct Extensions {
     pub install: Option<PathBuf>,
     /// Or the program itself, in the WebAssembly text format.
     pub text: Option<String>,
-    /// Name of one to remove.
+    /// Name of one to remove, with its settings, keys and own files. What it fetched stays.
     pub remove: Option<String>,
+    /// Name of one whose panel is meant, for everything below.
+    pub panel: Option<String>,
+    /// What it may do from now on, by the short names its list shows, such as ["sounds", "freesound.org"]. ["all"] for all it wants, [] for nothing.
+    pub allow: Option<Vec<String>>,
+    /// Settings to fill in, by their names. Never guess a key: ask the user, or let them type it under Settings.
+    #[serde(default)]
+    pub settings: Map<String, Value>,
+    /// Fields of the panel to fill in, by their names.
+    #[serde(default)]
+    pub fields: Map<String, Value>,
+    /// Name of a button to press afterwards, or of a field to press Enter in.
+    pub press: Option<String>,
+    /// The song its panel works on.
+    pub song: Option<SongId>,
 }
 
 /// A tune somewhere in a song.
@@ -3471,7 +3485,7 @@ impl Server {
             let x = s.settings.get();
             let all = |f: &[PathBuf]| if f.is_empty() { "none".into() } else { f.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join("; ") };
             Ok(format!("output: {} (there are: {})\ninput: {} (there are: {})\nblock: {}\nprocessor cores for exports: {} of {}\nmemory: at most {} of {:.0} GB before heavy work waits, {:.1} in use\nkept sounds: {:.1} of {} GB\nsound folders: {}\nplugin folders besides the usual: {}\ntheme: {} (there are: {})\nfollow: {}\nassistants may install models: {}\nrecent songs: {}\nrecordings are kept in {}",
-                x.output.as_deref().unwrap_or("system"), outs.join(", "), x.input.as_deref().unwrap_or("system"), ins.join(", "), x.block.map_or("system".into(), |b| b.to_string()), x.cores(), crate::cores::all(), x.memory_gb(), crate::cores::memory(), crate::cores::memory_used(), s.kept.size() as f64 / 1e9, x.kept_gb(), all(&x.folders), all(&x.plugin_folders), THEMES[x.theme.min(THEMES.len() - 1)], THEMES.join(", "), x.follow, !x.no_models, all(&x.recent), s.recordings.display()).into())
+                x.output.as_deref().unwrap_or("system"), outs.join(", "), x.input.as_deref().unwrap_or("system"), ins.join(", "), x.block.map_or("system".into(), |b| b.to_string()), x.cores(), crate::cores::all(), x.memory_gb(), crate::cores::memory(), crate::cores::memory_used(), s.kept.size() as f64 / 1e9, x.kept_gb(), all(&x.folders), all(&x.plugin_folders), THEMES[x.theme.min(THEMES.len() - 1)], THEMES.join(", "), x.follow, !x.no_installs, all(&x.recent), s.recordings.display()).into())
         })
         .await
     }
@@ -3899,16 +3913,65 @@ impl Server {
         .await
     }
 
-    #[tool(description = "Extensions: sound maths as small WebAssembly programs, each a box for patches. Without anything, lists them with their inputs. `install` a .wasm or .wat file, or `text` in the WebAssembly text format. A program exports memory, about() -> address of JSON text ending in 0 {name, about, inputs: [{name, about, value, low, high}], stereo}, inputs() -> address of 8 rows of 32 f32, outputs() -> address of 1 row (2 when stereo), run(voice, samples), and if it likes setup(rate f32, voices) and start(voice). It can reach nothing but these numbers")]
+    #[tool(description = "Extensions: small WebAssembly programs that bring sound maths, as a box for patches, or a panel, such as one that finds and downloads free sounds. Without anything, lists them. Open and use a panel with `panel`, `fields` and `press`; `allow` says what it may do outside of itself. `install` a .wasm or .wat file, or `text` in the WebAssembly text format; docs/extensions.md tells how panels are written. For sound a program exports memory, about() -> address of JSON text ending in 0 {name, about, inputs: [{name, about, value, low, high}], stereo}, inputs() -> address of 8 rows of 32 f32, outputs() -> address of 1 row (2 when stereo), run(voice, samples), and if it likes setup(rate f32, voices) and start(voice). The sound part can reach nothing but these numbers")]
     async fn extensions(&self, Parameters(a): Parameters<Extensions>, call: Call) -> Out {
-        self.run(call, move |s, _| {
+        self.run(call, move |s, by| {
             let mut t = String::new();
+            use crate::desks::Told;
+            let changes = a.remove.is_some() || a.install.is_some() || a.text.is_some();
+            if changes && *by != Author::User && s.settings.get().no_installs { return fail("The user has turned off that assistants install things, under Settings. Ask them") }
+            if let Some(n) = &a.panel {
+                let e = kanade_core::extension::find(n).ok_or_else(|| Error(format!("There is no extension \"{n}\"")))?;
+                if let Some(l) = &a.allow {
+                    let all = e.about.wants.list();
+                    let mut may = kanade_core::extension::Wants::default();
+                    if l.iter().any(|x| x == "all") { may = e.about.wants.clone() } else {
+                        for x in l { if all.iter().any(|w| w.0 == *x) { may.set(x, true) } else { return fail(format!("{n} does not want \"{x}\". It wants: {}", all.iter().map(|w| w.0.as_str()).collect::<Vec<_>>().join(", "))) } }
+                    }
+                    s.allow(n, may, by)?;
+                }
+                let d = s.desk(n)?;
+                if d.revision.load(std::sync::atomic::Ordering::Relaxed) == 1 { s.tell_desk(n, Told::Open, a.song)? }
+                for (k, v) in a.settings { s.fill(n, &k, v, true)?; s.tell_desk(n, Told::Set(&k), a.song)? }
+                // A choice can bring new fields, so those that are not there yet get another try.
+                let mut left: Vec<(String, Value)> = a.fields.into_iter().collect();
+                while !left.is_empty() {
+                    let (before, mut wrong) = (left.len(), None);
+                    let mut later = vec![];
+                    for (k, v) in left {
+                        match s.fill(n, &k, v.clone(), false) {
+                            Ok(true) => s.tell_desk(n, Told::Press(&k), a.song)?,
+                            Ok(false) => {}
+                            Err(e) => { wrong = Some(e); later.push((k, v)) }
+                        }
+                    }
+                    if later.len() == before && let Some(e) = wrong { return Err(e) }
+                    left = later;
+                }
+                if let Some(id) = &a.press {
+                    let mut there = false;
+                    { let f = crate::lock(&d.face); for l in [&f.panel, &f.settings] { crate::desks::Item::each(l, &mut |i| there |= matches!(i, crate::desks::Item::Button { id: x, off: false, .. } | crate::desks::Item::Field { id: x, .. } if x == id)) } }
+                    if !there { return fail(format!("There is no button \"{id}\" in the panel now")) }
+                    s.tell_desk(n, Told::Press(id), a.song)?;
+                }
+                let f = crate::lock(&d.face).clone();
+                let k = s.kept_of(&e);
+                let _ = writeln!(t, "{}: {}", e.about.title(), e.about.about);
+                for (key, what) in e.about.wants.list() { let _ = writeln!(t, "{} {key}: {what}", if k.may.list().iter().any(|m| m.0 == key) { "allowed" } else { "NOT ALLOWED" }); }
+                if let Some(w) = &f.wrong { let _ = writeln!(t, "IT STOPPED: {w}"); }
+                if !f.settings.is_empty() { let _ = write!(t, "\nSettings:\n{}", crate::desks::words(&f.settings, &s.shown_settings(&d, &k))); }
+                let _ = write!(t, "\nPanel:\n{}", crate::desks::words(&f.panel, &f.fields));
+                if let Some(h) = &f.hear { let _ = writeln!(t, "\nLets the user hear {}", h.display()); }
+                for x in crate::lock(&s.desks.arrivals).iter() { let _ = writeln!(t, "\n{} lies in {}. It is a program, so only the user can start it, in Kanade under Settings > Extensions", x.title, x.file.display()); }
+                return Ok(t.trim_end().to_owned().into());
+            }
             if let Some(n) = &a.remove { s.uninstall(n)?; t = format!("Removed {n}\n") }
             for code in a.install.iter().map(|f| std::fs::read(f).map_err(|e| Error(format!("{}: {e}", f.display())))).chain(a.text.iter().map(|t| Ok(t.clone().into_bytes()))) { let e = s.install(&code?)?; let _ = writeln!(t, "Installed {}", e.about.name); }
             for e in kanade_core::extension::all() {
                 let x = &e.about;
                 let from = if crate::ready::comes_with_kanade(&e) { "comes with Kanade" } else if e.file.is_some() { "installed" } else { "came with a song" };
                 let _ = writeln!(t, "{} ({from}{}{}{}): {}", x.name, if x.stereo { ", stereo" } else { "" }, if x.author.is_empty() { String::new() } else { format!(", by {}", x.author) }, if x.licence.is_empty() { String::new() } else { format!(", {}", x.licence) }, x.about);
+                if x.desk() { let l = s.kept_of(&e).may.list(); let _ = writeln!(t, "  has {}. It wants: {}", if x.panel { "a panel" } else { "settings" }, x.wants.list().iter().map(|w| format!("{} ({})", w.0, if l.contains(w) { "allowed" } else { "not allowed" })).collect::<Vec<_>>().join(", ")); }
                 for i in &x.inputs { let _ = writeln!(t, "  {} {} to {}, {} unless given. {}", i.name, i.low, i.high, i.value, i.about); }
             }
             for b in &s.broken { let _ = writeln!(t, "NOT USABLE {b}"); }

@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use kanade_core::extension::{About, Extension, INPUTS};
 use kanade_core::{Error, Result, fail};
-use wasmtime::{Config, Engine, Instance, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc, WasmParams, WasmResults};
+use wasmtime::{Config, Engine, Extern, Func, ImportType, Instance, Memory, Module, Store, StoreLimits, StoreLimitsBuilder, TypedFunc, WasmParams, WasmResults};
 
 use crate::patch::{PIECE, Row};
 
@@ -45,7 +45,7 @@ fn engine() -> &'static Engine {
     })
 }
 
-fn bad(what: &str, e: impl std::fmt::Display) -> Error {
+pub(crate) fn bad(what: &str, e: impl std::fmt::Display) -> Error {
     Error(format!("The extension {what}: {e:#}"))
 }
 
@@ -57,7 +57,7 @@ fn module(code: &[u8]) -> Result<Module> {
     if let Some(m) = done.get(code) { return Ok(m.clone()) }
     if code.len() > LARGEST { return fail("The extension is too large") }
     let m = Module::new(engine(), code).map_err(|e| bad("is no usable WebAssembly", e))?;
-    if let Some(i) = m.imports().next() { return fail(format!("The extension asks for {}.{} from outside. Extensions get nothing but sound: build it for wasm32-unknown-unknown, without system functions", i.module(), i.name())) }
+    if let Some(i) = m.imports().find(|i| !crate::desk::known(i)) { return fail(format!("The extension asks for {}.{} from outside. Only `ask`, `send` and `take` of `kanade` exist: build it for wasm32-unknown-unknown, without system functions", i.module(), i.name())) }
     done.insert(code.to_owned(), m.clone());
     Ok(m)
 }
@@ -74,24 +74,38 @@ pub(crate) struct Runner {
     broken: bool,
 }
 
-struct Open {
-    store: Store<StoreLimits>,
+pub(crate) struct Open<T: 'static> {
+    pub store: Store<T>,
     instance: Instance,
-    memory: Memory,
+    pub memory: Memory,
 }
 
-impl Open {
-    fn new(code: &[u8]) -> Result<Self> {
+pub(crate) fn limits() -> StoreLimits {
+    StoreLimitsBuilder::new().memory_size(MEMORY).table_elements(10_000).instances(1).memories(1).tables(4).build()
+}
+/// Where sound is made, nothing can be asked: it must never wait.
+fn deaf(store: &mut Store<StoreLimits>, i: &ImportType) -> Extern {
+    match i.name() {
+        "ask" => Func::wrap(store, |_: i32, _: i32| -> wasmtime::Result<i32> { Err(wasmtime::Error::msg("nothing can be asked while making sound")) }),
+        "send" => Func::wrap(store, |_: i32, _: i32| -> wasmtime::Result<()> { Err(wasmtime::Error::msg("nothing can be sent while making sound")) }),
+        _ => Func::wrap(store, |_: i32| -> wasmtime::Result<()> { Err(wasmtime::Error::msg("nothing can be taken while making sound")) }),
+    }.into()
+}
+fn quiet(code: &[u8]) -> Result<Open<StoreLimits>> {
+    Open::new(code, limits(), |l| l, deaf)
+}
+
+impl<T: 'static> Open<T> {
+    pub fn new(code: &[u8], data: T, limiter: fn(&mut T) -> &mut StoreLimits, import: fn(&mut Store<T>, &ImportType) -> Extern) -> Result<Self> {
         let module = module(code)?;
-        let limits = StoreLimitsBuilder::new().memory_size(MEMORY).table_elements(10_000).instances(1).memories(1).tables(4).build();
-        let mut store = Store::new(engine(), limits);
-        store.limiter(|l| l);
+        let mut store = Store::new(engine(), data);
+        store.limiter(move |l| limiter(l));
         store.set_fuel(READY).map_err(|e| bad("cannot start", e))?;
-        let instance = Instance::new(&mut store, &module, &[]).map_err(|e| bad("cannot start", e))?;
+        let instance = { let given: Vec<Extern> = module.imports().map(|i| import(&mut store, &i)).collect(); Instance::new(&mut store, &module, &given) }.map_err(|e| bad("cannot start", e))?;
         let Some(memory) = instance.get_memory(&mut store, "memory") else { return fail("The extension does not export `memory`") };
         Ok(Self { store, instance, memory })
     }
-    fn function<P: WasmParams, R: WasmResults>(&mut self, name: &str) -> Result<TypedFunc<P, R>> {
+    pub fn function<P: WasmParams, R: WasmResults>(&mut self, name: &str) -> Result<TypedFunc<P, R>> {
         self.instance.get_typed_func(&mut self.store, name).map_err(|e| bad(&format!("needs the function `{name}`"), e))
     }
     /// Calls a function that tells where something lies, and checks that it fits.
@@ -104,11 +118,14 @@ impl Open {
 
 /// Asks a program what it is, and tries it once.
 pub fn about(code: &[u8]) -> Result<About> {
-    let mut o = Open::new(code)?;
+    let mut o = quiet(code)?;
     let at = o.place("about", 1)?;
     let text = &o.memory.data(&o.store)[at..];
     let Some(end) = text.iter().take(20_000).position(|b| *b == 0) else { return fail("The extension's description has no end") };
-    let about: About = serde_json::from_slice(&text[..end]).map_err(|e| bad("describes itself wrongly", e))?;
+    let mut about: About = serde_json::from_slice(&text[..end]).map_err(|e| bad("describes itself wrongly", e))?;
+    about.sound = o.instance.get_func(&mut o.store, "run").is_some();
+    if about.desk() { o.function::<i32, i32>("room")?; o.function::<i32, ()>("event")?; }
+    if !about.sound { return Ok(about) }
     let mut r = Runner::new(&Extension { about: about.clone(), code: code.into(), file: None }, 48000.0, 1)?;
     r.start(0);
     let quiet = [0.0; PIECE];
@@ -125,7 +142,7 @@ pub fn prepare() {
 
 impl Runner {
     pub fn new(e: &Extension, rate: f32, voices: usize) -> Result<Self> {
-        let mut o = Open::new(&e.code)?;
+        let mut o = quiet(&e.code)?;
         let inputs = o.place("inputs", INPUTS * PIECE * 4)?;
         let outputs = o.place("outputs", PIECE * 4 * if e.about.stereo { 2 } else { 1 })?;
         if o.instance.get_func(&mut o.store, "setup").is_some() { o.function::<(f32, i32), ()>("setup")?.call(&mut o.store, (rate, voices as i32)).map_err(|e| bad("failed in `setup`", e))? }

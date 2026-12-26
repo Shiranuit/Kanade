@@ -6,6 +6,7 @@ pub mod effects;
 pub mod instruments;
 pub mod mixer;
 mod bodies;
+pub mod desk;
 pub mod extension;
 pub mod patch;
 pub mod scope;

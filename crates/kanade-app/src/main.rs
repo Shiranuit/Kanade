@@ -22,6 +22,7 @@ mod layers;
 mod look;
 mod mixer;
 mod origins;
+mod panels;
 mod roll;
 mod nodes;
 mod scripts;

@@ -47,6 +47,12 @@ A **collection** is a folder of songs that share melodies, sounds, style sheets 
 
 A `.kanade` file holds the whole song. You can also save a song as a folder of readable text, with one file per track and pattern, to keep in git. Unsaved work is kept as a copy and offered again after a crash.
 
+## Extensions
+
+The *View* menu lists the panels of [extensions](extensions.md), such as the **Sound finder**. The first time, a panel asks what it may do; untick what you do not want. Then it is a part of the window like all others: drag it where you like, or give it a window of its own.
+
+Under *Settings > Extensions* each has a page with its own settings, and with what it may do. A program that one has fetched waits there until you start it or forget it.
+
 ## Shortcuts
 
 | Key | What it does |
