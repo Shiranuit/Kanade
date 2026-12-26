@@ -59,6 +59,27 @@ pub trait Unit: Send {
     }
 }
 
+/// What a unit does with sound, written so that it can be translated twice: for any processor, and for those with AVX2,
+/// which work out eight numbers at once. `work` is always `#[inline(always)]`, or the second one would stay as slow as the first.
+pub(crate) trait Work {
+    fn work(&mut self, l: &mut [f32], r: &mut [f32], context: &Context);
+}
+/// Runs the version that suits this processor. Both give the same sound.
+pub(crate) fn work<T: Work>(unit: &mut T, l: &mut [f32], r: &mut [f32], context: &Context) {
+    #[cfg(target_arch = "x86_64")]
+    {
+        #[target_feature(enable = "avx2")]
+        fn wide<T: Work>(unit: &mut T, l: &mut [f32], r: &mut [f32], context: &Context) {
+            unit.work(l, r, context)
+        }
+        if is_x86_feature_detected!("avx2") {
+            // SAFETY: the processor was asked whether it can.
+            return unsafe { wide(unit, l, r, context) };
+        }
+    }
+    unit.work(l, r, context)
+}
+
 /// Events waiting for the next block, in time order.
 pub struct Queue(Vec<(usize, Event)>);
 

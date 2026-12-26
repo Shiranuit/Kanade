@@ -52,6 +52,20 @@ impl Biquad {
         y as f32
     }
 
+    /// Both sides at once. What is remembered lies side by side: first the nearer of both, then the farther.
+    #[inline(always)]
+    pub fn both(&self, state: &mut [[f64; 2]; 2], x: [f32; 2]) -> [f32; 2] {
+        let mut out = [0.0; 2];
+        for s in 0..2 {
+            let x = x[s] as f64;
+            let y = self.b[0] * x + state[0][s];
+            state[0][s] = self.b[1] * x - self.a[0] * y + state[1][s];
+            state[1][s] = self.b[2] * x - self.a[1] * y;
+            out[s] = y as f32;
+        }
+        out
+    }
+
     /// Level change in dB at `hz`, for drawing the curve.
     pub fn response(&self, hz: f32, rate: f32) -> f32 {
         let w = std::f64::consts::TAU * hz as f64 / rate as f64;

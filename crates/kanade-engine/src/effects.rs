@@ -5,8 +5,8 @@ use std::sync::Arc;
 
 use kanade_core::{Band, EffectKind, Shape};
 
-use crate::dsp::{Biquad, exp2, log2, pace};
-use crate::unit::{Context, Spec, Unit};
+use crate::dsp::{Biquad, exp2, log2, pace, sin};
+use crate::unit::{Context, Spec, Unit, Work, work};
 use crate::{db, gain};
 
 /// Builds a built-in effect. Plugins are made elsewhere.
@@ -17,7 +17,7 @@ pub fn build(kind: &Arc<EffectKind>, rate: f32) -> Option<Box<dyn Unit>> {
         EffectKind::Limiter { .. } => Box::new(Limiter::new(rate)),
         EffectKind::Reverb { .. } => Box::new(Reverb::new(rate)),
         EffectKind::Delay { .. } => Box::new(Echo::new(rate)),
-        EffectKind::Saturator { .. } => Box::new(Saturator { drive: 1.0, last: [0.0; 2] }),
+        EffectKind::Saturator { .. } => Box::new(Saturator { drive: 1.0, last: [0.0; 2], curve: [None; 2] }),
         EffectKind::Chorus { .. } => Box::new(Chorus { rate, data: vec![[0.0; 2]; (rate * 0.05) as usize], at: 0, phase: 0.0, hz: 0.5, depth: 0.5 }),
         EffectKind::Stereo { .. } => Box::new(Stereo { rate, width: 1.0, low: None, state: [0.0; 2] }),
         EffectKind::Plugin(_) | EffectKind::Patch(_) => return None,
@@ -34,14 +34,21 @@ struct Eq {
     state: [[[f64; 2]; 2]; MAX_BANDS],
 }
 
-impl Unit for Eq {
-    fn process(&mut self, l: &mut [f32], r: &mut [f32], _: &Context) {
-        for (band, state) in self.bands.iter().zip(&mut self.state) {
-            if let Some(b) = band {
-                l.iter_mut().for_each(|x| *x = b.run(&mut state[0], *x));
-                r.iter_mut().for_each(|x| *x = b.run(&mut state[1], *x));
-            }
+impl Work for Eq {
+    #[inline(always)]
+    fn work(&mut self, l: &mut [f32], r: &mut [f32], _: &Context) {
+        // Sample by sample rather than band by band: the processor then begins with the next one while this is still on its way.
+        let many = self.bands.iter().take_while(|b| b.is_some()).count();
+        for (l, r) in l.iter_mut().zip(r) {
+            let mut x = [*l, *r];
+            for (band, state) in self.bands[..many].iter().zip(&mut self.state) { if let Some(b) = band { x = b.both(state, x) } }
+            [*l, *r] = x;
         }
+    }
+}
+impl Unit for Eq {
+    fn process(&mut self, l: &mut [f32], r: &mut [f32], c: &Context) {
+        work(self, l, r, c)
     }
     fn configure(&mut self, spec: &mut Spec) {
         if let Spec::Effect(k) = spec
@@ -63,24 +70,34 @@ struct Compressor {
     reduction: f32,
 }
 
-impl Unit for Compressor {
-    fn process(&mut self, l: &mut [f32], r: &mut [f32], _: &Context) {
+impl Work for Compressor {
+    #[inline(always)]
+    fn work(&mut self, l: &mut [f32], r: &mut [f32], _: &Context) {
         let [threshold, slope, knee, attack, release, makeup] = self.set;
-        for (l, r) in l.iter_mut().zip(r) {
-            let over = log2(l.abs().max(r.abs())) * DB_PER_OCTAVE - threshold;
-            // Bends gently into compression over the width of the knee.
-            let wanted = if over <= -knee / 2.0 {
-                0.0
-            } else if over < knee / 2.0 {
-                slope * (over + knee / 2.0).powi(2) / (2.0 * knee)
-            } else {
-                slope * over
-            };
-            self.reduction += (wanted - self.reduction) * if wanted > self.reduction { attack } else { release };
-            let g = exp2((makeup - self.reduction) * (1.0 / DB_PER_OCTAVE));
-            *l *= g;
-            *r *= g;
+        // Only the reduction follows from what came before it. All around it is worked out for many samples at once.
+        for (l, r) in l.chunks_mut(64).zip(r.chunks_mut(64)) {
+            let mut row = [0.0f32; 64];
+            for ((x, l), r) in row.iter_mut().zip(&*l).zip(&*r) {
+                let over = log2(l.abs().max(r.abs())) * DB_PER_OCTAVE - threshold;
+                // Bends gently into compression over the width of the knee.
+                let bent = slope * (over + knee / 2.0).powi(2) / (2.0 * knee);
+                *x = if over <= -knee / 2.0 { 0.0 } else if over < knee / 2.0 { bent } else { slope * over };
+            }
+            for x in &mut row[..l.len()] {
+                self.reduction += (*x - self.reduction) * if *x > self.reduction { attack } else { release };
+                *x = self.reduction;
+            }
+            for ((x, l), r) in row.iter().zip(l).zip(r) {
+                let g = exp2((makeup - x) * (1.0 / DB_PER_OCTAVE));
+                *l *= g;
+                *r *= g;
+            }
         }
+    }
+}
+impl Unit for Compressor {
+    fn process(&mut self, l: &mut [f32], r: &mut [f32], c: &Context) {
+        work(self, l, r, c)
     }
     fn configure(&mut self, spec: &mut Spec) {
         if let Spec::Effect(k) = spec
@@ -101,9 +118,14 @@ struct Limiter {
     ceiling: f32,
     release: f32,
     look: usize,
-    /// Filters that estimate the sound a quarter, half and three quarters of the way between samples.
-    between: [[f32; TAPS]; 3],
-    history: [[f32; 2]; TAPS],
+    /// Filters that estimate the sound a quarter, half and three quarters of the way between samples, each for both sides:
+    /// six numbers side by side, and two that are not used.
+    between: [[f32; 8]; TAPS],
+    /// The last samples, written twice, so that all of them lie in a row wherever it begins.
+    history: [[f32; 2]; TAPS * 2],
+    history_at: usize,
+    /// For how many samples a loud one will still be among them.
+    loud: usize,
     delay: Vec<[f32; 2]>,
     at: usize,
     /// Smallest gain within the window: a queue of (time, gain) that only rises.
@@ -120,8 +142,9 @@ struct Limiter {
 impl Limiter {
     fn new(rate: f32) -> Self {
         let look = (rate * 0.004) as usize;
-        let mut between = [[0.0; TAPS]; 3];
-        for (p, taps) in between.iter_mut().enumerate() {
+        let mut between = [[0.0; 8]; TAPS];
+        for p in 0..3 {
+            let mut taps = [0.0; TAPS];
             let offset = (p + 1) as f32 / 4.0;
             for (i, tap) in taps.iter_mut().enumerate() {
                 let t = i as f32 - (TAPS / 2 - 1) as f32 - offset;
@@ -130,7 +153,7 @@ impl Limiter {
                 *tap = (PI * t).sin() / (PI * t) * window;
             }
             let sum: f32 = taps.iter().sum();
-            taps.iter_mut().for_each(|t| *t /= sum);
+            for (b, t) in between.iter_mut().zip(taps) { (b[p * 2], b[p * 2 + 1]) = (t / sum, t / sum) }
         }
         Self {
             boost: 1.0,
@@ -138,7 +161,9 @@ impl Limiter {
             release: 0.001,
             look,
             between,
-            history: [[0.0; 2]; TAPS],
+            history: [[0.0; 2]; TAPS * 2],
+            history_at: 0,
+            loud: 0,
             delay: vec![[0.0; 2]; look - 1 + TAPS / 2],
             at: 0,
             lows: std::collections::VecDeque::with_capacity(look + 2),
@@ -153,26 +178,28 @@ impl Limiter {
     }
 }
 
-impl Unit for Limiter {
-    fn process(&mut self, l: &mut [f32], r: &mut [f32], _: &Context) {
+impl Work for Limiter {
+    #[inline(always)]
+    fn work(&mut self, l: &mut [f32], r: &mut [f32], _: &Context) {
         self.reduction *= 0.8;
         let mut lowest = 1f32;
         for (l, r) in l.iter_mut().zip(r) {
             let x = [*l * self.boost, *r * self.boost];
-            self.history.rotate_left(1);
-            self.history[TAPS - 1] = x;
-            let mid = self.history[TAPS / 2 - 1];
+            (self.history[self.history_at], self.history[self.history_at + TAPS]) = (x, x);
+            let history: &[[f32; 2]; TAPS] = self.history[self.history_at + 1..][..TAPS].try_into().unwrap_or(&[[0.0; 2]; TAPS]);
+            self.history_at = next(self.history_at, TAPS);
+            let mid = history[TAPS / 2 - 1];
             let mut peak = mid[0].abs().max(mid[1].abs());
             // Only loud passages can have hidden peaks above the ceiling.
-            if self.history.iter().any(|h| h[0].abs().max(h[1].abs()) > self.ceiling * 0.4) {
-                for taps in &self.between {
-                    let (mut a, mut b) = (0.0, 0.0);
-                    for (t, h) in taps.iter().zip(&self.history) {
-                        a += t * h[0];
-                        b += t * h[1];
-                    }
-                    peak = peak.max(a.abs()).max(b.abs());
+            if x[0].abs().max(x[1].abs()) > self.ceiling * 0.4 { self.loud = TAPS }
+            if self.loud > 0 {
+                self.loud -= 1;
+                let mut sums = [0.0f32; 8];
+                for (t, h) in self.between.iter().zip(history) {
+                    let h = [h[0], h[1], h[0], h[1], h[0], h[1], 0.0, 0.0];
+                    for k in 0..8 { sums[k] += t[k] * h[k] }
                 }
+                peak = sums.iter().fold(peak, |p, s| p.max(s.abs()));
             }
             let need = if peak > self.ceiling { self.ceiling / peak } else { 1.0 };
             while self.lows.back().is_some_and(|b| b.1 >= need) {
@@ -188,15 +215,20 @@ impl Unit for Limiter {
             // Averaging the held gain gives a smooth ramp that still arrives before the peak does.
             self.sum += self.held as f64 - self.ring[self.ring_at] as f64;
             self.ring[self.ring_at] = self.held;
-            self.ring_at = (self.ring_at + 1) % self.look;
+            self.ring_at = next(self.ring_at, self.look);
             let g = ((self.sum / self.look as f64) as f32).min(1.0);
             let y = std::mem::replace(&mut self.delay[self.at], x);
-            self.at = (self.at + 1) % self.delay.len();
+            self.at = next(self.at, self.delay.len());
             *l = y[0] * g;
             *r = y[1] * g;
             lowest = lowest.min(g);
         }
         self.reduction = self.reduction.max(-db(lowest));
+    }
+}
+impl Unit for Limiter {
+    fn process(&mut self, l: &mut [f32], r: &mut [f32], c: &Context) {
+        work(self, l, r, c)
     }
     fn configure(&mut self, spec: &mut Spec) {
         if let Spec::Effect(k) = spec
@@ -237,15 +269,25 @@ struct Allpass {
 }
 
 impl Allpass {
-    #[inline]
-    fn next(&mut self, x: f32) -> f32 {
-        let old = self.data[self.at];
-        let v = x + old * 0.62;
-        self.data[self.at] = v;
-        self.at = next(self.at, self.data.len());
-        old - v * 0.62
+    /// In stretches that lie in a row, so that many samples are worked out at once.
+    #[inline(always)]
+    fn run(&mut self, mut x: &mut [f32]) {
+        while !x.is_empty() {
+            let n = x.len().min(self.data.len() - self.at);
+            let (now, later) = x.split_at_mut(n);
+            for (x, d) in now.iter_mut().zip(&mut self.data[self.at..self.at + n]) {
+                let old = *d;
+                *d = *x + old * 0.62;
+                *x = old - *d * 0.62;
+            }
+            self.at = if self.at + n == self.data.len() { 0 } else { self.at + n };
+            x = later;
+        }
     }
 }
+
+/// So many samples go through the reverb together. What comes back to a line is always older than that.
+const ROW: usize = 32;
 
 /// Eight echoing lines that feed each other, after a diffuser that hides the first echoes.
 struct Reverb {
@@ -291,45 +333,66 @@ impl Reverb {
     }
 }
 
-impl Unit for Reverb {
-    fn process(&mut self, l: &mut [f32], r: &mut [f32], _: &Context) {
-        let size = self.lines[0].len();
-        for (l, r) in l.iter_mut().zip(r) {
-            self.before[self.before_at] = [*l, *r];
-            let n = self.before.len();
-            let mut x = self.before[back(self.before_at, self.predelay, n)];
-            self.before_at = next(self.before_at, n);
-            for (side, x) in x.iter_mut().enumerate() {
-                if let Some(f) = &self.low_cut {
-                    *x = f.run(&mut self.cut[side], *x);
-                }
-                for a in &mut self.diffuse[side] {
-                    *x = a.next(*x);
-                }
+impl Work for Reverb {
+    #[inline(always)]
+    fn work(&mut self, l: &mut [f32], r: &mut [f32], _: &Context) {
+        let (size, n) = (self.lines[0].len(), self.before.len());
+        for (l, r) in l.chunks_mut(ROW).zip(r.chunks_mut(ROW)) {
+            let many = l.len();
+            let mut x = [[0.0f32; ROW]; 2];
+            for k in 0..many {
+                self.before[self.before_at] = [l[k], r[k]];
+                let mut y = self.before[back(self.before_at, self.predelay, n)];
+                self.before_at = next(self.before_at, n);
+                if let Some(f) = &self.low_cut { y = f.both(&mut self.cut, y) }
+                (x[0][k], x[1][k]) = (y[0], y[1]);
             }
+            for (x, all) in x.iter_mut().zip(&mut self.diffuse) { for a in all { a.run(&mut x[..many]) } }
             // The lines drift slowly in length, which keeps the tail from ringing.
-            self.phase = (self.phase + 0.7 / self.rate).fract();
-            let (mut out, mut long) = ([0.0f32; 8], self.lengths);
-            for (i, l) in long.iter_mut().enumerate() { *l += 6.0 * crate::dsp::sin(TAU * (self.phase + i as f32 / 8.0)) }
-            for i in 0..8 {
-                let whole = long[i] as usize;
-                let t = long[i] - whole as f32;
-                let a = self.lines[i][back(self.write, whole, size)];
-                let b = self.lines[i][back(self.write, whole + 1, size)];
-                self.dull[i] += (a + (b - a) * t - self.dull[i]) * self.damp;
-                out[i] = self.dull[i] * self.feedback[i];
+            let mut long = [[0.0f32; 8]; ROW];
+            for long in &mut long[..many] {
+                self.phase = (self.phase + 0.7 / self.rate).fract();
+                for i in 0..8 { long[i] = self.lengths[i] + 6.0 * sin(TAU * (self.phase + i as f32 / 8.0)) }
             }
-            let shared = out.iter().sum::<f32>() * 0.25;
-            for i in 0..8 {
-                self.lines[i][self.write] = x[i % 2] * 0.5 + out[i] - shared;
+            // For each sample, what all eight give: this one, and the one before it.
+            let (mut a, mut b) = ([[0.0f32; 8]; ROW], [[0.0f32; 8]; ROW]);
+            for (i, line) in self.lines.iter().enumerate() {
+                let mut at = self.write;
+                for k in 0..many {
+                    let whole = long[k][i] as usize;
+                    (a[k][i], b[k][i], long[k][i]) = (line[back(at, whole, size)], line[back(at, whole + 1, size)], long[k][i] - whole as f32);
+                    at = next(at, size);
+                }
             }
-            self.write = next(self.write, size);
-            let a = out[0] - out[2] + out[4] - out[6] + 0.3 * (out[1] - out[5]);
-            let b = out[1] - out[3] + out[5] - out[7] + 0.3 * (out[0] - out[4]);
-            let (mid, side) = ((a + b) * 0.5, (a - b) * 0.5 * self.width);
-            *l = (mid + side) * 0.6;
-            *r = (mid - side) * 0.6;
+            for k in 0..many {
+                let mut out = [0.0f32; 8];
+                for i in 0..8 {
+                    self.dull[i] += (a[k][i] + (b[k][i] - a[k][i]) * long[k][i] - self.dull[i]) * self.damp;
+                    out[i] = self.dull[i] * self.feedback[i];
+                }
+                let shared = out.iter().sum::<f32>() * 0.25;
+                let sides = [x[0][k], x[1][k], x[0][k], x[1][k], x[0][k], x[1][k], x[0][k], x[1][k]];
+                for i in 0..8 { a[k][i] = sides[i] * 0.5 + out[i] - shared }
+                let left = out[0] - out[2] + out[4] - out[6] + 0.3 * (out[1] - out[5]);
+                let right = out[1] - out[3] + out[5] - out[7] + 0.3 * (out[0] - out[4]);
+                let (mid, side) = ((left + right) * 0.5, (left - right) * 0.5 * self.width);
+                l[k] = (mid + side) * 0.6;
+                r[k] = (mid - side) * 0.6;
+            }
+            let start = self.write;
+            for (i, line) in self.lines.iter_mut().enumerate() {
+                self.write = start;
+                for new in &a[..many] {
+                    line[self.write] = new[i];
+                    self.write = next(self.write, size);
+                }
+            }
         }
+    }
+}
+impl Unit for Reverb {
+    fn process(&mut self, l: &mut [f32], r: &mut [f32], c: &Context) {
+        work(self, l, r, c)
     }
     fn configure(&mut self, spec: &mut Spec) {
         if let Spec::Effect(k) = spec
@@ -361,8 +424,9 @@ impl Echo {
     }
 }
 
-impl Unit for Echo {
-    fn process(&mut self, l: &mut [f32], r: &mut [f32], c: &Context) {
+impl Work for Echo {
+    #[inline(always)]
+    fn work(&mut self, l: &mut [f32], r: &mut [f32], c: &Context) {
         let n = self.data.len();
         let want = (self.beats * 60.0 / c.bpm.max(1.0) as f32 * self.rate).clamp(32.0, n as f32 - 4.0);
         if self.time == 0.0 {
@@ -376,16 +440,21 @@ impl Unit for Echo {
             }
             let whole = self.time as usize;
             let t = self.time - whole as f32;
-            let (a, b) = (self.data[(self.at + n - whole) % n], self.data[(self.at + n - whole - 1) % n]);
+            let (a, b) = (self.data[back(self.at, whole, n)], self.data[back(self.at, whole + 1, n)]);
             for side in 0..2 {
                 self.dull[side] += (a[side] + (b[side] - a[side]) * t - self.dull[side]) * self.high;
             }
             let y = self.dull;
             self.data[self.at] = if self.ping_pong { [(*l + *r) * 0.7 + y[1] * self.feedback, y[0] * if self.feedback > 0.0 { self.feedback.sqrt() } else { 0.0 }] } else { [*l + y[0] * self.feedback, *r + y[1] * self.feedback] };
-            self.at = (self.at + 1) % n;
+            self.at = next(self.at, n);
             *l = y[0];
             *r = y[1];
         }
+    }
+}
+impl Unit for Echo {
+    fn process(&mut self, l: &mut [f32], r: &mut [f32], c: &Context) {
+        work(self, l, r, c)
     }
     fn configure(&mut self, spec: &mut Spec) {
         if let Spec::Effect(k) = spec
@@ -401,6 +470,8 @@ impl Unit for Echo {
 struct Saturator {
     drive: f32,
     last: [f32; 2],
+    /// `ln_cosh` of the last ones, where it is known.
+    curve: [Option<f64>; 2],
 }
 
 /// ln(cosh x), written so that large values do not overflow.
@@ -409,21 +480,31 @@ fn ln_cosh(x: f64) -> f64 {
     x + (-2.0 * x).exp().ln_1p() - std::f64::consts::LN_2
 }
 
-impl Unit for Saturator {
-    fn process(&mut self, l: &mut [f32], r: &mut [f32], _: &Context) {
+impl Work for Saturator {
+    #[inline(always)]
+    fn work(&mut self, l: &mut [f32], r: &mut [f32], _: &Context) {
         // Quiet sound keeps some of its level; loud sound is rounded off.
         let level = 1.0 / self.drive.powf(0.6);
         for (side, x) in [l, r].into_iter().enumerate() {
-            let last = &mut self.last[side];
+            let (last, curve) = (&mut self.last[side], &mut self.curve[side]);
             for x in x.iter_mut() {
                 let v = *x * self.drive;
                 let (a, b) = (v as f64, *last as f64);
                 // Averages the curve between two samples, which avoids harsh folded tones.
-                let y = if (a - b).abs() < 1e-3 { ((a + b) * 0.5).tanh() } else { (ln_cosh(a) - ln_cosh(b)) / (a - b) };
+                let y = if (a - b).abs() < 1e-3 { *curve = None; ((a + b) * 0.5).tanh() } else {
+                    let (now, before) = (ln_cosh(a), curve.unwrap_or_else(|| ln_cosh(b)));
+                    *curve = Some(now);
+                    (now - before) / (a - b)
+                };
                 *last = v;
                 *x = y as f32 * level;
             }
         }
+    }
+}
+impl Unit for Saturator {
+    fn process(&mut self, l: &mut [f32], r: &mut [f32], c: &Context) {
+        work(self, l, r, c)
     }
     fn configure(&mut self, spec: &mut Spec) {
         if let Spec::Effect(k) = spec
@@ -442,24 +523,30 @@ struct Chorus {
     depth: f32,
 }
 
-impl Unit for Chorus {
-    fn process(&mut self, l: &mut [f32], r: &mut [f32], _: &Context) {
+impl Work for Chorus {
+    #[inline(always)]
+    fn work(&mut self, l: &mut [f32], r: &mut [f32], _: &Context) {
         let n = self.data.len();
         for (l, r) in l.iter_mut().zip(r) {
             self.data[self.at] = [*l, *r];
             self.phase = (self.phase + self.hz / self.rate).fract();
-            let read = |side: usize, turn: f32| {
-                let ms = 14.0 + 6.0 * self.depth * (TAU * (self.phase + turn)).sin();
-                let back = ms * 1e-3 * self.rate;
-                let k = back as usize;
-                let (a, b) = (self.data[(self.at + n - k) % n][side], self.data[(self.at + n - k - 1) % n][side]);
-                a + (b - a) * (back - k as f32)
+            // Two voices on the left, two on the right.
+            let late = [0.0, 0.33, 0.25, 0.58].map(|turn| (14.0 + 6.0 * self.depth * sin(TAU * (self.phase + turn))) * 1e-3 * self.rate);
+            let read = |voice: usize| {
+                let k = late[voice] as usize;
+                let (a, b) = (self.data[back(self.at, k, n)][voice / 2], self.data[back(self.at, k + 1, n)][voice / 2]);
+                a + (b - a) * (late[voice] - k as f32)
             };
-            let (a, b) = ((read(0, 0.0) + read(0, 0.33)) * 0.5, (read(1, 0.25) + read(1, 0.58)) * 0.5);
+            let (a, b) = ((read(0) + read(1)) * 0.5, (read(2) + read(3)) * 0.5);
             *l = *l * 0.7 + a * 0.7;
             *r = *r * 0.7 + b * 0.7;
-            self.at = (self.at + 1) % n;
+            self.at = next(self.at, n);
         }
+    }
+}
+impl Unit for Chorus {
+    fn process(&mut self, l: &mut [f32], r: &mut [f32], c: &Context) {
+        work(self, l, r, c)
     }
     fn configure(&mut self, spec: &mut Spec) {
         if let Spec::Effect(k) = spec
@@ -477,8 +564,9 @@ struct Stereo {
     state: [f64; 2],
 }
 
-impl Unit for Stereo {
-    fn process(&mut self, l: &mut [f32], r: &mut [f32], _: &Context) {
+impl Work for Stereo {
+    #[inline(always)]
+    fn work(&mut self, l: &mut [f32], r: &mut [f32], _: &Context) {
         for (l, r) in l.iter_mut().zip(r) {
             let mid = (*l + *r) * 0.5;
             let mut side = (*l - *r) * 0.5 * self.width;
@@ -489,6 +577,11 @@ impl Unit for Stereo {
             *l = mid + side;
             *r = mid - side;
         }
+    }
+}
+impl Unit for Stereo {
+    fn process(&mut self, l: &mut [f32], r: &mut [f32], c: &Context) {
+        work(self, l, r, c)
     }
     fn configure(&mut self, spec: &mut Spec) {
         if let Spec::Effect(k) = spec
