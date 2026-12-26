@@ -1,5 +1,6 @@
 //! Time each sound and effect that comes with Kanade needs, and whether it still sounds as before a change:
 //! `boxes keep folder` writes all of them down, `boxes same folder` compares with that. Without either it only takes the time.
+//! `boxes parts` takes it for each kind of box by itself.
 use kanade_core::{Band, EffectKind, Patch, Shape, extension};
 use kanade_engine::patch::PatchUnit;
 use kanade_engine::scope::Scope;
@@ -85,14 +86,53 @@ fn best(mut make: impl FnMut() -> Box<dyn Unit>) -> f64 {
     }).fold(f64::MAX, f64::min)
 }
 
+/// Every kind of box, with values that move where they do in most instruments.
+const PARTS: [(&str, &str); 22] = [
+    ("nothing", r#""part": "value", "value": "hz""#),
+    ("sine", r#""part": "wave", "shape": "sine", "hz": "hz""#),
+    ("saw", r#""part": "wave", "shape": "saw", "hz": "hz""#),
+    ("table", r#""part": "table", "hz": "hz", "place": "0.4""#),
+    ("stack", r#""part": "stack", "shape": "saw", "hz": "hz", "voices": 7"#),
+    ("noise", r#""part": "noise""#),
+    ("drift", r#""part": "drift", "hz": "3""#),
+    ("envelope", r#""part": "envelope", "attack": 0.1, "decay": 0.4, "sustain": 0.5, "release": 0.2"#),
+    ("slow", r#""part": "slow", "input": "pitch", "seconds": "0.1""#),
+    ("filter", r#""part": "filter", "input": "pitch", "hz": "hz * 3", "resonance": "0.3""#),
+    ("filter, moving", r#""part": "filter", "input": "pitch", "hz": "hz * (2 + time)", "resonance": "0.3""#),
+    ("ladder", r#""part": "ladder", "input": "pitch / 60", "cut": "hz * 3""#),
+    ("delay", r#""part": "delay", "input": "pitch", "seconds": "0.01", "feedback": "0.4", "damping": "0.2""#),
+    ("tone", r#""part": "tone", "input": "pitch", "deep": "3", "clear": "-4""#),
+    ("vowel", r#""part": "vowel", "input": "pitch", "place": "1.5""#),
+    ("string", r#""part": "string", "input": "time < 0.01", "hz": "hz", "stiff": "0.3", "at": "0.2""#),
+    ("string, plain", r#""part": "string", "input": "time < 0.01", "hz": "hz""#),
+    ("bow", r#""part": "bow", "hz": "hz", "speed": "0.6""#),
+    ("pipe", r#""part": "pipe", "hz": "hz", "breath": "0.7""#),
+    ("metal", r#""part": "metal", "shape": "drum", "input": "time < 0.01", "hz": "hz""#),
+    ("gong", r#""part": "metal", "shape": "gong", "input": "time < 0.01", "hz": "hz""#),
+    ("body", r#""part": "body", "shape": "violin", "input": "pitch""#),
+];
+
+/// Share of a core for each note of a chord.
+fn chord(p: &Patch, notes: u8) -> f64 {
+    best(|| { let mut u = unit(p, false); for i in 0..notes { u.event(0, on(45 + i * 7, 0.8, i as u32)) } Box::new(u) }) / notes as f64
+}
+
 fn main() {
     fast_floats();
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     kanade_engine::extension::prepare();
     for e in std::fs::read_dir(root.join("extensions/ready")).unwrap().flatten() { extension::put(&std::fs::read(e.path()).unwrap(), None).unwrap(); }
     let a: Vec<String> = std::env::args().collect();
+    if a.get(1).is_some_and(|x| x == "parts") {
+        println!("Thousandths of a core for each note:   alone   of 4   of 8");
+        for (name, part) in PARTS {
+            let p: Patch = serde_json::from_str(&format!(r#"{{ "parts": [{{ "name": "x", {part} }}], "out": "x * 0.1", "voices": 8 }}"#)).unwrap();
+            println!("{name:<36} {:7.2} {:7.2} {:7.2}", chord(&p, 1) * 10.0, chord(&p, 4) * 10.0, chord(&p, 8) * 10.0);
+        }
+        return;
+    }
     let folder = a.get(2).map(PathBuf::from);
-    let (mut costs, mut far) = (vec![], vec![]);
+    let (mut costs, mut far, mut chords) = (vec![], vec![], 0.0);
     for (file, effect) in FILES {
         let list: Vec<Patch> = serde_json::from_str(&std::fs::read_to_string(root.join(format!("library/{file}.json"))).unwrap()).unwrap();
         for p in list {
@@ -120,6 +160,7 @@ fn main() {
                 }
             }
             let best = best(|| { let mut u = unit(&p, effect); if !effect { u.event(0, on(57, 0.8, 1)) } Box::new(u) });
+            if !effect { chords += chord(&p, 4.min(p.voices)) }
             costs.push((best, p.name, effect));
         }
     }
@@ -137,6 +178,7 @@ fn main() {
     for (x, name, effect) in &costs { println!("{x:6.2} %  {name}{}", if *effect { " (effect)" } else { "" }) }
     let notes: Vec<f64> = costs.iter().filter(|c| !c.2).map(|c| c.0).collect();
     println!("One note of an instrument, with its room: {:.2} % of a core in the middle, all {} together {:.1} %", notes[notes.len() / 2], notes.len(), notes.iter().sum::<f64>());
+    println!("Each note of a chord of four: {chords:.1} % for all of them together");
     far.sort_by(|a, b| b.1.total_cmp(&a.1));
     for (db, most, name) in &far { println!("{db:7.1} dB on the whole, {most:7.1} dB at the worst moment: how far from before is {name}") }
 }

@@ -1,4 +1,5 @@
 //! Plays patches: small parts and formulas, worked out in short stretches rather than sample by sample.
+//! All notes of a chord go through each step together; `chords.rs` has the parts that gain most from that.
 
 use std::f32::consts::{FRAC_PI_4, TAU};
 use std::sync::Arc;
@@ -6,7 +7,10 @@ use std::sync::Arc;
 use kanade_core::patch::{KNOBS, MOST_KNOBS, One, PartKind, Pass, Patch, Pipe, Program, Room, Step, Two};
 use kanade_core::{EffectKind, Instrument, Result, Wave, extension};
 
-use crate::bodies::{BowBody, LadderBody, MetalBody, PipeBody, StringBody, ToneBody, VowelBody, WoodBody};
+#[path = "chords.rs"]
+mod chords;
+
+use crate::bodies::{self, BowBody, LadderBody, MetalBody, PipeBody, StringBody, ToneBody, VowelBody, WoodBody};
 use crate::dsp::{self, Env, EnvelopeRates, FAR, Glide, Svf, SvfRates, cubic, exp2, pace};
 use crate::extension::Runner;
 use crate::instruments::{loudness, wave};
@@ -20,6 +24,9 @@ const DARKER: f32 = 0.2;
 /// Samples worked out at once.
 pub(crate) const PIECE: usize = 32;
 pub(crate) type Row = [f32; PIECE];
+
+/// So many voices are worked out together.
+const CHORD: usize = 8;
 
 /// What a part remembers.
 #[derive(Clone)]
@@ -138,6 +145,8 @@ pub struct PatchUnit {
     used: Vec<bool>,
     /// Can the processor work out eight numbers at once?
     wide: bool,
+    /// For tests: every voice by itself.
+    apart: bool,
     fixed: Vec<Fixed>,
     rows: Vec<Row>,
     /// Where the knobs stand, and where they are going.
@@ -153,16 +162,221 @@ pub struct PatchUnit {
     shaped: bool,
     /// See `Unit::memory`.
     memory: Option<usize>,
+    /// Whether anything looks at the beat, the tempo and the time.
+    clocks: [bool; 3],
     room: Option<Around>,
     pub scope: Arc<Scope>,
     /// What could not be found.
     pub problems: Vec<String>,
 }
 
+/// Where a wave is at each sample, from 0 to 1, going on by `steps`.
+#[inline(always)]
+fn places(at: &mut f32, steps: &Row, n: usize) -> Row {
+    #[cold]
+    #[inline(never)]
+    fn around(p: f32) -> f32 {
+        p - p.floor()
+    }
+    let mut out = [0.0; PIECE];
+    for (o, step) in out[..n].iter_mut().zip(steps) {
+        *o = *at;
+        let p = *at + step;
+        // It seldom comes round, and the processor learns to go ahead without waiting for this.
+        *at = if (0.0..1.0).contains(&p) { p } else { around(p) };
+    }
+    out
+}
+
 #[inline(always)]
 pub(crate) fn noise(seed: &mut u32) -> f32 {
     *seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
     *seed as i32 as f32 / i32::MAX as f32
+}
+
+/// What one box gives for one voice.
+#[inline(always)]
+fn alone(state: &mut State, kind: &PartKind, fixed: &Fixed, input: [&Row; extension::INPUTS], after: &mut [Row], n: usize, rate: f32) {
+    let [a, b, c, d, e, f, ..] = input;
+    if let State::Stack(_) | State::Recording(_) | State::Grains(_) = &state {
+        let [both, left, right, ..] = after else { return };
+        (*left, *right) = ([0.0; PIECE], [0.0; PIECE]);
+        match (state, kind, fixed) {
+            (State::Stack(at), PartKind::Stack { shape, .. }, Fixed::Stack(places)) => {
+                let (spread, wide) = (b[0].clamp(0.0, 1200.0), c[0].clamp(0.0, 1.0));
+                let (mut apart, mut gl, mut gr) = ([0.0f32; 16], [0.0f32; 16], [0.0f32; 16]);
+                for (k, (off, side)) in places.iter().enumerate() {
+                    apart[k] = exp2(spread * off / 1200.0) / rate;
+                    let middle = ((side[0] * side[0] + side[1] * side[1]) * 0.5).sqrt();
+                    (gl[k], gr[k]) = (middle + (side[0] - middle) * wide, middle + (side[1] - middle) * wide);
+                }
+                // All waves of the stack at once: those that are not there are silent.
+                macro_rules! all { ($shape:expr) => { for i in 0..n {
+                    let mut y = [0.0f32; 16];
+                    for k in 0..16 {
+                        let step = a[i] * apart[k];
+                        y[k] = wave($shape, at[k], step.abs().max(1e-7));
+                        let on = at[k] + step;
+                        at[k] = on - on.floor();
+                    }
+                    let (mut l, mut r) = ([0.0f32; 8], [0.0f32; 8]);
+                    for k in 0..16 { l[k % 8] += y[k] * gl[k]; r[k % 8] += y[k] * gr[k] }
+                    (left[i], right[i]) = (l.iter().sum(), r.iter().sum());
+                } } }
+                match shape {
+                    Wave::Sine => all!(Wave::Sine),
+                    Wave::Triangle => all!(Wave::Triangle),
+                    Wave::Saw => all!(Wave::Saw),
+                    Wave::Square => all!(Wave::Square),
+                }
+            }
+            (State::Recording(at), PartKind::Recording { again, .. }, Fixed::Sample(s)) => {
+                let len = s.len();
+                for i in 0..n {
+                    if *at >= len as f64 { if *again && len > 64 { *at %= len as f64 } else { break } }
+                    [left[i], right[i]] = read(s, *at);
+                    *at = (*at + a[i].clamp(0.0, 32.0) as f64).max(0.0);
+                }
+            }
+            (State::Grains(cloud), _, Fixed::Sample(s)) => {
+                let len = s.len() as f64;
+                let (size, many) = (c[0].clamp(0.003, 4.0) * rate, d[0].clamp(0.0, 400.0));
+                // So many of them would otherwise only be louder.
+                let loud = 1.0 / (size / rate * many * 0.375).max(1.0).sqrt();
+                let mut at = 0;
+                while at < n {
+                    if cloud.next <= 0.0 {
+                        let mut r = || noise(&mut cloud.seed);
+                        let (off, side, late) = (r(), r() * f[0].clamp(0.0, 1.0), r());
+                        cloud.next += (1.0 + late * 0.45 * e[0].clamp(0.0, 1.0)).max(0.1);
+                        if let Some(g) = cloud.grains.iter_mut().find(|g| g.step == 0.0) {
+                            let speed = b[at].clamp(0.0, 32.0);
+                            let from = (a[at].clamp(0.0, 1.0) as f64 + off as f64 * e[0].clamp(0.0, 1.0) as f64 * 0.25).clamp(0.0, 1.0) * (len - (size * speed) as f64).max(0.0);
+                            let angle = (side + 1.0) * FRAC_PI_4;
+                            *g = Grain { at: from, speed, done: 0.0, step: 1.0 / size, side: [angle.cos() * loud * 1.41, angle.sin() * loud * 1.41] };
+                        }
+                    }
+                    let pace = many / rate;
+                    let stretch = if pace > 0.0 { ((cloud.next / pace).ceil().max(1.0) as usize).min(n - at) } else { n - at };
+                    for g in cloud.grains.iter_mut().filter(|g| g.step > 0.0) {
+                        for i in at..at + stretch {
+                            if g.done >= 1.0 || g.at >= len { g.step = 0.0; break }
+                            let shape = 0.5 - 0.5 * (g.done * TAU).cos();
+                            let [x, y] = read(s, g.at);
+                            left[i] += x * shape * g.side[0];
+                            right[i] += y * shape * g.side[1];
+                            g.at += g.speed as f64;
+                            g.done += g.step;
+                        }
+                    }
+                    cloud.next -= pace * stretch as f32;
+                    at += stretch;
+                }
+            }
+            _ => {}
+        }
+        for i in 0..PIECE { both[i] = (left[i] + right[i]) * 0.5 }
+        return;
+    }
+    let o = &mut after[0][..n];
+    match (state, kind, fixed) {
+        (State::Phase(at), _, Fixed::Waves(w)) => {
+            let steps = a.map(|x| x / rate);
+            let place = places(at, &steps, n);
+            let mut last = (f32::NAN, 0);
+            for i in 0..n {
+                if steps[i] != last.0 { last = (steps[i], Waves::level(steps[i].abs())) }
+                o[i] = w.at(b[i], place[i], last.1);
+            }
+        }
+        (State::String(s), ..) => s.run([a, b, c, d, e, f], o, rate),
+        (State::Bow(s, seed), ..) => s.run([a, b, c, d], o, rate, seed),
+        (State::Pipe(s, seed), PartKind::Pipe { shape, .. }, _) => s.run(*shape == Pipe::Closed, [a, b, c, d], o, rate, seed),
+        (State::Metal(s), PartKind::Metal { shape, .. }, _) => s.run(*shape, [a, b, c, d], o, rate),
+        (State::Wood(s), ..) => s.run([a, b], o, rate),
+        (State::Tone(s), ..) => s.run([a, b, c, d, e, f], o, rate),
+        (State::Drift { phase, from, to, seed }, ..) => for i in 0..n {
+            if *phase >= 1.0 { *phase -= phase.floor(); *from = *to; *to = noise(seed) }
+            let t = *phase * *phase * (3.0 - 2.0 * *phase);
+            o[i] = *from + (*to - *from) * t;
+            *phase += (a[i] / rate).clamp(0.0, 1.0);
+        },
+        (State::Vowel(s), ..) => s.run([a, b, c], o, rate),
+        (State::Ladder(s), ..) => s.run([a, b, c, d], o, rate),
+        (State::Phase(at), PartKind::Wave { shape, .. }, _) => {
+            let steps = a.map(|x| x / rate);
+            let place = places(at, &steps, n);
+            macro_rules! each { ($shape:expr) => { for i in 0..n {
+                let x = place[i] + b[i];
+                o[i] = wave($shape, x - x.floor(), steps[i].abs().max(1e-7));
+            } } }
+            match shape {
+                Wave::Sine => each!(Wave::Sine),
+                Wave::Triangle => each!(Wave::Triangle),
+                Wave::Saw => each!(Wave::Saw),
+                Wave::Square => each!(Wave::Square),
+            }
+        }
+        (State::Noise(seed), ..) => o.fill_with(|| noise(seed)),
+        (State::Random { phase, now, seed }, ..) => for i in 0..n {
+            if *phase >= 1.0 { *phase -= phase.floor(); *now = noise(seed) }
+            o[i] = *now;
+            *phase += (a[i] / rate).clamp(0.0, 1.0);
+        },
+        (State::Envelope(e, set, rates), ..) => {
+            let now = [a[0], b[0], c[0], d[0]];
+            if *set != now {
+                let ok = |x: f32, or: f32| if x.is_finite() { x.clamp(0.0, 60.0) } else { or };
+                *set = now;
+                *rates = EnvelopeRates::new(&kanade_core::Envelope { attack: ok(now[0], 0.002), decay: ok(now[1], 0.1), sustain: ok(now[2], 1.0), release: ok(now[3], 0.15) }, rate);
+            }
+            o.fill_with(|| e.next(rates))
+        }
+        (State::Filter { svf, rates, at }, PartKind::Filter { shape, .. }, _) => for i in 0..n {
+            if i % 8 == 0 && *at != (b[i], c[i]) {
+                *at = (b[i], c[i]);
+                *rates = SvfRates::new(b[i], c[i], rate);
+            }
+            let [low, band, high] = svf.all(rates, a[i]);
+            o[i] = match shape { Pass::Low => low, Pass::Band => band, Pass::High => high };
+        },
+        (State::Line { data, at, low }, ..) => {
+            let mut back = [0.0; PIECE];
+            for i in 0..n {
+                let dark = d[i].clamp(0.0, 0.99);
+                // Darkening delays a little by itself. Without this, high strings would be flat.
+                let own = if c[i] == 0.0 { 0.0 } else { dark / (1.0 - dark) };
+                back[i] = (b[i] * rate - own).max(3.0).min((data.len() - 4) as f32);
+            }
+            let mut done = 0;
+            while done < n {
+                let m = bodies::ahead(&back[done..n]);
+                let mut new = [0.0; PIECE];
+                bodies::read_row(data, *at, &back[done..done + m], &mut o[done..done + m]);
+                for i in 0..m {
+                    let k = done + i;
+                    *low += (o[k] - *low) * (1.0 - d[k].clamp(0.0, 0.99));
+                    new[i] = a[k] + *low * c[k].clamp(-0.9999, 0.9999);
+                }
+                bodies::write_row(data, at, &new[..m]);
+                done += m;
+            }
+        }
+        (State::One(x), PartKind::Slow { .. }, _) => {
+            if !x.is_finite() { *x = a[0] }
+            let p = pace(b[0], rate);
+            for i in 0..n { *x += (a[i] - *x) * p; o[i] = *x }
+        }
+        (State::One(x), _, Fixed::Level(up, down)) => {
+            if !x.is_finite() { *x = 0.0 }
+            for i in 0..n {
+                let y = a[i].abs();
+                *x += (y - *x) * if y > *x { *up } else { *down };
+                o[i] = *x;
+            }
+        }
+        _ => o.fill(0.0),
+    }
 }
 
 impl PatchUnit {
@@ -212,8 +426,9 @@ impl PatchUnit {
             }
         }).collect::<Vec<_>>();
         let voices = (0..many).map(|i| Voice { state: state(i), id: 0, pitch: 60, velocity: 0.0, bend: Glide::default(), held: effect, active: effect, age: 0, free: 0, quiet: 0, time: 0.0, fade: 1.0 }).collect();
-        let mut rows = vec![[0.0; PIECE]; program.registers];
-        for (r, x) in &program.fixed { rows[*r] = [*x; PIECE] }
+        // One set for each voice of a chord. What all of them share stands in each.
+        let mut rows = vec![[0.0; PIECE]; program.registers * many.min(CHORD)];
+        for rows in rows.chunks_exact_mut(program.registers) { for (r, x) in &program.fixed { rows[*r] = [*x; PIECE] } }
         let mut used = vec![false; patch.parts.len()];
         for i in program.used() { used[i] = true }
         #[cfg(target_arch = "x86_64")]
@@ -222,13 +437,14 @@ impl PatchUnit {
         let wide = false;
         // Waves and chance go on by themselves, and so does what looks at the time.
         let quiet = patch.parts.iter().all(|p| matches!(p.kind, PartKind::Filter { .. } | PartKind::Delay { .. } | PartKind::Slow { .. } | PartKind::Level { .. } | PartKind::Value { .. } | PartKind::Body { .. } | PartKind::Vowel { .. } | PartKind::Tone { .. }));
-        let clock = |r: &usize| *r == 7 || *r == 9;
-        let timed = program.out.iter().any(clock) || program.steps.iter().any(|s| match s { Step::One(_, a, _) => clock(a), Step::Two(_, a, b, _) => clock(a) || clock(b), Step::Part(_, i, _) => i.iter().any(clock) });
+        let read = |r: usize| program.out.contains(&r) || program.parts.contains(&r) || program.steps.iter().any(|s| match s { Step::One(_, a, _) => *a == r, Step::Two(_, a, b, _) => *a == r || *b == r, Step::Part(_, i, _) => i.contains(&r) });
+        let clocks = [read(7), read(8), read(9)];
+        let timed = clocks[0] || clocks[2];
         let longest = patch.parts.iter().map(|p| if let PartKind::Delay { longest, .. } = p.kind { longest } else { 0.0 }).sum::<f32>();
         let memory = (effect && quiet && !timed).then_some(((longest + 0.5) * rate) as usize);
         let mut knobs = [(0.0, 0.0); MOST_KNOBS];
         for (k, n) in knobs.iter_mut().zip(&patch.knobs) { *k = (n.value, n.value) }
-        Ok(Self { room: patch.room.filter(|_| !effect).and_then(|r| Around::new(r, rate)), shaped: patch.has_envelope(), memory, patch: patch.clone(), moving: Vec::with_capacity(program.fixed.len()), program, used, wide, fixed, rows, knobs, runners, voices, queue: Queue::default(), clock: 0, rate, effect, scope, problems })
+        Ok(Self { room: patch.room.filter(|_| !effect).and_then(|r| Around::new(r, rate)), shaped: patch.has_envelope(), memory, clocks, patch: patch.clone(), moving: Vec::with_capacity(program.fixed.len()), program, used, wide, apart: false, fixed, rows, knobs, runners, voices, queue: Queue::default(), clock: 0, rate, effect, scope, problems })
     }
 
     /// Goes on where another one is, so that notes sound through a change. What the other one had is left with it.
@@ -248,7 +464,10 @@ impl PatchUnit {
         if self.program.steps == old.program.steps && self.program.registers == old.program.registers {
             for &(r, x) in &self.program.fixed {
                 let from = old.rows[r][PIECE - 1];
-                if from != x { self.rows[r] = [from; PIECE]; self.moving.push((r, from, x)) }
+                if from != x {
+                    for rows in self.rows.chunks_exact_mut(self.program.registers) { rows[r] = [from; PIECE] }
+                    self.moving.push((r, from, x));
+                }
             }
         }
         for (i, p) in self.patch.parts.iter().enumerate() {
@@ -318,37 +537,41 @@ impl PatchUnit {
         }
     }
 
-    /// Works out one voice for up to a piece. `sound` holds what comes in for effects.
+    /// Works out some voices for up to a piece: each step for all of them, then the next one. That is quicker than one voice
+    /// after the other, as many boxes can be worked out for eight at once. The effects' only voice hears `l` and `r`.
     #[inline(always)]
-    fn piece(&mut self, v: usize, l: &mut [f32], r: &mut [f32], from: usize, context: &Context) {
-        let n = l.len();
-        let voice = &mut self.voices[v];
-        let rows = &mut self.rows;
-        let rate = self.rate;
-        let soft = voice.bend.gain;
-        if self.effect {
-            rows[4][..n].copy_from_slice(l);
-            rows[5][..n].copy_from_slice(r);
-            for i in 0..n { rows[6][i] = (l[i] + r[i]) * 0.5 }
-        } else {
-            let hz = 440.0 * 2f32.powf((voice.pitch as f32 - 69.0) / 12.0);
-            let old = voice.bend.ratio;
-            let step = (voice.bend.step(Glide::pace(rate, PIECE)) - old) / n as f32;
-            for i in 0..n { rows[0][i] = hz * (old + step * (i + 1) as f32) }
-            rows[1] = [voice.pitch as f32 + voice.bend.semitones(); PIECE];
-            // A softer moment is not only quieter but also darker, as when it is played more softly. Only a small part goes
-            // this way: how much louder strength makes a sound, if at all, is up to its boxes.
-            let (from, to) = (soft.powf(DARKER), voice.bend.gain.powf(DARKER));
-            for i in 0..n { rows[2][i] = voice.velocity * (from + (to - from) * (i + 1) as f32 / n as f32) }
-            rows[3] = [if voice.held { 1.0 } else { 0.0 }; PIECE];
+    fn piece(&mut self, who: &[usize], l: &mut [f32], r: &mut [f32], from: usize, context: &Context) {
+        let (n, rate, size) = (l.len(), self.rate, self.program.registers);
+        let mut left = self.voices.iter_mut().enumerate().filter(|(v, _)| who.contains(v)).map(|v| v.1);
+        let mut chord: [Option<&mut Voice>; CHORD] = std::array::from_fn(|_| left.next());
+        let mut before = [1.0f32; CHORD];
+        for ((voice, soft), rows) in chord.iter_mut().flatten().zip(&mut before).zip(self.rows.chunks_exact_mut(size)) {
+            *soft = voice.bend.gain;
+            let soft = *soft;
+            if self.effect {
+                rows[4][..n].copy_from_slice(l);
+                rows[5][..n].copy_from_slice(r);
+                for i in 0..n { rows[6][i] = (l[i] + r[i]) * 0.5 }
+            } else {
+                let hz = 440.0 * 2f32.powf((voice.pitch as f32 - 69.0) / 12.0);
+                let old = voice.bend.ratio;
+                let step = (voice.bend.step(Glide::pace(rate, PIECE)) - old) / n as f32;
+                for i in 0..n { rows[0][i] = hz * (old + step * (i + 1) as f32) }
+                rows[1] = [voice.pitch as f32 + voice.bend.semitones(); PIECE];
+                // A softer moment is not only quieter but also darker, as when it is played more softly. Only a small part goes
+                // this way: how much louder strength makes a sound, if at all, is up to its boxes.
+                let (from, to) = if soft == 1.0 && voice.bend.gain == 1.0 { (1.0, 1.0) } else { (soft.powf(DARKER), voice.bend.gain.powf(DARKER)) };
+                for i in 0..n { rows[2][i] = voice.velocity * (from + (to - from) * (i + 1) as f32 / n as f32) }
+                rows[3] = [if voice.held { 1.0 } else { 0.0 }; PIECE];
+            }
+            if self.clocks[0] {
+                let step = context.bpm / 60.0 / rate as f64;
+                for i in 0..n { rows[7][i] = if context.playing { context.beat + (from + i) as f64 * step } else { context.beat } as f32 }
+            }
+            if self.clocks[1] { rows[8] = [context.bpm as f32; PIECE] }
+            if self.clocks[2] { for i in 0..n { rows[9][i] = voice.time + i as f32 / rate } }
+            voice.time += n as f32 / rate;
         }
-        let step = context.bpm / 60.0 / rate as f64;
-        for i in 0..n {
-            rows[7][i] = if context.playing { context.beat + (from + i) as f64 * step } else { context.beat } as f32;
-            rows[9][i] = voice.time + i as f32 / rate;
-        }
-        rows[8] = [context.bpm as f32; PIECE];
-        voice.time += n as f32 / rate;
 
         // What nobody hears is only worked out while somebody looks.
         let heard = if self.scope.wanted() { self.program.steps.len() } else { self.program.heard };
@@ -356,13 +579,15 @@ impl PatchUnit {
         for s in &self.program.steps[..heard] {
             match *s {
                 Step::One(f, a, o) => {
-                    let (before, after) = rows.split_at_mut(o);
-                    let (a, o) = (&before[a], &mut after[0]);
-                    macro_rules! each { ($f:expr) => { for i in 0..PIECE { o[i] = $f(a[i]) } } }
+                    macro_rules! each { ($f:expr) => { each!($f, $f, |_: f32| true) }; ($f:expr, $far:expr, $near:expr) => { for rows in self.rows.chunks_exact_mut(size).take(who.len()) {
+                        let (before, after) = rows.split_at_mut(o);
+                        let (a, o) = (&before[a], &mut after[0]);
+                        if a.iter().all(|x| $near(*x)) { for i in 0..PIECE { o[i] = $f(a[i]) } } else { for i in 0..PIECE { o[i] = $far(a[i]) } }
+                    } } }
                     match f {
                         One::Minus => each!(|x: f32| -x),
-                        One::Sin => if a.iter().all(|x| x.abs() < FAR) { each!(dsp::sin) } else { each!(f32::sin) },
-                        One::Cos => if a.iter().all(|x| x.abs() < FAR) { each!(dsp::cos) } else { each!(f32::cos) },
+                        One::Sin => each!(dsp::sin, f32::sin, |x: f32| x.abs() < FAR),
+                        One::Cos => each!(dsp::cos, f32::cos, |x: f32| x.abs() < FAR),
                         One::Tanh => each!(dsp::tanh),
                         One::Abs => each!(f32::abs),
                         One::Sqrt => each!(|x: f32| x.max(0.0).sqrt()),
@@ -374,17 +599,23 @@ impl PatchUnit {
                     }
                 }
                 Step::Two(f, a, b, o) => {
-                    let (before, after) = rows.split_at_mut(o);
-                    let (a, b, o) = (&before[a], &before[b], &mut after[0]);
-                    macro_rules! each { ($f:expr) => { for i in 0..PIECE { o[i] = $f(a[i], b[i]) } } }
+                    macro_rules! each { ($f:expr) => { for rows in self.rows.chunks_exact_mut(size).take(who.len()) {
+                        let (before, after) = rows.split_at_mut(o);
+                        let (a, b, o) = (&before[a], &before[b], &mut after[0]);
+                        for i in 0..PIECE { o[i] = $f(a[i], b[i]) }
+                    } } }
                     match f {
                         Two::Add => each!(|x, y| x + y),
                         Two::Sub => each!(|x, y| x - y),
                         Two::Mul => each!(|x, y| x * y),
                         Two::Div => each!(|x, y: f32| if y.abs() < 1e-9 { 0.0 } else { x / y }),
-                        Two::Pow if b.iter().all(|y| *y == 2.0) => each!(|x, _| x * x),
-                        Two::Pow if a.iter().zip(b).all(|(x, y)| (0.0..1e7).contains(x) && *y > 0.0 && *y <= 4.0) => each!(dsp::pow),
-                        Two::Pow => each!(|x: f32, y: f32| { let z = x.powf(y); if z.is_finite() { z } else { 0.0 } }),
+                        Two::Pow => for rows in self.rows.chunks_exact_mut(size).take(who.len()) {
+                            let (before, after) = rows.split_at_mut(o);
+                            let (a, b, o) = (&before[a], &before[b], &mut after[0]);
+                            if b.iter().all(|y| *y == 2.0) { for i in 0..PIECE { o[i] = a[i] * a[i] } }
+                            else if a.iter().zip(b).all(|(x, y)| (0.0..1e7).contains(x) && *y > 0.0 && *y <= 4.0) { for i in 0..PIECE { o[i] = dsp::pow(a[i], b[i]) } }
+                            else { for i in 0..PIECE { let z = a[i].powf(b[i]); o[i] = if z.is_finite() { z } else { 0.0 } } }
+                        }
                         Two::Min => each!(f32::min),
                         Two::Max => each!(f32::max),
                         Two::Less => each!(|x, y| if x < y { 1.0 } else { 0.0 }),
@@ -393,216 +624,62 @@ impl PatchUnit {
                 }
                 Step::Part(p, input, o) => {
                     let kind = &self.patch.parts[p].kind;
-                    let (before, after) = rows.split_at_mut(o);
                     if let Fixed::Runner(k) = self.fixed[p] {
-                        let mut out = [[0.0; PIECE]; 3];
-                        self.runners[k].run(v, &std::array::from_fn(|i| &before[input[i]]), &mut out, n);
-                        after[0] = out[0];
-                        if kind.stereo() { (after[1], after[2]) = (out[1], out[2]) }
+                        for (v, rows) in who.iter().zip(self.rows.chunks_exact_mut(size)) {
+                            let (before, after) = rows.split_at_mut(o);
+                            let mut out = [[0.0; PIECE]; 3];
+                            self.runners[k].run(*v, &std::array::from_fn(|i| &before[input[i]]), &mut out, n);
+                            after[0] = out[0];
+                            if kind.stereo() { (after[1], after[2]) = (out[1], out[2]) }
+                        }
                         continue;
                     }
-                    let [a, b, c, d, e, f, ..] = input.map(|r| &before[r]);
-                    if let State::Stack(_) | State::Recording(_) | State::Grains(_) = voice.state[p] {
-                        let [both, left, right, ..] = after else { continue };
-                        (*left, *right) = ([0.0; PIECE], [0.0; PIECE]);
-                        match (&mut voice.state[p], kind, &self.fixed[p]) {
-                            (State::Stack(at), PartKind::Stack { shape, .. }, Fixed::Stack(places)) => {
-                                let (spread, wide) = (b[0].clamp(0.0, 1200.0), c[0].clamp(0.0, 1.0));
-                                let (mut apart, mut gl, mut gr) = ([0.0f32; 16], [0.0f32; 16], [0.0f32; 16]);
-                                for (k, (off, side)) in places.iter().enumerate() {
-                                    apart[k] = exp2(spread * off / 1200.0) / rate;
-                                    let middle = ((side[0] * side[0] + side[1] * side[1]) * 0.5).sqrt();
-                                    (gl[k], gr[k]) = (middle + (side[0] - middle) * wide, middle + (side[1] - middle) * wide);
-                                }
-                                // All waves of the stack at once: those that are not there are silent.
-                                macro_rules! all { ($shape:expr) => { for i in 0..n {
-                                    let mut y = [0.0f32; 16];
-                                    for k in 0..16 {
-                                        let step = a[i] * apart[k];
-                                        y[k] = wave($shape, at[k], step.abs().max(1e-7));
-                                        let on = at[k] + step;
-                                        at[k] = on - on.floor();
-                                    }
-                                    let (mut l, mut r) = ([0.0f32; 8], [0.0f32; 8]);
-                                    for k in 0..16 { l[k % 8] += y[k] * gl[k]; r[k % 8] += y[k] * gr[k] }
-                                    (left[i], right[i]) = (l.iter().sum(), r.iter().sum());
-                                } } }
-                                match shape {
-                                    Wave::Sine => all!(Wave::Sine),
-                                    Wave::Triangle => all!(Wave::Triangle),
-                                    Wave::Saw => all!(Wave::Saw),
-                                    Wave::Square => all!(Wave::Square),
-                                }
-                            }
-                            (State::Recording(at), PartKind::Recording { again, .. }, Fixed::Sample(s)) => {
-                                let len = s.len();
-                                for i in 0..n {
-                                    if *at >= len as f64 { if *again && len > 64 { *at %= len as f64 } else { break } }
-                                    [left[i], right[i]] = read(s, *at);
-                                    *at = (*at + a[i].clamp(0.0, 32.0) as f64).max(0.0);
-                                }
-                            }
-                            (State::Grains(cloud), _, Fixed::Sample(s)) => {
-                                let len = s.len() as f64;
-                                let (size, many) = (c[0].clamp(0.003, 4.0) * rate, d[0].clamp(0.0, 400.0));
-                                // So many of them would otherwise only be louder.
-                                let loud = 1.0 / (size / rate * many * 0.375).max(1.0).sqrt();
-                                let mut at = 0;
-                                while at < n {
-                                    if cloud.next <= 0.0 {
-                                        let mut r = || noise(&mut cloud.seed);
-                                        let (off, side, late) = (r(), r() * f[0].clamp(0.0, 1.0), r());
-                                        cloud.next += (1.0 + late * 0.45 * e[0].clamp(0.0, 1.0)).max(0.1);
-                                        if let Some(g) = cloud.grains.iter_mut().find(|g| g.step == 0.0) {
-                                            let speed = b[at].clamp(0.0, 32.0);
-                                            let from = (a[at].clamp(0.0, 1.0) as f64 + off as f64 * e[0].clamp(0.0, 1.0) as f64 * 0.25).clamp(0.0, 1.0) * (len - (size * speed) as f64).max(0.0);
-                                            let angle = (side + 1.0) * FRAC_PI_4;
-                                            *g = Grain { at: from, speed, done: 0.0, step: 1.0 / size, side: [angle.cos() * loud * 1.41, angle.sin() * loud * 1.41] };
-                                        }
-                                    }
-                                    let pace = many / rate;
-                                    let stretch = if pace > 0.0 { ((cloud.next / pace).ceil().max(1.0) as usize).min(n - at) } else { n - at };
-                                    for g in cloud.grains.iter_mut().filter(|g| g.step > 0.0) {
-                                        for i in at..at + stretch {
-                                            if g.done >= 1.0 || g.at >= len { g.step = 0.0; break }
-                                            let shape = 0.5 - 0.5 * (g.done * TAU).cos();
-                                            let [x, y] = read(s, g.at);
-                                            left[i] += x * shape * g.side[0];
-                                            right[i] += y * shape * g.side[1];
-                                            g.at += g.speed as f64;
-                                            g.done += g.step;
-                                        }
-                                    }
-                                    cloud.next -= pace * stretch as f32;
-                                    at += stretch;
-                                }
-                            }
-                            _ => {}
-                        }
-                        for i in 0..PIECE { both[i] = (left[i] + right[i]) * 0.5 }
-                        continue;
-                    }
-                    let o = &mut after[0][..n];
-                    match (&mut voice.state[p], kind, &self.fixed[p]) {
-                        (State::Phase(at), _, Fixed::Waves(w)) => {
-                            let mut last = (f32::NAN, 0);
-                            for i in 0..n {
-                                let step = a[i] / rate;
-                                if step != last.0 { last = (step, Waves::level(step.abs())) }
-                                o[i] = w.at(b[i], *at, last.1);
-                                *at += step;
-                                *at -= at.floor();
-                            }
-                        }
-                        (State::String(s), ..) => s.run([a, b, c, d, e, f], o, rate),
-                        (State::Bow(s, seed), ..) => s.run([a, b, c, d], o, rate, seed),
-                        (State::Pipe(s, seed), PartKind::Pipe { shape, .. }, _) => s.run(*shape == Pipe::Closed, [a, b, c, d], o, rate, seed),
-                        (State::Metal(s), PartKind::Metal { shape, .. }, _) => s.run(*shape, [a, b, c, d], o, rate),
-                        (State::Wood(s), ..) => s.run([a, b], o, rate),
-                        (State::Tone(s), ..) => s.run([a, b, c, d, e, f], o, rate),
-                        (State::Drift { phase, from, to, seed }, ..) => for i in 0..n {
-                            if *phase >= 1.0 { *phase -= phase.floor(); *from = *to; *to = noise(seed) }
-                            let t = *phase * *phase * (3.0 - 2.0 * *phase);
-                            o[i] = *from + (*to - *from) * t;
-                            *phase += (a[i] / rate).clamp(0.0, 1.0);
-                        },
-                        (State::Vowel(s), ..) => s.run([a, b, c], o, rate),
-                        (State::Ladder(s), ..) => s.run([a, b, c, d], o, rate),
-                        (State::Phase(at), PartKind::Wave { shape, .. }, _) => for i in 0..n {
-                            let step = a[i] / rate;
-                            let x = *at + b[i];
-                            o[i] = wave(*shape, x - x.floor(), step.abs().max(1e-7));
-                            *at += step;
-                            *at -= at.floor();
-                        },
-                        (State::Noise(seed), ..) => o.fill_with(|| noise(seed)),
-                        (State::Random { phase, now, seed }, ..) => for i in 0..n {
-                            if *phase >= 1.0 { *phase -= phase.floor(); *now = noise(seed) }
-                            o[i] = *now;
-                            *phase += (a[i] / rate).clamp(0.0, 1.0);
-                        },
-                        (State::Envelope(e, set, rates), ..) => {
-                            let now = [a[0], b[0], c[0], d[0]];
-                            if *set != now {
-                                let ok = |x: f32, or: f32| if x.is_finite() { x.clamp(0.0, 60.0) } else { or };
-                                *set = now;
-                                *rates = EnvelopeRates::new(&kanade_core::Envelope { attack: ok(now[0], 0.002), decay: ok(now[1], 0.1), sustain: ok(now[2], 1.0), release: ok(now[3], 0.15) }, rate);
-                            }
-                            o.fill_with(|| e.next(rates))
-                        }
-                        (State::Filter { svf, rates, at }, PartKind::Filter { shape, .. }, _) => for i in 0..n {
-                            if i % 8 == 0 && *at != (b[i], c[i]) {
-                                *at = (b[i], c[i]);
-                                *rates = SvfRates::new(b[i], c[i], rate);
-                            }
-                            let [low, band, high] = svf.all(rates, a[i]);
-                            o[i] = match shape { Pass::Low => low, Pass::Band => band, Pass::High => high };
-                        },
-                        (State::Line { data, at, low }, ..) => {
-                            let len = data.len();
-                            for i in 0..n {
-                                let dark = d[i].clamp(0.0, 0.99);
-                                // Darkening delays a little by itself. Without this, high strings would be flat.
-                                let own = if c[i] == 0.0 { 0.0 } else { dark / (1.0 - dark) };
-                                let back = (b[i] * rate - own).clamp(3.0, (len - 4) as f32);
-                                let k = back as usize;
-                                let read = |j: usize| data[(*at + len - j) % len];
-                                let y = cubic(read(k - 1), read(k), read(k + 1), read(k + 2), back - k as f32);
-                                *low += (y - *low) * (1.0 - dark);
-                                let x = a[i] + *low * c[i].clamp(-0.9999, 0.9999);
-                                data[*at] = if x.is_finite() { x.clamp(-16.0, 16.0) } else { 0.0 };
-                                *at = (*at + 1) % len;
-                                o[i] = y;
-                            }
-                        }
-                        (State::One(x), PartKind::Slow { .. }, _) => {
-                            if !x.is_finite() { *x = a[0] }
-                            let p = pace(b[0], rate);
-                            for i in 0..n { *x += (a[i] - *x) * p; o[i] = *x }
-                        }
-                        (State::One(x), _, Fixed::Level(up, down)) => {
-                            if !x.is_finite() { *x = 0.0 }
-                            for i in 0..n {
-                                let y = a[i].abs();
-                                *x += (y - *x) * if y > *x { *up } else { *down };
-                                o[i] = *x;
-                            }
-                        }
-                        _ => o.fill(0.0),
+                    let mut states = chord.each_mut().map(|v| v.as_mut().map(|v| &mut v.state[p]));
+                    if who.len() > 1 && !self.apart && chords::run(kind, &mut states, &mut chords::Rows { all: &mut self.rows, size, input, out: o }, n, rate) { continue }
+                    for (state, rows) in states.into_iter().flatten().zip(self.rows.chunks_exact_mut(size)) {
+                        let (before, after) = rows.split_at_mut(o);
+                        alone(state, kind, &self.fixed[p], input.map(|r| &before[r]), after, n, rate);
                     }
                 }
             }
         }
 
-        let [a, b] = self.program.out.map(|r| &rows[r]);
-        if self.scope.wanted() && (self.effect || voice.age == self.clock) {
-            for (i, r) in self.program.parts.iter().enumerate() { self.scope.write(i, &rows[*r][..n], None) }
-            self.scope.write(self.program.parts.len(), &a[..n], Some(&b[..n]));
-            self.scope.step(n);
+        for ((voice, soft), rows) in chord.iter_mut().flatten().zip(before).zip(self.rows.chunks_exact(size)) {
+            let [a, b] = self.program.out.map(|r| &rows[r]);
+            if self.scope.wanted() && (self.effect || voice.age == self.clock) {
+                for (i, r) in self.program.parts.iter().enumerate() { self.scope.write(i, &rows[*r][..n], None) }
+                self.scope.write(self.program.parts.len(), &a[..n], Some(&b[..n]));
+                self.scope.step(n);
+            }
+            let good = |x: f32| if x.is_finite() { x.clamp(-8.0, 8.0) } else { 0.0 };
+            if self.effect {
+                for i in 0..n { (l[i], r[i]) = (good(a[i]), good(b[i])) }
+                continue;
+            }
+            // What has no envelope ends quickly with the key, and what still sounds long after is ended too.
+            let (from, to) = if soft == 1.0 && voice.bend.gain == 1.0 { (1.0, 1.0) } else { (soft.powf(1.0 - DARKER / 2.0), voice.bend.gain.powf(1.0 - DARKER / 2.0)) };
+            let ends = !voice.held && (!self.shaped || voice.free > (rate * 12.0) as usize);
+            let mut fade = [voice.fade; PIECE];
+            if ends {
+                let down = 1.0 / (rate * 0.03);
+                for f in &mut fade[..n] { voice.fade = (voice.fade - down).max(0.0); *f = voice.fade }
+            }
+            let (mut x, mut y) = ([0.0; PIECE], [0.0; PIECE]);
+            for i in 0..PIECE {
+                let g = fade[i] * (from + (to - from) * (i + 1) as f32 / n as f32);
+                (x[i], y[i]) = (good(a[i]) * g, good(b[i]) * g);
+            }
+            for (l, x) in l.iter_mut().zip(&x) { *l += x * 0.32 }
+            for (r, y) in r.iter_mut().zip(&y) { *r += y * 0.32 }
+            let mut most = [0f32; 8];
+            for row in [&x[..n], &y[..n]] { for part in row.chunks(8) { for (m, v) in most.iter_mut().zip(part) { *m = if v.abs() > *m { v.abs() } else { *m } } } }
+            let loudest = most.into_iter().fold(0.0, f32::max);
+            voice.quiet = if loudest < 2e-5 { voice.quiet + n } else { 0 };
+            if !voice.held { voice.free += n }
+            let over = voice.state.iter().zip(&self.used).all(|(s, used)| !matches!(s, State::Envelope(e, ..) if *used && e.active()));
+            // A sound may begin late, so silence counts only once the key is up or all envelopes have ended.
+            if voice.fade == 0.0 || (voice.quiet > (rate * 0.15) as usize && over && (self.shaped || !voice.held)) { voice.active = false }
         }
-        let good = |x: f32| if x.is_finite() { x.clamp(-8.0, 8.0) } else { 0.0 };
-        if self.effect {
-            for i in 0..n { (l[i], r[i]) = (good(a[i]), good(b[i])) }
-            return;
-        }
-        let mut loudest = 0f32;
-        // What has no envelope ends quickly with the key, and what still sounds long after is ended too.
-        let (from, to) = (soft.powf(1.0 - DARKER / 2.0), voice.bend.gain.powf(1.0 - DARKER / 2.0));
-        let ends = !voice.held && (!self.shaped || voice.free > (rate * 12.0) as usize);
-        let down = 1.0 / (rate * 0.03);
-        for i in 0..n {
-            if ends { voice.fade = (voice.fade - down).max(0.0) }
-            let g = voice.fade * (from + (to - from) * (i + 1) as f32 / n as f32);
-            let (x, y) = (good(a[i]) * g, good(b[i]) * g);
-            loudest = loudest.max(x.abs()).max(y.abs());
-            l[i] += x * 0.32;
-            r[i] += y * 0.32;
-        }
-        voice.quiet = if loudest < 2e-5 { voice.quiet + n } else { 0 };
-        if !voice.held { voice.free += n }
-        let over = voice.state.iter().zip(&self.used).all(|(s, used)| !matches!(s, State::Envelope(e, ..) if *used && e.active()));
-        // A sound may begin late, so silence counts only once the key is up or all envelopes have ended.
-        if voice.fade == 0.0 || (voice.quiet > (rate * 0.15) as usize && over && (self.shaped || !voice.held)) { voice.active = false }
     }
 
     fn stretch(&mut self, l: &mut [f32], r: &mut [f32], from: usize, context: &Context) {
@@ -630,21 +707,35 @@ impl PatchUnit {
                 if k.0 == k.1 && row[0] == k.0 && row[PIECE - 1] == k.0 { continue }
                 let new = if (k.1 - k.0).abs() < 1e-6 { k.1 } else { k.0 + (k.1 - k.0) * slow };
                 for (j, x) in row.iter_mut().enumerate() { *x = k.0 + (new - k.0) * j as f32 / PIECE as f32 }
+                everywhere(&mut self.rows, self.program.registers, KNOBS + i);
                 k.0 = new;
             }
             self.moving.retain_mut(|(r, now, goal)| {
                 let new = if (*goal - *now).abs() <= goal.abs() * 1e-4 + 1e-7 { *goal } else { *now + (*goal - *now) * slow };
                 for (j, x) in self.rows[*r].iter_mut().enumerate() { *x = *now + (new - *now) * (j + 1) as f32 / PIECE as f32 }
+                everywhere(&mut self.rows, self.program.registers, *r);
                 let there = *now == new;
                 *now = new;
                 !there
             });
-            for v in 0..self.voices.len() {
-                if self.voices[v].active { self.piece(v, &mut l[at..at + n], &mut r[at..at + n], from + at, context) }
+            let mut next = 0;
+            while next < self.voices.len() {
+                let (mut who, mut many) = ([0; CHORD], 0);
+                while next < self.voices.len() && many < CHORD {
+                    if self.voices[next].active { who[many] = next; many += 1 }
+                    next += 1;
+                }
+                if many > 0 { self.piece(&who[..many], &mut l[at..at + n], &mut r[at..at + n], from + at, context) }
             }
             at += n;
         }
     }
+}
+
+/// Copies a row of the first voice to all others.
+fn everywhere(rows: &mut [Row], size: usize, r: usize) {
+    let row = rows[r];
+    for rows in rows.chunks_exact_mut(size).skip(1) { rows[r] = row }
 }
 
 fn release(v: &mut Voice) {
@@ -757,21 +848,28 @@ mod tests {
                 { "name": "env", "part": "envelope", "attack": 0.01, "decay": 0.3, "sustain": 0.4, "release": 0.1 }, { "name": "hiss", "part": "noise" },
                 { "name": "waves", "part": "stack", "shape": "saw", "hz": "hz * up(sin(time * 30) / 90)", "voices": 9 }, { "name": "tone", "part": "wave", "shape": "sine", "hz": "hz", "turn": "tanh(waves)" },
                 { "name": "warm", "part": "ladder", "input": "waves + tone", "cut": "hz * 4 * env", "resonance": 0.7 }, { "name": "bow", "part": "bow", "hz": "hz", "speed": "env ^ 1.4" },
-                { "name": "wood", "part": "body", "shape": "cello", "input": "bow + hiss * 0.1" }, { "name": "bell", "part": "metal", "shape": "bell", "input": "hiss * (time < 0.01)", "hz": "hz * 2" }
+                { "name": "wood", "part": "body", "shape": "cello", "input": "bow + hiss * 0.1" }, { "name": "bell", "part": "metal", "shape": "bell", "input": "hiss * (time < 0.01)", "hz": "hz * 2" },
+                { "name": "wire", "part": "string", "input": "hiss * (time < 0.01)", "hz": "hz", "stiff": 0.3, "at": 0.2 }, { "name": "echo", "part": "delay", "input": "wire", "seconds": "3 / hz", "feedback": 0.5, "damping": 0.3 },
+                { "name": "shade", "part": "tone", "input": "echo", "deep": 4, "clear": -6 }, { "name": "cut", "part": "filter", "input": "shade", "hz": "hz * (2 + 3 * env)", "resonance": 0.6 }
             ],
-            "out": "(warm + wood + bell + db(-6) * floor(tone * 8) / 8) * env"
+            "out": "(warm + wood + bell + cut + db(-6) * floor(tone * 8) / 8) * env"
         })).unwrap();
-        let play = |wide: bool| {
+        let play = |wide: bool, apart: bool, pitches: &[u8]| {
             let mut u = PatchUnit::new(&p, 48000.0, false, Scope::none(), |_| unreachable!()).unwrap();
             u.wide &= wide;
-            for (id, pitch) in [50, 57, 62].into_iter().enumerate() { u.event(id * 9, Event::On { pitch, velocity: 0.7, id: id as u32, bends: false }) }
+            u.apart = apart;
+            for (id, pitch) in pitches.iter().copied().enumerate() { u.event(id * 9, Event::On { pitch, velocity: 0.7, id: id as u32, bends: false }) }
             (0..60).flat_map(|b| {
                 let (mut l, mut r) = ([0.0; 256], [0.0; 256]);
                 u.process(&mut l, &mut r, &Context { rate: 48000.0, playing: true, bpm: 120.0, beat: b as f64 * 0.01, sample: b * 256, beats_per_bar: 4 });
                 l.into_iter().chain(r).collect::<Vec<f32>>()
             }).collect::<Vec<_>>()
         };
-        let one = play(false);
-        assert!(one.iter().any(|x| x.abs() > 0.05) && one == play(true));
+        // In fours and in eights, and with notes so high that little can be read ahead.
+        for pitches in [&[50, 57, 62][..], &[38, 45, 50, 57, 76, 98]] {
+            let one = play(false, true, pitches);
+            assert!(one.iter().any(|x| x.abs() > 0.05) && one == play(true, true, pitches), "not the same with AVX2");
+            assert!(one == play(false, false, pitches) && one == play(true, false, pitches), "a chord is not its notes");
+        }
     }
 }

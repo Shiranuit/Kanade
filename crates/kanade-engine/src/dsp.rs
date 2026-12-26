@@ -7,8 +7,8 @@ use kanade_core::{Band, Shape};
 /// A second-order filter. Coefficients follow the RBJ cookbook.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Biquad {
-    b: [f64; 3],
-    a: [f64; 2],
+    pub(crate) b: [f64; 3],
+    pub(crate) a: [f64; 2],
 }
 
 impl Biquad {
@@ -167,11 +167,11 @@ impl Env {
 /// A resonant low-pass that stays stable while its cutoff moves.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Svf {
-    s: [f32; 2],
+    pub(crate) s: [f32; 2],
 }
 
 #[derive(Debug, Clone, Copy, Default)]
-pub struct SvfRates(f32, f32, f32, f32);
+pub struct SvfRates(pub(crate) f32, pub(crate) f32, pub(crate) f32, pub(crate) f32);
 
 impl SvfRates {
     pub fn new(hz: f32, resonance: f32, rate: f32) -> Self {
