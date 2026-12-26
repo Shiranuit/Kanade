@@ -193,7 +193,7 @@ fn argument(ui: &mut Ui, name: &str, v: &mut Value, s: &Shown) -> bool {
 }
 
 fn run(app: &mut App, x: &Script, s: &Shown) {
-    let given = Given { args: app.scripts.args.clone(), seed: app.scripts.seed.max(1), files: app.scripts.files };
+    let given = Given { args: app.scripts.args.clone(), seed: app.scripts.seed.max(1), files: app.scripts.files, memory: None };
     let (studio, song, name) = (app.studio.clone(), s.id, x.name.clone());
     let text = app.scripts.text.clone().unwrap_or(x.text.clone());
     app.scripts.running = true;

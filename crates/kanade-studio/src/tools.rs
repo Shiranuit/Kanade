@@ -39,7 +39,7 @@ Chord rows: `chords`, such as Am F C G, with a `style`; `compose` suggests some 
 Drum text: `X..x o...`, one character per step: X accent, x normal, o soft, `.` nothing.
 
 GOOD HABITS
-Read the song with song_read before changing it. Check harmony with `harmony`, and find faults with `check`. Try every new sound with `sound_try`: it says whether it is in tune and what a listener would notice, such as a wobble; with `beside`, a recording of the real instrument, also what would bring it closer. Set how loud and how near tracks are with `balance` instead of guessing faders, see with `covered` which track hides which, and with `sections_listen` how sections differ. Look closer with `listen`: it measures loudness and tone balance and returns a picture of the sound. Every change is one undoable step. Before larger changes keep a `version`; offer several ideas for a part as `alternatives`. For many similar changes or calculated notes and curves write a `script`; for a sound of your own begin with a ready-made one (sounds_find without a path, by mood or use) and change its boxes with patch_change, looking with patch_look at what each gives. `compare` measures the song beside a piece the user likes; `origins` keeps the makers and licences of its sounds. Real instruments need varied strength, breathing space and small timing differences (pattern_shape humanize). Give each instrument its own register, and place it near or far with level, EQ and a send to a shared reverb. The user can leave comments on parts of the song: song_read lists the open ones, comments_read shows the notes they are about. Do what they ask, answer with comment_write what you changed, and leave closing them to the user. You can also leave comments yourself, to ask or to point something out. Save with song_save; unsaved work is only kept as a recovery copy.
+Read the song with song_read before changing it. Check harmony with `harmony`, see a melody as a line with `tune_look`, and find faults with `check`. Try every new sound with `sound_try`: it says whether it is in tune and what a listener would notice, such as a wobble; with `beside`, a recording of the real instrument, also what would bring it closer. Set how loud and how near tracks are with `balance` instead of guessing faders, see with `covered` which track hides which, and with `sections_listen` how sections differ. Look closer with `listen`: it measures loudness and tone balance and returns a picture of the sound. Every change is one undoable step. Before larger changes keep a `version`; offer several ideas for a part as `alternatives`. For many similar changes or calculated notes and curves write a `script`; for a sound of your own begin with a ready-made one (sounds_find without a path, by mood or use) and change its boxes with patch_change, looking with patch_look at what each gives. `compare` measures the song beside a piece the user likes; `origins` keeps the makers and licences of its sounds. `models` adds trained networks, such as one that writes down a hummed tune. Real instruments need varied strength, breathing space and small timing differences (pattern_shape humanize). Give each instrument its own register, and place it near or far with level, EQ and a send to a shared reverb. The user can leave comments on parts of the song: song_read lists the open ones, comments_read shows the notes they are about. Do what they ask, answer with comment_write what you changed, and leave closing them to the user. You can also leave comments yourself, to ask or to point something out. Save with song_save; unsaved work is only kept as a recovery copy.
 Long work, such as an export: give any tool `background`: true and it answers at once with a job number for `jobs`, so other work can go on.
 Plugins may take a while to load. If one waits for the user, open its window with plugin_window and tell the user.";
 
@@ -1321,6 +1321,9 @@ pub struct SoundTry {
     /// With the effects of its track. Without, the instrument alone.
     #[serde(default)]
     pub effects: bool,
+    /// Play the notes (five across its range, unless given) softly, normally and hard, to see whether it answers and stays itself from low to high.
+    #[serde(default)]
+    pub react: bool,
     /// First listen to all its recordings and correct those that are out of tune or an octave off.
     #[serde(default)]
     pub tune: bool,
@@ -1681,6 +1684,87 @@ pub struct Extensions {
     pub remove: Option<String>,
 }
 
+/// A tune somewhere in a song.
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TuneAt {
+    /// Another open song. The same one unless given.
+    pub song: Option<SongId>,
+    /// Pattern that holds it.
+    pub pattern: Option<Which>,
+    /// Or the track that plays it.
+    pub track: Option<Which>,
+    /// Beats, if only a part is meant.
+    pub from: Option<f64>,
+    pub to: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct TuneLook {
+    pub song: SongId,
+    /// Pattern that holds the tune.
+    pub pattern: Option<Which>,
+    /// Or the track that plays it.
+    pub track: Option<Which>,
+    /// Beats, if only a part is meant.
+    pub from: Option<f64>,
+    pub to: Option<f64>,
+    /// Other tunes to put beside it, such as another theme that should differ, or an idea that should return.
+    #[serde(default)]
+    pub beside: Vec<TuneAt>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ModelFile {
+    /// Such as model.onnx.
+    pub name: String,
+    /// Where it lies, beginning with https://
+    pub url: String,
+    /// Its SHA-256, if its makers publish it. Another file is then refused.
+    #[serde(default)]
+    pub sum: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct Models {
+    /// Name of a model to fetch. One that Kanade knows needs nothing more.
+    pub install: Option<String>,
+    /// For a model Kanade does not know: its files, at least one .onnx.
+    #[serde(default)]
+    pub files: Vec<ModelFile>,
+    /// What it does, in one sentence.
+    pub about: Option<String>,
+    pub author: Option<String>,
+    /// The licence of the trained model itself, as its makers state it. Look it up, do not guess.
+    pub licence: Option<String>,
+    /// Page about it.
+    pub home: Option<String>,
+    /// Script (Luau) that feeds it. Also changes the script of one that is installed, together with `run`.
+    pub script: Option<String>,
+    /// Name of one to remove.
+    pub remove: Option<String>,
+    /// Name of an installed one to use, on `path` or on `song`.
+    pub run: Option<String>,
+    /// Sound file to work on (WAV, FLAC, MP3, OGG, M4A...).
+    pub path: Option<PathBuf>,
+    /// Song to work on, and to write notes into.
+    pub song: Option<SongId>,
+    /// Only these tracks of the song are heard.
+    #[serde(default)]
+    pub tracks: Vec<Which>,
+    /// Part of the file in seconds, or of the song in beats.
+    pub from: Option<f64>,
+    pub to: Option<f64>,
+    /// Values for its script, such as {"one": true}.
+    #[serde(default)]
+    pub args: serde_json::Map<String, serde_json::Value>,
+    /// Write the notes it finds on this track of `song`, as a new pattern.
+    pub into: Option<Which>,
+    /// Beat where that pattern begins. Where the part of the song began, or 0, unless given.
+    pub at: Option<f64>,
+    /// Move the beginnings of notes to multiples of this many beats, such as 0.25. As they were played, unless given.
+    pub grid: Option<f64>,
+}
+
 #[derive(Clone)]
 pub struct Server {
     studio: Arc<Studio>,
@@ -1728,7 +1812,7 @@ macro_rules! tools {
         }
     };
 }
-tools!(patch_look patch_change sound_keep extensions balance covered sections_listen songs_list song_create song_open song_save song_close song_read song_change track_add track_change pattern_write pattern_read pattern_shape clips_place clips_change effect_add effect_change layer_change collection collection_change collection_place collection_export version alternatives proposal origins scene_change scene_run section_order automation_set plugins_list plugin_params plugin_set plugin_window harmony playback record compose settings show comments_read comment_write listen sound_try compare check jobs export history midi_import midi_export sounds_find script);
+tools!(patch_look patch_change sound_keep extensions models balance covered sections_listen songs_list song_create song_open song_save song_close song_read song_change track_add track_change pattern_write pattern_read pattern_shape clips_place clips_change effect_add effect_change layer_change collection collection_change collection_place collection_export version alternatives proposal origins scene_change scene_run section_order automation_set plugins_list plugin_params plugin_set plugin_window harmony tune_look playback record compose settings show comments_read comment_write listen sound_try compare check jobs export history midi_import midi_export sounds_find script);
 
 impl Server {
     /// Does the tool only look?
@@ -2922,7 +3006,7 @@ impl Server {
                         if !x.args.is_empty() && !args.contains_key(&k) { return fail(format!("{} has no \"{k}\". It has: {}", x.name, x.args.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", "))) }
                         args.insert(k, v);
                     }
-                    s.run_script(by, a.song, &x.name, &x.text, &Given { args, seed: a.seed.unwrap_or(1), files: a.files })?
+                    s.run_script(by, a.song, &x.name, &x.text, &Given { args, seed: a.seed.unwrap_or(1), files: a.files, memory: None })?
                 }
             })
         })
@@ -3146,6 +3230,33 @@ impl Server {
         .await
     }
 
+    #[tool(description = "Look at a tune as a line: its range, where its highest note falls, how it moves, its phrases, and which figures return in it. With `beside`, how much other tunes are like it, in any key and at any speed. It measures and does not judge", annotations(read_only_hint = true))]
+    async fn tune_look(&self, Parameters(a): Parameters<TuneLook>, call: Call) -> Out {
+        self.run(call, move |s, _| {
+            let read = |x: &TuneAt, song: SongId| -> Result<(String, kanade_core::tune::Tune, bool)> {
+                finite(&[x.from, x.to])?;
+                let p = s.song(song)?.project();
+                if x.pattern.is_none() == x.track.is_none() { return fail("Give either the `pattern` or the `track` of each tune") }
+                let (mut notes, _) = notes_of(&p, &x.pattern)?;
+                let name = match &x.track {
+                    Some(w) => { let id = track(&p, w)?; notes.retain(|n| n.0 == id); p.track(id)?.name.clone() }
+                    None => pattern(&p, x.pattern.as_ref().unwrap()).and_then(|i| Ok(p.pattern(i)?.name.clone()))?,
+                };
+                let notes: Vec<Note> = notes.into_iter().map(|n| n.1).filter(|n| n.start >= x.from.unwrap_or(0.0) - 1e-6 && n.start < x.to.unwrap_or(f64::INFINITY)).collect();
+                let t = kanade_core::tune::Tune::of(&notes).ok_or_else(|| Error(format!("{name} has fewer than 3 notes there")))?;
+                Ok((name, t, p.key.is_some_and(|k| k.flats())))
+            };
+            let (name, mine, flats) = read(&TuneAt { song: None, pattern: a.pattern, track: a.track, from: a.from, to: a.to }, a.song)?;
+            let mut t = format!("{name}: {}", mine.words(flats));
+            for b in &a.beside {
+                let (other, its, _) = read(b, b.song.unwrap_or(a.song))?;
+                let _ = write!(t, "\nBeside {other}: {}", mine.alike(&its).words());
+            }
+            Ok(t.trim_end().to_owned().into())
+        })
+        .await
+    }
+
     #[tool(description = "Name the chords of the song or a pattern, guess the key, and point out clashes and notes outside the key", annotations(read_only_hint = true))]
     async fn harmony(&self, Parameters(a): Parameters<Harmony>, call: Call) -> Out {
         self.run(call, move |s, _| {
@@ -3359,8 +3470,8 @@ impl Server {
             });
             let x = s.settings.get();
             let all = |f: &[PathBuf]| if f.is_empty() { "none".into() } else { f.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join("; ") };
-            Ok(format!("output: {} (there are: {})\ninput: {} (there are: {})\nblock: {}\nprocessor cores for exports: {} of {}\nmemory: at most {} of {:.0} GB before heavy work waits, {:.1} in use\nkept sounds: {:.1} of {} GB\nsound folders: {}\nplugin folders besides the usual: {}\ntheme: {} (there are: {})\nfollow: {}\nrecent songs: {}\nrecordings are kept in {}",
-                x.output.as_deref().unwrap_or("system"), outs.join(", "), x.input.as_deref().unwrap_or("system"), ins.join(", "), x.block.map_or("system".into(), |b| b.to_string()), x.cores(), crate::cores::all(), x.memory_gb(), crate::cores::memory(), crate::cores::memory_used(), s.kept.size() as f64 / 1e9, x.kept_gb(), all(&x.folders), all(&x.plugin_folders), THEMES[x.theme.min(THEMES.len() - 1)], THEMES.join(", "), x.follow, all(&x.recent), s.recordings.display()).into())
+            Ok(format!("output: {} (there are: {})\ninput: {} (there are: {})\nblock: {}\nprocessor cores for exports: {} of {}\nmemory: at most {} of {:.0} GB before heavy work waits, {:.1} in use\nkept sounds: {:.1} of {} GB\nsound folders: {}\nplugin folders besides the usual: {}\ntheme: {} (there are: {})\nfollow: {}\nassistants may install models: {}\nrecent songs: {}\nrecordings are kept in {}",
+                x.output.as_deref().unwrap_or("system"), outs.join(", "), x.input.as_deref().unwrap_or("system"), ins.join(", "), x.block.map_or("system".into(), |b| b.to_string()), x.cores(), crate::cores::all(), x.memory_gb(), crate::cores::memory(), crate::cores::memory_used(), s.kept.size() as f64 / 1e9, x.kept_gb(), all(&x.folders), all(&x.plugin_folders), THEMES[x.theme.min(THEMES.len() - 1)], THEMES.join(", "), x.follow, !x.no_models, all(&x.recent), s.recordings.display()).into())
         })
         .await
     }
@@ -3529,7 +3640,7 @@ impl Server {
         .await
     }
 
-    #[tool(description = "Play single notes of an instrument, unheard, and say what a listener would notice: in tune and even or not, a plain tone or full of air, vibrato and wobble, how it begins and ends, dark or bright. Do this with every new sound, above all your own patches. Can also correct recordings that are out of tune, uneven or late, or describe a sound file")]
+    #[tool(description = "Play single notes of an instrument, unheard, and say what a listener would notice: in tune and even or not, a plain tone or full of air, vibrato and wobble, how it begins and ends, dark or bright. Do this with every new sound, above all your own patches. `react` shows whether it answers to soft and hard playing. Can also correct recordings that are out of tune, uneven or late, or describe a sound file")]
     async fn sound_try(&self, Parameters(a): Parameters<SoundTry>, call: Call) -> Out {
         self.run(call, move |s, by| {
             finite(&[a.seconds, a.from, a.to])?;
@@ -3546,6 +3657,7 @@ impl Server {
             let m = crate::timbre::Mend { tune: a.tune, even: a.even, prompt: a.prompt };
             if m != Default::default() { t = format!("Corrected: {}\n", s.mend(song, id, m, &by)?.join("; ")) }
             let keys = a.notes.iter().map(|n| theory::parse_note(n)).collect::<Result<Vec<_>>>()?;
+            if a.react { return Ok((t + s.reaction(song, id, &keys)?.words().trim_end()).into()) }
             let trial = crate::timbre::Trial { keys, seconds: a.seconds.unwrap_or(2.0), velocity: a.strength.unwrap_or(90), effects: a.effects };
             if let Some(f) = &a.beside {
                 let b = s.beside_recording(song, id, f, (a.from, a.to), &trial)?;
@@ -3802,6 +3914,82 @@ impl Server {
             for b in &s.broken { let _ = writeln!(t, "NOT USABLE {b}"); }
             let _ = write!(t, "They lie in {}", s.extensions.display());
             Ok(t.into())
+        })
+        .await
+    }
+
+    #[tool(description = "Neural networks as optional tools, such as one that hears the notes in a recording or a hummed tune and writes them into the song. Without anything, lists those Kanade knows and those installed. `install` one by name and `run` it on a sound file or a song; everything stays on this computer. Any other ONNX model can be added too: give `files` with their addresses, `licence`, `about` and a `script`. Its script calls kanade.sound(rate) for a buffer of 32-bit numbers and their count (or kanade.sound(rate, true) for left, right, count), kanade.run({ {shape = {1, n}, data = buffer} }) for a list of the same kind (`whole = true` for integers, a file name second if there are several), kanade.read(file) for a text beside it, kanade.give(name, rate, left, right) for sound it made, and returns a table: `notes`, a list of {start = , length = (seconds), pitch = , strength = (0 to 1)}, which can be written into a song, the rest is shown. Installing without a script first tells what goes in and out")]
+    async fn models(&self, Parameters(a): Parameters<Models>, call: Call) -> Out {
+        self.run(call, move |s, by| {
+            use crate::models::{File, Model};
+            finite(&[a.from, a.to, a.at, a.grid])?;
+            let mut t = String::new();
+            if let Some(n) = &a.remove { s.remove_model(n)?; let _ = writeln!(t, "Removed {n}"); }
+            if let Some(n) = &a.install {
+                let m = if a.files.is_empty() { s.model(n)? } else {
+                    let need = |x: &Option<String>, what: &str| x.clone().filter(|x| !x.trim().is_empty()).ok_or_else(|| Error(format!("Give `{what}` for a model that Kanade does not know")));
+                    Model { name: n.clone(), about: need(&a.about, "about")?, author: a.author.clone().unwrap_or_default(), licence: need(&a.licence, "licence")?, home: a.home.clone().unwrap_or_default(),
+                        files: a.files.iter().map(|f| File { name: f.name.clone(), url: f.url.clone(), sum: f.sum.clone(), size: 0 }).collect(), script: a.script.clone().unwrap_or_default(), installed: false, known: false }
+                };
+                let (m, inside) = s.install_model(m, by)?;
+                let _ = writeln!(t, "Installed {} ({:.1} MB, {}).\n{inside}", m.name, m.files.iter().map(|f| f.size).sum::<u64>() as f64 / 1e6, m.licence);
+                if m.script.trim().is_empty() { t += "It has no script yet. Give one with `run` and `script`\n" }
+            }
+            let Some(n) = &a.run else {
+                if a.install.is_none() && a.remove.is_none() || t.is_empty() {
+                    for m in s.models() {
+                        let _ = writeln!(t, "{} ({}{:.1} MB, by {}, {}): {}{}", m.name, if m.installed { "installed, " } else { "not installed, " }, m.files.iter().map(|f| f.size).sum::<u64>() as f64 / 1e6, if m.author.is_empty() { "?" } else { &m.author }, m.licence, m.about, if m.home.is_empty() { String::new() } else { format!(". {}", m.home) });
+                        for x in crate::script::Script::new(&m.name, &m.script, true).args { let _ = writeln!(t, "  {} = {}: {}", x.name, x.value, x.about); }
+                    }
+                }
+                return Ok(t.into());
+            };
+            if a.install.is_none() && let Some(text) = &a.script { s.set_model_script(n, text)? }
+            let (sound, rate, begin) = match (&a.path, a.song) {
+                (Some(f), _) => {
+                    let x = kanade_engine::Sample::read(f)?;
+                    let at = |v: f64| ((v.max(0.0) * x.rate as f64) as usize).min(x.len());
+                    let (i, j) = (at(a.from.unwrap_or(0.0)), a.to.map_or(x.len(), at));
+                    if j <= i { return fail("That part is empty") }
+                    ([x.left[i..j].to_vec(), x.right[i..j].to_vec()], x.rate, 0.0)
+                }
+                (None, Some(song)) => {
+                    let p = s.song(song)?.project();
+                    let range = part(&p, a.from, a.to)?;
+                    let only = a.tracks.iter().map(|w| track(&p, w)).collect::<Result<Vec<_>>>()?;
+                    let r = s.render(song, &Request { range, tail: 0.5, ..Default::default() }, |p| p.tracks.iter_mut().filter(|t| only.contains(&t.id)).for_each(|t| t.solo = true))?;
+                    (r.sound, r.rate, range.map_or(0.0, |r| r.0))
+                }
+                _ => return fail("Give a sound file with `path`, or a `song`"),
+            };
+            let seconds = sound[0].len() as f64 / rate as f64;
+            if seconds > 1200.0 { return fail("That is longer than 20 minutes. Give `from` and `to`") }
+            let found = s.run_model(n, sound, rate, &a.args)?;
+            let _ = writeln!(t, "{n} worked on {} s", num((seconds * 10.0).round() / 10.0));
+            if !found.notes.is_empty() {
+                if let (Some(w), Some(song)) = (&a.into, a.song) {
+                    let at = a.at.unwrap_or(begin);
+                    if at < 0.0 || a.grid.is_some_and(|g| g <= 0.0) { return fail("`at` must be 0 or more, and `grid` more than 0") }
+                    let (id, count) = s.write_heard(song, by, track(&s.song(song)?.project(), w)?, &found.notes, n, at, a.grid)?;
+                    let _ = writeln!(t, "Wrote {count} notes as pattern {id} at beat {}", num(at));
+                } else {
+                    let _ = writeln!(t, "{} notes (second, length, note, strength):", found.notes.len());
+                    for h in found.notes.iter().take(400) {
+                        let _ = write!(t, "{:.2} {:.2} {} {:.2}", h.start, h.length, kanade_core::theory::note_name(h.pitch.round() as u8, false), h.strength);
+                        if h.from != 0.0 { let _ = write!(t, " slides from {:+.1}", h.from); }
+                        if h.vibrato != 0.0 { let _ = write!(t, " vibrato {:.0}", h.vibrato); }
+                        t.push('\n');
+                    }
+                    if found.notes.len() > 400 { let _ = writeln!(t, "... and {} more", found.notes.len() - 400); }
+                }
+            } else if a.into.is_some() { t += "It found no notes\n" }
+            for (name, x, rate) in &found.sounds { let _ = writeln!(t, "Made {}", s.keep_made(n, name, x, *rate)?.display()); }
+            if !found.rest.is_empty() {
+                let mut x = serde_json::Value::Object(found.rest).to_string();
+                if x.len() > 20_000 { let cut = (0..=20_000).rev().find(|i| x.is_char_boundary(*i)).unwrap_or(0); x.truncate(cut); x += "... (cut off)" }
+                t += &x;
+            }
+            Ok(t.trim_end().to_owned().into())
         })
         .await
     }

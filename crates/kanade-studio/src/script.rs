@@ -12,6 +12,8 @@ use mlua::{Lua, LuaOptions, MultiValue, StdLib, Table, Value as Lv, VmState};
 use serde_json::{Map, Value};
 
 use crate::jobs::{self, Reply};
+use crate::models::{Block, Runner, resample};
+use kanade_engine::render::Stereo;
 use crate::tools::Server;
 use crate::{Studio, drafts};
 
@@ -21,7 +23,7 @@ const MEMORY: usize = 256 << 20;
 const MOST_TEXT: usize = 200_000;
 
 /// Tools that read or write files, or change what is outside the song.
-const FILES: [&str; 12] = ["song_open", "song_save", "export", "midi_import", "midi_export", "collection_change", "collection_export", "collection_place", "sound_keep", "extensions", "record", "settings"];
+const FILES: [&str; 13] = ["models", "song_open", "song_save", "export", "midi_import", "midi_export", "collection_change", "collection_export", "collection_place", "sound_keep", "extensions", "record", "settings"];
 /// Tools that mean the song itself and not the copy a script works on.
 const ITSELF: [&str; 11] = ["song_save", "song_close", "version", "playback", "history", "record", "proposal", "show", "plugin_window", "jobs", "comment_write"];
 
@@ -77,6 +79,8 @@ pub struct Given {
     pub seed: u64,
     /// It may read and write files.
     pub files: bool,
+    /// Bytes it may use. As usual when `None`.
+    pub memory: Option<usize>,
 }
 
 impl Studio {
@@ -152,7 +156,7 @@ impl Studio {
     pub fn reshape(&self, name: &str, value: &Value) -> Result<Value> {
         let s = self.script(name)?;
         let args = match value { Value::Object(o) => o.clone(), v => Map::from_iter([("value".to_owned(), v.clone())]) };
-        run(name, &s.text, &Given { args, seed: 1, files: false }, &Rc::default(), |lua, kanade| sharing(lua, kanade, self.scripts()))
+        run(name, &s.text, &Given { args, seed: 1, files: false, memory: None }, &Rc::default(), |lua, kanade| sharing(lua, kanade, self.scripts()))
     }
 }
 
@@ -201,7 +205,7 @@ fn run(name: &str, text: &str, given: &Given, said: &Rc<RefCell<String>>, more: 
     if text.len() > MOST_TEXT { return fail("The script is too long") }
     let go = || -> mlua::Result<Value> {
         let lua = Lua::new_with(StdLib::TABLE | StdLib::STRING | StdLib::MATH | StdLib::BIT | StdLib::UTF8 | StdLib::COROUTINE | StdLib::BUFFER | StdLib::VECTOR, LuaOptions::default())?;
-        lua.set_memory_limit(MEMORY)?;
+        lua.set_memory_limit(given.memory.unwrap_or(MEMORY))?;
         lua.set_app_data(Clock(Cell::new(Instant::now())));
         let g = lua.globals();
         for gone in ["require", "loadstring", "collectgarbage", "getfenv", "setfenv"] { g.set(gone, Lv::Nil)? }
@@ -253,6 +257,68 @@ fn run(name: &str, text: &str, given: &Given, said: &Rc<RefCell<String>>, more: 
         json(&v, 0)
     };
     go().map_err(|e| trouble(&e))
+}
+
+/// Runs the script that belongs to a model. It gets the sound and the model, and nothing else. Returns what it returns, and
+/// the sounds it has made.
+#[allow(clippy::type_complexity)]
+pub(crate) fn with_model(name: &str, text: &str, args: Map<String, Value>, sound: Stereo, rate: u32, runner: Runner) -> Result<(Value, Vec<(String, Stereo, u32)>)> {
+    let said = Rc::new(RefCell::new(String::new()));
+    let made = Rc::new(RefCell::new(vec![]));
+    let given = Given { args, memory: Some(1 << 30), ..Default::default() };
+    let words = |e: Error| mlua::Error::runtime(e.0);
+    // What the model or the sound takes does not count as the script's own calculating.
+    let fresh = |lua: &Lua| if let Some(c) = lua.app_data_ref::<Clock>() { c.0.set(Instant::now()) };
+    let floats = |b: &mlua::Buffer| b.to_vec().chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect::<Vec<f32>>();
+    let bytes = |x: &[f32]| x.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+    let (runner, sound) = (Rc::new(runner), Rc::new(sound));
+    let made_ = made.clone();
+    let value = run(name, text, &given, &said, move |lua, kanade| {
+        // The sound at a rate: one channel, or left and right with `true`. Returns buffers of 32-bit numbers and how many they hold.
+        let s = sound.clone();
+        kanade.set("sound", lua.create_function(move |lua, (to, both): (u32, Option<bool>)| {
+            if !(1000..=192_000).contains(&to) { return Err(mlua::Error::runtime("kanade.sound(rate) wants 1000 to 192000 samples a second")) }
+            let mut l = if both == Some(true) { vec![resample(&s[0], rate, to), resample(&s[1], rate, to)] } else { vec![resample(&s[0].iter().zip(&s[1]).map(|(a, b)| (a + b) * 0.5).collect::<Vec<_>>(), rate, to)] };
+            let n = l[0].len();
+            let mut out = MultiValue::new();
+            for x in l.drain(..) { out.push_back(Lv::Buffer(lua.create_buffer(bytes(&x))?)); }
+            out.push_back(Lv::Number(n as f64));
+            fresh(lua);
+            Ok(out)
+        })?)?;
+        let r = runner.clone();
+        kanade.set("run", lua.create_function(move |lua, (l, file): (Table, Option<String>)| {
+            if !jobs::go_on() { return Err(mlua::Error::runtime("Stopped")) }
+            let blocks = l.sequence_values::<Table>().map(|t| {
+                let t = t?;
+                Ok(Block { shape: t.get::<Table>("shape")?.sequence_values::<usize>().collect::<mlua::Result<_>>()?, data: floats(&t.get::<mlua::Buffer>("data")?), whole: t.get::<Option<bool>>("whole")?.unwrap_or(false) })
+            }).collect::<mlua::Result<Vec<_>>>()?;
+            let out = lua.create_table()?;
+            for b in r.run(file.as_deref(), blocks).map_err(words)? {
+                let t = lua.create_table()?;
+                t.set("shape", b.shape)?;
+                t.set("data", lua.create_buffer(bytes(&b.data))?)?;
+                out.push(t)?;
+            }
+            fresh(lua);
+            Ok(out)
+        })?)?;
+        let r = runner.clone();
+        kanade.set("read", lua.create_function(move |lua, file: String| {
+            if file.contains(['/', '\\', ':']) || file.starts_with('.') { return Err(mlua::Error::runtime("kanade.read wants the name of a file of this model")) }
+            lua.create_string(std::fs::read(r.dir.join(&file)).map_err(|_| mlua::Error::runtime(format!("The model has no file \"{file}\"")))?)
+        })?)?;
+        kanade.set("give", lua.create_function(move |_, (name, rate, left, right): (String, u32, mlua::Buffer, Option<mlua::Buffer>)| {
+            let left = floats(&left);
+            let right = right.map_or_else(|| left.clone(), |b| floats(&b));
+            if left.len() != right.len() || !(1000..=192_000).contains(&rate) || left.iter().chain(&right).any(|x| !x.is_finite()) { return Err(mlua::Error::runtime("kanade.give(name, rate, left, right) wants a usual rate, two equally long sides and finite numbers")) }
+            made_.borrow_mut().push((name, [left, right], rate));
+            Ok(())
+        })?)?;
+        Ok(())
+    })?;
+    let made = made.borrow_mut().drain(..).collect();
+    Ok((value, made))
 }
 
 fn json(v: &Lv, deep: usize) -> mlua::Result<Value> {

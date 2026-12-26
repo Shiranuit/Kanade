@@ -15,6 +15,7 @@
 - [Notes as text](notation.md): the short way to write melodies, chords and drums
 - [Scripts](scripts.md): changing songs with Luau, and sounds of your own
 - [Extensions](extensions.md): new sound maths in WebAssembly
+- [Models](models.md): trained networks as extra tools, such as one that writes down a hummed tune
 
 **About the project**
 

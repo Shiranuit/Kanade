@@ -13,7 +13,9 @@ pub mod kept;
 pub mod live;
 pub mod mapping;
 pub mod mix;
+pub mod models;
 pub mod origins;
+pub mod react;
 pub mod ready;
 pub mod script;
 pub mod shape;
@@ -58,6 +60,8 @@ pub struct Studio {
     /// Where the user keeps sounds and extensions for all songs.
     pub own_sounds: PathBuf,
     pub extensions: PathBuf,
+    /// Neural networks, one folder each.
+    pub models: PathBuf,
     sounds: Mutex<Option<Arc<Vec<ready::Ready>>>>,
     /// Extensions that could not be read.
     pub broken: Vec<String>,
@@ -106,7 +110,7 @@ pub fn home() -> PathBuf {
 impl Studio {
     pub fn new(home: &Path) -> Arc<Self> {
         let settings = Arc::new(Shelf::open(home.join("settings.json")));
-        let studio = Arc::new(Self { workspace: Workspace::new(home.join("samples")), cores: cores::Cores::new(settings.clone()), jobs: Default::default(), kept: Arc::new(kept::Kept::new(home.join("kept"), settings.clone())), settings, view: Mutex::default(), recordings: home.join("recordings"), live: Mutex::default(), origins: home.join("origins.json"), scripts: home.join("scripts"), recovery: home.join("recovery"), own_sounds: home.join("sounds"), extensions: home.join("extensions"), sounds: Mutex::default(), broken: ready::prepare(&home.join("extensions")), copied: Mutex::default(), facts: Mutex::default(), drafts: Mutex::default(), measured: Mutex::default() });
+        let studio = Arc::new(Self { workspace: Workspace::new(home.join("samples")), cores: cores::Cores::new(settings.clone()), jobs: Default::default(), kept: Arc::new(kept::Kept::new(home.join("kept"), settings.clone())), settings, view: Mutex::default(), recordings: home.join("recordings"), live: Mutex::default(), origins: home.join("origins.json"), scripts: home.join("scripts"), recovery: home.join("recovery"), own_sounds: home.join("sounds"), extensions: home.join("extensions"), models: home.join("models"), sounds: Mutex::default(), broken: ready::prepare(&home.join("extensions")), copied: Mutex::default(), facts: Mutex::default(), drafts: Mutex::default(), measured: Mutex::default() });
         let weak = Arc::downgrade(&studio);
         std::thread::spawn(move || {
             let (mut seen, mut failed) = Default::default();

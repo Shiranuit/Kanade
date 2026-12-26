@@ -190,6 +190,19 @@ pub fn strike(app: &mut App, s: &Shown, ids: &[Id]) {
     }, |_, _| ());
 }
 
+/// Turns a recording into notes on a new track. The model that hears them is fetched the first time.
+fn write_down(app: &mut App, s: &Shown, id: Id, one: bool) {
+    let Ok(m) = app.studio.model("basic-pitch").map_err(|e| app.toast(e.0, true)) else { return };
+    let song = s.id;
+    let go = move |app: &mut App| {
+        let studio = app.studio.clone();
+        app.work("Writing down the notes", move || studio.write_down(song, &Author::User, id, one), |app, n| app.toast(format!("Wrote down {n} notes on a new track"), false));
+    };
+    if m.installed { return go(app) }
+    app.toast(format!("Fetching {} first ({:.1} MB, by {})", m.name, m.files.iter().map(|f| f.size).sum::<u64>() as f64 / 1e6, m.author), false);
+    crate::dialogs::fetch(app, m, go);
+}
+
 /// Plays recordings from their end, or from their beginning again. The same stretch of sound stays in place.
 pub fn turn(app: &mut App, s: &Shown, ids: &[Id]) {
     app.edit(s, "Play a recording backwards", |p| {
@@ -853,6 +866,9 @@ fn menu(app: &mut App, ui: &mut Ui, s: &Shown, clip: Option<Id>, beat: f64, trac
             if ui.button("Change its sound and effects").clicked() { open_clip(app, s, id); ui.close(); }
             if ui.button(if *reverse { "Play it forwards" } else { "Play it backwards" }).clicked() { turn(app, s, &ids.iter().copied().collect::<Vec<_>>()); ui.close(); }
             if ui.button("Loudest moment on the beat").on_hover_text("Moves it a little, so that its strongest moment falls on the nearest beat").clicked() { strike(app, s, &ids.iter().copied().collect::<Vec<_>>()); ui.close(); }
+            ui.menu_button("Write down its notes", |ui| for (name, about, one) in [("One voice", "A voice, a flute, a hummed tune: one note at a time", true), ("Several notes at once", "A piano, a guitar, a small group", false)] {
+                if ui.button(name).on_hover_text(about).clicked() { write_down(app, s, id, one); ui.close(); }
+            });
         }
     }
     if c.start < near && c.end() > near && ui.add(Button::new("Cut here").shortcut_text("C")).on_hover_text("Or point at the place and press C").clicked() { cut(app, s, &[id], near); ui.close(); }

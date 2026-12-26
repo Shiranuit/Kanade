@@ -1142,6 +1142,10 @@ impl App {
                     "origins" => self.origins.open = true,
                     "balance" => crate::weigh::balance(self, &s),
                     "sections" => crate::weigh::scenes(self, &s),
+                    "hides" => { crate::weigh::balance(self, &s); crate::weigh::cover(self, &s) }
+                    "models" => (self.dialogs.settings, self.dialogs.group) = (true, 5),
+                    "compare" => if let Ok(f) = std::env::var("KANADE_BESIDE") { let t = self.view(&s).track; crate::ear::listen(self, &s, t); crate::ear::compare(self, &s, t, f.into()) },
+                    "react" => { let t = self.view(&s).track; crate::ear::listen(self, &s, t); crate::ear::react(self, &s, t) }
                     "ear" => { let t = self.view(&s).track; crate::ear::listen(self, &s, t) }
                     "beside" => { self.beside.open = true; if let Ok(f) = std::env::var("KANADE_BESIDE") { crate::beside::compare(self, &s, f.into()) } }
                     "check" => crate::helper::check(self, &s),

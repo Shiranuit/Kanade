@@ -17,6 +17,8 @@ use crate::look::*;
 pub struct Helper {
     row: Vec<Chord>,
     mood: usize,
+    /// The pattern that is put beside the tune.
+    beside: Option<Id>,
     style: usize,
     /// Voices far apart, as in an orchestra.
     open: bool,
@@ -210,6 +212,24 @@ pub fn show(app: &mut App, ui: &mut Ui, r: Rect, s: &Shown) {
                 v.tab = Some(Tab::Roll);
                 v.roll.left = (a.beat - bar).max(0.0);
                 v.roll.chosen = a.notes.iter().filter(|n| n.0 == mine).map(|n| n.1).collect();
+            }
+        }
+        // --- the notes as a line
+        let Some(tune) = kanade_core::tune::Tune::of(&q.notes) else { return };
+        title(ui, "YOUR TUNE");
+        let small = |ui: &mut Ui, text: &str| { ui.add(Label::new(RichText::new(text).color(th().dim).size(12.0)).wrap()); };
+        for l in tune.words(flats).lines() { small(ui, &(l[..1].to_uppercase() + &l[1..])) }
+        let others: Vec<_> = s.p.patterns.iter().filter(|x| x.id != q.id).collect();
+        if others.is_empty() { return }
+        let beside = app.helper.beside.and_then(|b| others.iter().find(|x| x.id == b));
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Beside").size(12.0));
+            ComboBox::from_id_salt("tune beside").width(ui.available_width() - 12.0).truncate().selected_text(beside.map_or("another tune", |x| x.name.as_str())).show_ui(ui, |ui| for x in &others { ui.selectable_value(&mut app.helper.beside, Some(x.id), &x.name); })
+        }).response.on_hover_text("Do two themes really differ? Does an idea return? In any key, at any speed");
+        if let Some(x) = beside {
+            match kanade_core::tune::Tune::of(&x.notes) {
+                Some(b) => for l in tune.alike(&b).words().lines() { small(ui, &(l[..1].to_uppercase() + &l[1..])) },
+                None => small(ui, "That one has too few notes."),
             }
         }
         ui.add_space(16.0);

@@ -19,6 +19,7 @@ pub mod choice;
 pub mod recipe;
 pub mod session;
 pub mod theory;
+pub mod tune;
 pub mod workspace;
 
 pub use bend::{Bend, Curve, GAP, before};

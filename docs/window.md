@@ -19,10 +19,11 @@ All of these are in the *File* menu:
 - **Balance the tracks** listens to each track alone. Pull tracks to where you want them: louder or softer, nearer or further away. Kanade sets volume and echo. **What hides what?** shows how much of each track disappears under the others, and where.
 - **Section by section** shows how the song moves, so you can see whether the climax really is one.
 - **Check the song** (F9) lists faults and leads you to them.
+- **Your tune**, in the *Helper*, describes the melody in the piano roll as a line: its range, its highest moment, how it moves and what returns in it. Beside another one it says whether the two really differ, in any key.
 - **Compare with another piece** puts loudness, width and tone beside a recording you like. It only measures, and copies nothing.
 - **Where the sounds come from** lists makers and licences, and writes the credits.
 
-The *Sound* panel can also listen to a single instrument and say what a listener would notice: out of tune, uneven, late, wavering. *Compare...* puts it beside a recording of the real instrument and says what would bring it closer. *Tune*, *Even out* and *Speak at once* put recordings right.
+The *Sound* panel can also listen to a single instrument and say what a listener would notice: out of tune, uneven, late, wavering. *Soft and hard* shows whether it answers to how it is played, and stays itself from low to high. *Compare...* puts it beside a recording of the real instrument and says what would bring it closer. *Tune*, *Even out* and *Speak at once* put recordings right.
 
 Built-in effects: EQ, compressor, limiter, reverb, delay, saturator, chorus and stereo width.
 

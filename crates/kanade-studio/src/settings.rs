@@ -33,13 +33,15 @@ pub struct Settings {
     pub memory: Option<u32>,
     /// Space on disk in GB for kept sounds.
     pub kept: Option<u32>,
+    /// Assistants may not fetch models from the internet. Only the user changes this.
+    pub no_models: bool,
     /// How the parts of the window are arranged.
     pub layout: Option<serde_json::Value>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: 0, folders: vec![], plugin_folders: vec![], follow: true, recent: vec![], collection: None, output: None, input: None, block: None, cores: None, memory: None, kept: None, layout: None }
+        Self { theme: 0, folders: vec![], plugin_folders: vec![], follow: true, recent: vec![], collection: None, output: None, input: None, block: None, cores: None, memory: None, kept: None, no_models: false, layout: None }
     }
 }
 

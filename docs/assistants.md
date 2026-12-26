@@ -47,9 +47,10 @@ Assistants learn the details by themselves. This list shows what is possible.
 | Tracks | `track_add` `track_change` `layer_change` |
 | Notes | `pattern_write` `pattern_read` `pattern_shape` `midi_import` `midi_export` |
 | Placing | `clips_place` `clips_change` `automation_set` `section_order` |
-| Composing | `compose` `harmony` |
+| Composing | `compose` `harmony` `tune_look` |
 | Sounds | `sounds_find` `sound_try` `sound_keep` `origins` `plugins_list` `plugin_params` `plugin_set` `plugin_window` |
 | Building sounds | `patch_look` `patch_change` `extensions` |
+| Trained networks, such as one that hears notes | [`models`](models.md) |
 | Mixing | `effect_add` `effect_change` `balance` |
 | Listening | `listen` `check` `compare` `sections_listen` `covered` `playback` `record` |
 | Ideas | `version` `alternatives` `proposal` |

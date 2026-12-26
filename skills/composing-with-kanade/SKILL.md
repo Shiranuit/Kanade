@@ -23,6 +23,9 @@ measurement, and no model that listens, can say that something is beautiful.
 
 - Long notes on what matters, short ones on the way there. One highest point, reached once.
 - State an idea, repeat it, change its end. Two themes should differ in direction, rhythm and register, not only in notes.
+- `tune_look` shows a tune as a line: range, the place of its highest note, steps and leaps, phrases, and which figures
+  return. Put another theme beside it: two themes meant to differ should be no more alike than by chance in steps and
+  rhythm, and lie in different registers. The limits come from tunes made by chance in one scale, not from listeners.
 - In pop songs, those that stick had a familiar overall outline with unusual steps in between [1]. With three such features
   a program told sticky tunes from others in 62.5 % of cases, where guessing gives 50 %: a hint, not a recipe. It was not
   tested on instrumental music.
@@ -46,7 +49,9 @@ Two of them, a whole tone apart, make an octave: miyako-bushi on D and on A give
 - Sung lines go mostly by step; instruments may leap by octaves without leaving their pole [2].
 - Fifths, single notes and drones suit it better than full chords. Rich harmony makes it film music, which may be wanted.
 - Slides, slow vibrato that begins late, and silence carry as much as the scale does.
-- Never copy a tune the user likes: measure its balance with `compare`, nothing more.
+- Never copy a tune the user likes: measure its balance with `compare`, nothing more. The model `beat-this` finds its tempo
+  and bars, and `demucs` takes its drums and bass apart. `models` fetches them (86 and 304 MB).
+- When the user hums or plays an idea of their own, `models` with `basic-pitch` writes it down with its slides.
 
 ## A string section
 
@@ -79,6 +84,9 @@ So spend effort in that order:
 Work with a recording: `sound_try` with `beside` plays the same note and lists what differs, the most audible first, with the
 box to change. Change one thing, listen again, and test soft and strong, low and high notes. When a listener is asked, play
 versions without names, in changing order, more than once: single verdicts scatter widely.
+
+- `sound_try` with `react` plays it softly and hard, from low to high. Most played instruments get louder and brighter
+  together; organs, harpsichords and many synths do not, and need not.
 
 ## Sources
 

@@ -37,6 +37,10 @@ pub struct Dialogs {
     /// Which group of them is shown.
     pub group: usize,
     devices: Option<(Vec<String>, Vec<String>)>,
+    /// The models that are known or installed. Asked for when the page opens.
+    models: Option<Vec<kanade_studio::models::Model>>,
+    /// Those that are on their way.
+    fetching: Vec<String>,
     pub rename: Option<Rename>,
     pub closing: Option<SongId>,
     pub recover: Vec<PathBuf>,
@@ -119,12 +123,13 @@ pub fn show(app: &mut App, ui: &mut Ui, s: Option<&Shown>) {
 }
 
 /// The groups of the settings, each with its name and what it is about.
-const GROUPS: [(&str, &str); 6] = [
+const GROUPS: [(&str, &str); 7] = [
     ("Sound", "Where you hear Kanade, and what it records from"),
     ("Performance", "How much of the computer Kanade may use"),
     ("Look", "Colours and movement"),
     ("Folders", "Where Kanade finds sounds and plugins"),
     ("Assistants", "Let an AI assistant work in Kanade with you"),
+    ("Models", "Trained networks that others have made, as extra tools. They run on this computer only"),
     ("Keys", "The most useful keys and mouse moves"),
 ];
 
@@ -168,6 +173,7 @@ fn settings(app: &mut App, ui: &Ui) {
                     }
                     3 => folders_page(app, ui, &mut x),
                     4 => assistants_page(app, ui),
+                    5 => models_page(app, ui, &mut x),
                     _ => keys_page(ui),
                 });
             });
@@ -180,7 +186,8 @@ fn settings(app: &mut App, ui: &Ui) {
         app.settings = x;
         app.save_settings();
     }
-    if done { (app.dialogs.settings, app.dialogs.devices) = (false, None) }
+    if app.dialogs.group != 5 { app.dialogs.models = None }
+    if done { (app.dialogs.settings, app.dialogs.devices, app.dialogs.models) = (false, None, None) }
 }
 
 type Prefs = kanade_studio::settings::Settings;
@@ -272,6 +279,42 @@ fn assistants_page(app: &mut App, ui: &mut Ui) {
     });
     line(ui, "Claude Code", "Run this once in a terminal. Assistants then see the same songs as this window, and every change they make can be undone.", format!("claude mcp add --scope user kanade -- \"{exe}\" mcp"));
     line(ui, "Other assistants", "For any program that speaks MCP: the command that connects it, and its argument", format!("\"{exe}\" mcp"));
+}
+
+fn models_page(app: &mut App, ui: &mut Ui, x: &mut Prefs) {
+    let list = app.dialogs.models.get_or_insert_with(|| app.studio.models()).clone();
+    for m in list {
+        let size = m.files.iter().map(|f| f.size).sum::<u64>() as f64 / 1e6;
+        setting(ui, &m.name, &format!("{size:.1} MB, by {}, licence {}", if m.author.is_empty() { "?" } else { &m.author }, m.licence), |ui| {
+            ui.add(Label::new(&m.about).wrap());
+            ui.horizontal(|ui| {
+                let busy = app.dialogs.fetching.contains(&m.name);
+                if m.installed {
+                    if ui.button("Remove").on_hover_text("Deletes its files from this computer").clicked() {
+                        if let Err(e) = app.studio.remove_model(&m.name) { app.toast(e.0, true) }
+                        app.dialogs.models = None;
+                    }
+                } else if ui.add_enabled(!busy, Button::new(if busy { "Fetching..." } else { "Install" })).on_hover_text("Fetches it from its makers").clicked() { fetch(app, m.clone(), |_| ()) }
+                if m.home.starts_with("https://") { ui.hyperlink_to("About it", &m.home); }
+            });
+        });
+    }
+    let mut may = !x.no_models;
+    setting(ui, "Assistants", "Models are data and cannot start programs. Every one that an assistant installs is listed here.", |ui| if ui.checkbox(&mut may, "Assistants may install models").changed() { x.no_models = !may });
+}
+
+/// Installs a model, and then does something with it.
+pub fn fetch(app: &mut App, m: kanade_studio::models::Model, then: impl FnOnce(&mut App) + Send + 'static) {
+    let (studio, name) = (app.studio.clone(), m.name.clone());
+    app.dialogs.fetching.push(name.clone());
+    app.work(&format!("Fetching {name}"), move || Ok(studio.install_model(m, &kanade_core::Author::User).map(|_| ())), move |app, done| {
+        app.dialogs.fetching.retain(|n| *n != name);
+        app.dialogs.models = None;
+        match done {
+            Ok(()) => then(app),
+            Err(e) => app.toast(e.0, true),
+        }
+    });
 }
 
 fn keys_page(ui: &mut Ui) {

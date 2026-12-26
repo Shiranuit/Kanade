@@ -46,7 +46,6 @@ pub fn balance(app: &mut App, s: &Shown) {
 }
 
 pub fn cover(app: &mut App, s: &Shown) {
-    if app.weigh.busy { return }
     app.weigh.busy = true;
     let (studio, id, revision) = (app.studio.clone(), s.id, s.song.lock().revision());
     app.work("Looking for hidden tracks", move || Ok(studio.covered(id, None)), move |app, r| {

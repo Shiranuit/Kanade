@@ -19,12 +19,14 @@ pub struct Ear {
     corrected: Vec<String>,
     /// The instrument beside a recording that was chosen.
     beside: Option<(String, Beside)>,
+    /// How it answers to soft and hard playing, from low to high.
+    reaction: Option<kanade_studio::react::Reaction>,
 }
 
 /// Opens the window and listens to a track's instrument.
 pub fn listen(app: &mut App, s: &Shown, track: Id) {
     let e = &mut app.ear;
-    if e.track != Some((s.id, track)) { (e.found, e.corrected, e.beside) = (None, vec![], None) }
+    if e.track != Some((s.id, track)) { (e.found, e.corrected, e.beside, e.reaction) = (None, vec![], None, None) }
     (e.open, e.track) = (true, Some((s.id, track)));
     if e.busy { return }
     e.busy = true;
@@ -50,6 +52,50 @@ pub fn compare(app: &mut App, s: &Shown, track: Id, file: std::path::PathBuf) {
             Err(e) => app.toast(e.0, true),
         }
     });
+}
+
+/// Plays notes softly and hard, from low to high.
+pub fn react(app: &mut App, s: &Shown, track: Id) {
+    app.ear.busy = true;
+    let (studio, id) = (app.studio.clone(), s.id);
+    app.work("Trying soft and hard notes", move || Ok(studio.reaction(id, track, &[])), move |app, r| {
+        app.ear.busy = false;
+        match r {
+            Ok(r) => app.ear.reaction = Some(r),
+            Err(e) => app.toast(e.0, true),
+        }
+    });
+}
+
+/// A row for each key. The bars show loudness, and the words beside them how bright it is.
+fn answers(ui: &mut Ui, r: &kanade_studio::react::Reaction) {
+    let t = th();
+    let level = |f: fn(f32, f32) -> f32, from: f32| r.rows.iter().flat_map(|r| r.1).flatten().fold(from, |a, c| f(a, c.level));
+    let (low, high) = (level(f32::min, f32::INFINITY).min(level(f32::max, f32::NEG_INFINITY) - 12.0), level(f32::max, f32::NEG_INFINITY));
+    Grid::new("answers").num_columns(4).min_col_width(60.0).spacing(vec2(14.0, 4.0)).show(ui, |ui| {
+        ui.label("");
+        for x in ["Soft", "Normal", "Hard"] { ui.label(RichText::new(x).size(11.5).color(t.dim)); }
+        ui.end_row();
+        for (k, l) in r.rows.iter().rev() {
+            ui.label(RichText::new(kanade_core::theory::note_name(*k, false)).size(12.0));
+            for c in l {
+                let (b, q) = ui.allocate_exact_size(vec2(112.0, 16.0), Sense::hover());
+                let bar = Rect::from_min_size(b.left_center() - vec2(0.0, 4.0), vec2(62.0, 8.0));
+                ui.painter().rect_filled(bar, 2.0, t.line);
+                let Some(c) = c else { label(ui.painter(), "silent", bar.right_center() + vec2(6.0, 0.0), Align2::LEFT_CENTER, 11.0, false, t.faint, 44.0); continue };
+                let share = 0.06 + 0.94 * (c.level - low) / (high - low);
+                ui.painter().rect_filled(Rect::from_min_size(bar.min, vec2(bar.width() * share.clamp(0.0, 1.0), bar.height())), 2.0, t.accent);
+                label(ui.painter(), format!("{:.1}x", c.bright), bar.right_center() + vec2(6.0, 0.0), Align2::LEFT_CENTER, 11.0, false, t.dim, 44.0);
+                q.on_hover_text(format!("Loudness {:.0} dB. The middle of its sound lies {:.1} times higher than the note: more is brighter. There after {:.0} ms", c.level, c.bright, c.attack * 1000.0));
+            }
+            ui.end_row();
+        }
+    });
+    ui.add_space(4.0);
+    for (what, todo) in r.remarks() {
+        ui.add(Label::new(RichText::new(what).color(t.text)).wrap());
+        if !todo.is_empty() { ui.add(Label::new(RichText::new(format!("Try: {}", todo.replace('`', ""))).color(t.dim).size(12.0)).wrap()); }
+    }
 }
 
 /// The overtones of both, side by side: how strong each is.
@@ -129,9 +175,14 @@ pub fn window(app: &mut App, ctx: &Context, s: &Shown) {
             if l.is_empty() { ui.label("No difference stands out."); }
             ScrollArea::vertical().max_height(230.0).show(ui, |ui| for (what, todo) in &l {
                 ui.add(Label::new(RichText::new(what).color(th().text)).wrap());
-                ui.add(Label::new(RichText::new(format!("Try: {todo}")).color(th().dim).size(12.0)).wrap());
+                ui.add(Label::new(RichText::new(format!("Try: {}", todo.replace('`', ""))).color(th().dim).size(12.0)).wrap());
                 ui.add_space(4.0);
             });
+        }
+        if let Some(r) = &e.reaction {
+            ui.separator();
+            ui.label(RichText::new("Soft and hard, low and high").strong());
+            answers(ui, r);
         }
         for l in &e.corrected { ui.label(RichText::new(l).color(th().dim).size(12.0)); }
         ui.separator();
@@ -146,6 +197,8 @@ pub fn window(app: &mut App, ctx: &Context, s: &Shown) {
                     if let Some(s) = app.shown().filter(|s| s.id == song) { compare(app, &s, id, f) }
                 });
             }
+            let drums = t.instrument().is_none_or(|i| i.is_drums());
+            if !drums && ui.button("Soft and hard").on_hover_text("Plays five notes softly, normally and hard, to see whether it answers, and stays itself from low to high").clicked() { react(app, s, t.id) }
             if recordings {
                 ui.separator();
                 if ui.button("Tune").on_hover_text("Correct recordings that are out of tune or an octave off").clicked() { do_it = Some(Mend { tune: true, ..Default::default() }) }
