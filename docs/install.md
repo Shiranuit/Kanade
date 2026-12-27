@@ -5,9 +5,8 @@ Files for every system are attached to the [releases](https://github.com/Shiranu
 | | Windows | Linux | macOS |
 |---|---|---|---|
 | File | `kanade-…-windows-x64.zip` | `kanade-…-linux-x64.tar.gz` | `kanade-…-macos-arm64.zip` |
-| Plugins (VST3, VST2, FL Studio) | yes | not yet | not yet |
-| WAV, FLAC, OGG | yes | yes | yes |
-| MP3, M4A | yes | not yet | not yet |
+
+[What works where](../README.md#what-works-where) shows what each system can do.
 
 **Windows.** Keep `kanade-plugin.exe` beside `kanade.exe`: plugins run in it. The files are not signed, so Windows may warn at the first start. Choose *More info*, then *Run anyway*.
 

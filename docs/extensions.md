@@ -24,7 +24,7 @@ By itself an extension can do nothing outside of itself: no files, no network, n
 
 What you allow counts for this very program. If it is replaced by another one, even with the same name, you are asked again, and it does not get your keys.
 
-**Keys and passwords** that an extension needs are kept by Windows, in its Credential Manager, not in a file. Only that extension gets them: assistants see that there is one, not what it is.
+**Keys and passwords** that an extension needs are kept by Windows, in its Credential Manager, not in a file. On Linux and macOS, Kanade forgets them when it closes. Only that extension gets them: assistants see that there is one, not what it is.
 
 One that calculates for too long, or fails, is stopped. The song and the window go on.
 

@@ -35,7 +35,9 @@ mod real {
             use std::os::windows::process::CommandExt;
             let _ = std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", f.display())).spawn();
         }
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        let _ = std::process::Command::new("open").arg("-R").arg(f).spawn();
+        #[cfg(not(any(windows, target_os = "macos")))]
         let _ = std::process::Command::new("xdg-open").arg(f.parent().unwrap_or(f)).spawn();
     }
 }

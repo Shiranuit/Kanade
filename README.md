@@ -14,7 +14,7 @@
 
 *Kanade* (奏で) is Japanese for "playing music". Write, mix and export songs in the window, or let an assistant do it beside you. Whatever one of you can do, the other can too, and every change can be undone.
 
-> **Early development.** Windows comes first. On Linux and macOS, plugins and MP3 export are still missing.
+> **Early development.** Made and tried on Windows first. Linux and macOS have [nearly everything](#what-works-where) but plugins.
 
 ## Why Kanade
 
@@ -30,7 +30,24 @@
 
 Take the file for your system from the [releases](https://github.com/Shiranuit/Kanade/releases) and unpack it. More in [Install](docs/install.md).
 
-To build it yourself, you need [Rust](https://rustup.rs) and a C++ compiler:
+### What works where
+
+| | Windows | Linux | macOS |
+|---|:---:|:---:|:---:|
+| Write, play, mix and record songs | ✓ | ✓ | ✓ |
+| Included sounds, real instruments, SoundFonts, sound editor | ✓ | ✓ | ✓ |
+| Assistants (MCP), Luau scripts, extensions | ✓ | ✓ | ✓ |
+| Export to WAV, FLAC and OGG | ✓ | ✓ | ✓ |
+| Export to MP3 and M4A | ✓ | not yet | not yet |
+| Keys of extensions stay when Kanade closes | ✓ | not yet | not yet |
+| VST3 and VST2 plugins | ✓ | – | – |
+| FL Studio instruments | ✓ | – | – |
+
+Plugins stay a feature of Windows. A song that uses them opens on Linux and macOS too, but there their instruments are silent and their effects do nothing. Both systems are tested automatically, not yet by hand: [tell what goes wrong](https://github.com/Shiranuit/Kanade/issues).
+
+### Build it yourself
+
+You need [Rust](https://rustup.rs) and a C++ compiler:
 
 ```
 cargo build --release --workspace

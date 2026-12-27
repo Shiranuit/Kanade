@@ -1,0 +1,35 @@
+# Runs every test on Linux and macOS, where Kanade is not worked on day by day. Started by hand on the Actions page.
+name: Tests
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        on: [ubuntu-24.04, macos-15]
+    name: ${{ matrix.on }}
+    runs-on: ${{ matrix.on }}
+    timeout-minutes: 60
+    env:
+      CARGO_TERM_COLOR: never
+      # No sound card, no microphone, and nobody's assistants.
+      KANADE_SILENT: "1"
+      KANADE_ASSISTANTS: none
+    steps:
+      - uses: actions/checkout@v7
+      - name: Libraries for sound and windows
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -qy libasound2-dev libwayland-dev libxkbcommon-dev
+      - name: Rust
+        run: rustup toolchain install stable --profile minimal --no-self-update && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo test --workspace --locked --no-run
+      - name: Test
+        run: cargo test --workspace --locked --no-fail-fast
