@@ -1,5 +1,5 @@
 # Builds Kanade for Windows, Linux and macOS when a tag such as v0.2.0 is pushed, or a release is made on GitHub,
-# and attaches the files to that release. Started by hand, it only builds: the files are then found with the run.
+# tries each of them there, and attaches the files to that release. A tag such as v0.2.0-test1 makes a pre-release. Started by hand, it only builds: the files are then found with the run.
 name: Release
 
 on:
@@ -25,6 +25,7 @@ jobs:
     runs-on: ubuntu-slim
     outputs:
       version: ${{ steps.read.outputs.version }}
+      number: ${{ steps.read.outputs.number }}
       systems: ${{ steps.read.outputs.systems }}
     steps:
       - uses: actions/checkout@v7
@@ -33,9 +34,12 @@ jobs:
           SYSTEM: ${{ inputs.system || 'all' }}
         run: |
           version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' Cargo.toml)
-          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "::error::The tag is $GITHUB_REF_NAME, but Cargo.toml says $version"
-            exit 1
+          echo "number=$version" >> "$GITHUB_OUTPUT"
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            case "$GITHUB_REF_NAME" in
+              "v$version" | "v$version"-*) version=${GITHUB_REF_NAME#v} ;;
+              *) echo "::error::The tag is $GITHUB_REF_NAME, but Cargo.toml says $version"; exit 1 ;;
+            esac
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
           all='[{"name":"windows","on":"windows-2025"},{"name":"linux","on":"ubuntu-24.04"},{"name":"macos","on":"macos-15"}]'
@@ -52,6 +56,7 @@ jobs:
     timeout-minutes: 60
     env:
       VERSION: ${{ needs.version.outputs.version }}
+      NUMBER: ${{ needs.version.outputs.number }}
       # The oldest macOS that Kanade starts on.
       MACOSX_DEPLOYMENT_TARGET: "11.0"
     defaults:
@@ -89,11 +94,34 @@ jobs:
               mkdir -p $app/MacOS $app/Resources
               cp target/release/kanade $app/MacOS/
               cp assets/kanade.icns LICENSE-MIT LICENSE-APACHE $app/Resources/
-              sed "s/VERSION/$VERSION/" assets/macos/Info.plist > $app/Info.plist
+              sed "s/VERSION/$NUMBER/" assets/macos/Info.plist > $app/Info.plist
               codesign --force --deep --sign - Kanade.app
               ditto -c -k --keepParent Kanade.app "out/kanade-$VERSION-macos-arm64.zip"
               ;;
           esac
+      # What was packed is what gets started, not what was built.
+      - name: Try what was packed
+        run: |
+          mkdir try && cd try
+          case "${{ matrix.system.name }}" in
+            windows) 7z x -bso0 ../out/*.zip; python ../.github/try.py kanade-*/kanade.exe made wav,flac,ogg,mp3,m4a ;;
+            linux)
+              sudo apt-get install -qy xvfb mesa-vulkan-drivers libgl1-mesa-dri > /dev/null
+              tar xzf ../out/*.tar.gz
+              xvfb-run -a -s "-screen 0 1600x1000x24" python3 ../.github/try.py kanade-*/kanade made
+              ;;
+            macos) ditto -x -k ../out/*.zip .; codesign --verify --deep --strict Kanade.app; python3 ../.github/try.py Kanade.app/Contents/MacOS/kanade made ;;
+          esac
+      - name: Keep the picture of the window
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: tried-on-${{ matrix.system.name }}
+          path: |
+            try/made/window.png
+            try/made/home/last-crash.txt
+          if-no-files-found: ignore
+          retention-days: 7
       - uses: actions/upload-artifact@v7
         with:
           name: kanade-${{ matrix.system.name }}
@@ -112,11 +140,12 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
+          pattern: kanade-*
           path: files
           merge-multiple: true
       - name: Attach the files
         run: |
           cd files && sha256sum * > SHA256SUMS.txt && cd ..
           # Made on GitHub's page, the release is there already.
-          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --verify-tag --title "Kanade ${GITHUB_REF_NAME#v}" --generate-notes
+          gh release view "$GITHUB_REF_NAME" > /dev/null 2>&1 || gh release create "$GITHUB_REF_NAME" --verify-tag --title "Kanade ${GITHUB_REF_NAME#v}" --generate-notes $([[ "$GITHUB_REF_NAME" != *-* ]] || echo --prerelease)
           gh release upload "$GITHUB_REF_NAME" files/* --clobber
