@@ -791,17 +791,21 @@ fn draw_clip(app: &App, p: &Painter, s: &Shown, c: &Clip, r: Rect, silent: bool,
     if silent { color = mix(color, lift(t.line, 14), 0.78) }
     shadow(p, r, 6.0, 6, 2, 100);
     plate(p, r, 6.0, mix(color, t.bg, 0.58), mix(color, t.bg, 0.70), Some(if chosen { Color32::from_rgb(255, 238, 222) } else { mix(color, t.bg, 0.30) }));
-    let title = if r.height() > 40.0 { 16.0 } else { 0.0 };
+    // Many tracks make low rows. The name stays, in less room.
+    let (title, size) = if r.height() > 40.0 { (16.0, 11.0) } else if r.height() > 25.0 { (12.0, 9.5) } else { (0.0, 9.0) };
+    let edge = if title == 16.0 { 5.0 } else { 3.0 };
     let name = match &c.content {
         Content::Pattern { pattern } => s.p.pattern(*pattern).map_or(String::new(), |q| q.name.clone()),
         Content::Audio { path, reverse, effects, .. } => format!("{}{}{}", path.file_stem().unwrap_or_default().to_string_lossy(), if *reverse { "  \u{25c0}" } else { "" }, if effects.is_empty() { "" } else { "  +fx" }),
     };
     if title > 0.0 && r.width() > 8.0 {
         plate(p, Rect::from_min_size(r.min + Vec2::splat(1.0), vec2(r.width() - 2.0, title)), 5.0, mix(color, t.bg, 0.16), mix(color, t.bg, 0.24), None);
-        if r.width() > 22.0 { label(p, name, r.min + vec2(7.0, 9.0), Align2::LEFT_CENTER, 11.0, true, Color32::from_rgb(20, 17, 17), r.width() - 12.0); }
+        if r.width() > 22.0 { label(p, &name, r.min + vec2(7.0, 1.0 + title / 2.0), Align2::LEFT_CENTER, size, true, Color32::from_rgb(20, 17, 17), r.width() - 12.0); }
     }
-    let inside = Rect::from_min_max(r.min + vec2(1.0, title + 5.0), r.max - vec2(1.0, 5.0));
+    let inside = Rect::from_min_max(r.min + vec2(1.0, title + edge), r.max - vec2(1.0, edge));
     let q = p.with_clip_rect(inside.intersect(p.clip_rect()));
+    // The lowest rows have no room above the notes, so there it stands behind them.
+    if title == 0.0 && r.width() > 22.0 { label(p, &name, pos2(r.left() + 6.0, r.center().y), Align2::LEFT_CENTER, size, true, mix(color, Color32::WHITE, 0.25), r.width() - 12.0); }
     let ink = mix(color, Color32::WHITE, 0.34);
     match &c.content {
         Content::Pattern { pattern } => {

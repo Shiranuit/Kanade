@@ -378,6 +378,16 @@ fn ideas_are_offered(h: &mut Hand) {
         Ok((t, q))
     }).unwrap();
     assert!(!h.sees("You hear your song as it is"));
+    // However low the rows are, a part bears its name.
+    let row = { let s = h.shown(); h.app.view(&s).row };
+    for low in [26.0, 46.0, 69.0] {
+        let s = h.shown();
+        h.app.view(&s).row = low;
+        h.rest();
+        let song = h.app.places[&Page::Playlist];
+        assert!(h.all("Tune").into_iter().any(|p| song.contains(p)), "rows of {low}");
+    }
+    { let s = h.shown(); h.app.view(&s).row = row; }
     let synth = || Source::Instrument(Arc::new(kanade_core::Instrument::Synth(Default::default())));
     studio.propose(s.id, &ada, "Higher end", "", |p| { let q = p.pattern_mut(pattern)?; q.notes[1].pitch = 79; q.notes.push(Note::new(2.0, 1.0, 81, 90)); Ok(()) }).unwrap();
     studio.propose(s.id, &ada, "Low drone", "Calm", |p| { p.add_track("Drone", synth()); p.track_mut(track)?.mute = true; Ok(()) }).unwrap();
