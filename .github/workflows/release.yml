@@ -106,7 +106,8 @@ jobs:
           case "${{ matrix.system.name }}" in
             windows) 7z x -bso0 ../out/*.zip; python ../.github/try.py kanade-*/kanade.exe made wav,flac,ogg,mp3,m4a ;;
             linux)
-              sudo apt-get install -qy xvfb mesa-vulkan-drivers libgl1-mesa-dri > /dev/null
+              # What docs/install.md asks for, and a screen that is not there.
+              sudo apt-get install -qy libasound2t64 libxkbcommon-x11-0 mesa-vulkan-drivers xvfb > /dev/null
               tar xzf ../out/*.tar.gz
               xvfb-run -a -s "-screen 0 1600x1000x24" python3 ../.github/try.py kanade-*/kanade made
               ;;

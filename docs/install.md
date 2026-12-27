@@ -11,7 +11,13 @@ Files for every system are attached to the [releases](https://github.com/Shiranu
 
 **Windows.** Keep `kanade-plugin.exe` beside `kanade.exe`: plugins run in it. The files are not signed, so Windows may warn at the first start. Choose *More info*, then *Run anyway*.
 
-**Linux.** Needs ALSA (PipeWire and PulseAudio offer it too) and a graphics driver with Vulkan or OpenGL. For the menu, copy `kanade.desktop` to `~/.local/share/applications`, `kanade.png` to `~/.local/share/icons`, and `kanade` to a folder of your `PATH`.
+**Linux.** For 64-bit Intel and AMD computers, with Ubuntu 24.04, Debian 13, Fedora 40 or anything newer. Needs ALSA (PipeWire and PulseAudio offer it too) and a graphics driver with Vulkan or OpenGL. Most desktops have all of it. If the window does not open on Ubuntu or Debian:
+
+```
+sudo apt install libasound2t64 libxkbcommon-x11-0 mesa-vulkan-drivers
+```
+
+For the menu, copy `kanade.desktop` to `~/.local/share/applications`, `kanade.png` to `~/.local/share/icons`, and `kanade` to a folder of your `PATH`.
 
 **macOS.** For computers with Apple silicon, macOS 11 or later. The app is not signed by a registered developer, so macOS refuses it at first. Allow it with:
 
