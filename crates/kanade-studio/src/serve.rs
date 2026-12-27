@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
-use interprocess::local_socket::tokio::{Stream, prelude::*};
+use interprocess::local_socket::tokio::{Listener, Stream, prelude::*};
 use interprocess::local_socket::{GenericNamespaced, ListenerOptions, Name};
 use kanade_core::{Error, Result};
 use rmcp::ServiceExt;
@@ -30,6 +30,17 @@ pub fn channel() -> String {
 
 fn name(channel: &str) -> io::Result<Name<'_>> {
     channel.to_ns_name::<GenericNamespaced>()
+}
+
+/// Takes the channel. On macOS it is a file that stays when Kanade ends, so one where nobody answers is replaced.
+/// Without asking first, a Kanade that runs would lose its agents.
+async fn take(channel: &str) -> io::Result<Listener> {
+    match ListenerOptions::new().name(name(channel)?).create_tokio() {
+        Err(e) if e.kind() == io::ErrorKind::AddrInUse && Stream::connect(name(channel)?).await.is_err_and(|e| e.kind() == io::ErrorKind::ConnectionRefused) => {
+            ListenerOptions::new().name(name(channel)?).try_overwrite(true).create_tokio()
+        }
+        r => r,
+    }
 }
 
 /// Agents that are connected now.
@@ -63,7 +74,7 @@ pub fn start(studio: Arc<Studio>, channel: String) -> Result<Arc<Agents>> {
             Err(e) => return drop(told.send(Err(e))),
         };
         runtime.block_on(async move {
-            let listener = match name(&channel).and_then(|n| ListenerOptions::new().name(n).create_tokio()) {
+            let listener = match take(&channel).await {
                 Ok(l) => l,
                 Err(e) => return drop(told.send(Err(e))),
             };

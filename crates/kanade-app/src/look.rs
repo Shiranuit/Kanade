@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::sync::Arc;
 
-use eframe::egui::epaint::{Mesh, Shadow, text::TextWrapping};
+use eframe::egui::epaint::{Mesh, Shadow, text::{FontTweak, TextWrapping, VariationCoords}};
 use eframe::egui::text::LayoutJob;
 use eframe::egui::*;
 use kanade_core::Color;
@@ -63,18 +63,33 @@ pub fn lift(c: Color32, by: i16) -> Color32 {
 /// Uses the system's own typefaces where they exist, with Japanese ones behind them.
 pub fn fonts(ctx: &Context) {
     let mut f = FontDefinitions::default();
-    let mut add = |name: &str, file: &str, families: &[FontFamily], first: bool| {
-        let Ok(data) = std::fs::read(format!("C:/Windows/Fonts/{file}")) else { return };
-        f.font_data.insert(name.into(), Arc::new(FontData::from_owned(data)));
+    // The first of the files that is there. Typefaces that hold every weight in one file are told which one is meant.
+    let mut add = |name: &str, files: &[&str], weight: f32, families: &[FontFamily], first: bool| {
+        let Some(data) = files.iter().find_map(|f| std::fs::read(f).ok()) else { return };
+        let tweak = FontTweak { coords: VariationCoords::new([(b"wght", weight)]), ..Default::default() };
+        f.font_data.insert(name.into(), Arc::new(FontData::from_owned(data).tweak(tweak)));
         for family in families {
             let list = f.families.entry(family.clone()).or_default();
             if first { list.insert(0, name.into()) } else { list.push(name.into()) }
         }
     };
-    add("ui", "segoeui.ttf", &[FontFamily::Proportional], true);
-    add("ui-bold", "seguisb.ttf", &[bold()], true);
-    add("japanese", "YuGothM.ttc", &[FontFamily::Proportional], false);
-    add("japanese-bold", "YuGothB.ttc", &[bold()], false);
+    let [ui, ui_bold, japanese, japanese_bold]: [&[&str]; 4] = if cfg!(windows) {
+        [&["C:/Windows/Fonts/segoeui.ttf"], &["C:/Windows/Fonts/seguisb.ttf"], &["C:/Windows/Fonts/YuGothM.ttc"], &["C:/Windows/Fonts/YuGothB.ttc"]]
+    } else if cfg!(target_os = "macos") {
+        [&["/System/Library/Fonts/SFNS.ttf"], &["/System/Library/Fonts/SFNS.ttf"], &["/System/Library/Fonts/ヒラギノ角ゴシック W3.ttc"], &["/System/Library/Fonts/ヒラギノ角ゴシック W6.ttc"]]
+    } else {
+        // Debian and Ubuntu, then Fedora, then Arch.
+        [
+            &["/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", "/usr/share/fonts/google-noto-vf/NotoSans[wght].ttf", "/usr/share/fonts/noto/NotoSans-Regular.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"],
+            &["/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf", "/usr/share/fonts/google-noto-vf/NotoSans[wght].ttf", "/usr/share/fonts/noto/NotoSans-Bold.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"],
+            &["/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", "/usr/share/fonts/google-noto-sans-cjk-vf-fonts/NotoSansCJK-VF.ttc", "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc"],
+            &["/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", "/usr/share/fonts/google-noto-sans-cjk-vf-fonts/NotoSansCJK-VF.ttc", "/usr/share/fonts/noto-cjk/NotoSansCJK-Bold.ttc"],
+        ]
+    };
+    add("ui", ui, 400.0, &[FontFamily::Proportional], true);
+    add("ui-bold", ui_bold, 600.0, &[bold()], true);
+    add("japanese", japanese, 400.0, &[FontFamily::Proportional], false);
+    add("japanese-bold", japanese_bold, 600.0, &[bold()], false);
     let spare = f.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     f.families.entry(bold()).or_default().extend(spare);
     ctx.set_fonts(f);

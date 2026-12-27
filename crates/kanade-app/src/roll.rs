@@ -558,8 +558,12 @@ fn tools(app: &mut App, ui: &mut Ui, rect: Rect, track: Option<Id>, s: &Shown) {
         let now = app.view(s).pattern.and_then(|q| s.p.pattern(q).ok()).cloned();
         if let Some(q) = &now {
             let on = s.status.playing && s.status.alone.is_some_and(|a| a.0 == q.id);
-            let b = Button::new(RichText::new(if on { "\u{25a0}  Stop" } else { "\u{25b6}  Play" }).color(th().on_accent).family(bold())).fill(th().accent).min_size(vec2(74.0, 26.0));
-            if ui.add(b).on_hover_text("Hear this pattern alone, again and again (Space)").clicked() {
+            let b = Button::new(RichText::new(if on { "      Stop" } else { "      Play" }).color(th().on_accent).family(bold())).fill(th().accent).min_size(vec2(74.0, 26.0));
+            let b = ui.add(b).on_hover_text("Hear this pattern alone, again and again (Space)");
+            // Drawn, as each system's typefaces show such signs in their own way.
+            let c = b.rect.left_center() + vec2(18.0, 0.0);
+            if on { flat(ui.painter(), Rect::from_center_size(c, Vec2::splat(9.0)), 1.0, th().on_accent) } else { triangle(ui.painter(), [c + vec2(-4.0, -5.5), c + vec2(-4.0, 5.5), c + vec2(6.0, 0.0)], th().on_accent) }
+            if b.clicked() {
                 app.focus = Focus::Roll;
                 if on { s.live.stop() } else { s.live.play_pattern(q.id, Some(track), 0.0) }
             }

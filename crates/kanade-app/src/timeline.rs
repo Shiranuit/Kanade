@@ -796,7 +796,7 @@ fn draw_clip(app: &App, p: &Painter, s: &Shown, c: &Clip, r: Rect, silent: bool,
     let edge = if title == 16.0 { 5.0 } else { 3.0 };
     let name = match &c.content {
         Content::Pattern { pattern } => s.p.pattern(*pattern).map_or(String::new(), |q| q.name.clone()),
-        Content::Audio { path, reverse, effects, .. } => format!("{}{}{}", path.file_stem().unwrap_or_default().to_string_lossy(), if *reverse { "  \u{25c0}" } else { "" }, if effects.is_empty() { "" } else { "  +fx" }),
+        Content::Audio { path, reverse, effects, .. } => format!("{}{}{}", path.file_stem().unwrap_or_default().to_string_lossy(), if *reverse { "  reversed" } else { "" }, if effects.is_empty() { "" } else { "  +fx" }),
     };
     if title > 0.0 && r.width() > 8.0 {
         plate(p, Rect::from_min_size(r.min + Vec2::splat(1.0), vec2(r.width() - 2.0, title)), 5.0, mix(color, t.bg, 0.16), mix(color, t.bg, 0.24), None);

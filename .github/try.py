@@ -76,6 +76,17 @@ try:
     mcp.wait(20)
 finally:
     serve.kill()
+    serve.wait()
+
+# One that was killed must not keep the next from letting assistants in.
+again = subprocess.Popen([kanade, "serve"], env=env)
+started.append(again)
+time.sleep(3)
+if again.poll() is not None:
+    give_up("after a Kanade was killed, the next one cannot start")
+again.kill()
+again.wait()
+print("starts again after it was killed", flush=True)
 
 if "wav" in formats:
     with wave.open(str(out / "try.wav")) as w:

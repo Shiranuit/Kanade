@@ -811,17 +811,18 @@ impl App {
         logo(&p, Rect::from_center_size(pos2(28.0, y), Vec2::splat(26.0)));
         label(&p, "Kanade", pos2(50.0, y), Align2::LEFT_CENTER, 15.0, true, t.text, 90.0);
 
-        let menus = Rect::from_min_max(pos2(118.0, y - 14.0), pos2(300.0, y + 14.0));
-        ui.scope_builder(UiBuilder::new().max_rect(menus).layout(Layout::left_to_right(Align::Center)), |ui| {
+        let menus = Rect::from_min_max(pos2(118.0, y - 14.0), pos2(420.0, y + 14.0));
+        // How wide they are depends on the typeface.
+        let menus = ui.scope_builder(UiBuilder::new().max_rect(menus).layout(Layout::left_to_right(Align::Center)), |ui| {
             let v = ui.visuals_mut();
             v.widgets.inactive.weak_bg_fill = Color32::TRANSPARENT;
             v.widgets.inactive.bg_stroke = Stroke::NONE;
             v.widgets.inactive.fg_stroke.color = t.dim;
             ui.spacing_mut().item_spacing.x = 2.0;
             self.menus(ui, s);
-        });
+        }).response.rect;
 
-        let middle = Rect::from_center_size(pos2(rect.center().x.max(535.0), y), vec2(460.0, 36.0));
+        let middle = Rect::from_center_size(pos2(rect.center().x.max(menus.right() + 238.0), y), vec2(460.0, 36.0));
         plate(&p, middle, 9.0, lift(t.well, 2), lift(t.well, 7), Some(lift(t.line, -10)));
         if let Some(s) = s {
             self.transport(ui, middle, s);
