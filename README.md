@@ -38,11 +38,7 @@ cargo build --release --workspace
 
 ## Connect an assistant
 
-For Claude Code, once:
-
-```
-claude mcp add --scope user kanade -- "C:/path/to/kanade.exe" mcp
-```
+Open *Settings > Assistants* and press **Connect** beside Claude Code, Codex or Antigravity.
 
 Any other program that speaks MCP needs the command `kanade mcp`. It talks to Kanade through a private channel on your computer, never over the network. [More about assistants](docs/assistants.md)
 

@@ -25,6 +25,7 @@ use crate::text::{self, num};
 use crate::mapping::font_sounds;
 use crate::jobs::Reply;
 use crate::settings::{RATES, THEMES};
+use crate::connect::Assistant;
 use crate::{Studio, View, mapping};
 
 const GUIDE: &str = "Kanade is a music studio. Several songs can be open at once, and several agents can work at the same time: every tool takes `song`, the number that song_create, song_open or songs_list gives. Work only on your own song unless asked otherwise.
@@ -1282,6 +1283,10 @@ pub struct Preferences {
     pub theme: Option<String>,
     /// Scroll along while playing.
     pub follow: Option<bool>,
+    /// Let another assistant on this computer work in Kanade too, by adding Kanade to its settings.
+    pub connect: Option<Assistant>,
+    /// Take Kanade out of an assistant's settings again.
+    pub disconnect: Option<Assistant>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Deserialize, JsonSchema)]
@@ -1897,6 +1902,9 @@ macro_rules! tools {
 tools!(patch_look patch_change sound_keep extensions models instruments balance covered sections_listen songs_list song_create song_open song_save song_close song_read song_change track_add track_change pattern_write pattern_read pattern_shape clips_place clips_change effect_add effect_change layer_change collection collection_change collection_place collection_export version alternatives proposal origins scene_change scene_run section_order automation_set plugins_list plugin_params plugin_set plugin_window harmony tune_look playback record compose settings show comments_read comment_write listen sound_try compare check jobs export history midi_import midi_export sounds_find script);
 
 impl Server {
+    pub(crate) fn raw_tools() -> Vec<rmcp::model::Tool> {
+        Self::tool_router().list_all()
+    }
     /// Does the tool only look?
     pub fn looks(tool: &str) -> bool {
         Self::tool_router().get(tool).and_then(|t| t.annotations.as_ref()?.read_only_hint) == Some(true)
@@ -3585,9 +3593,13 @@ impl Server {
                     if let Some(f) = take { list.retain(|x| *x != f) }
                 }
             });
+            if let Some(w) = a.disconnect { w.disconnect()? }
+            if let Some(w) = a.connect { w.connect()? }
+            let then = a.connect.map_or(String::new(), |w| format!("{} is connected. {}\n", w.name(), w.then()));
+            let assistants = Assistant::ALL.map(|w| format!("{} {}", w.name(), w.state().map_or_else(|e| e.0, |s| s.text()))).join("; ");
             let x = s.settings.get();
             let all = |f: &[PathBuf]| if f.is_empty() { "none".into() } else { f.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join("; ") };
-            Ok(format!("output: {} (there are: {})\ninput: {} (there are: {})\nblock: {}\nsamples per second while listening: {}\nprocessor cores for exports: {} of {}, for listening: {}\nmemory: at most {} of {:.0} GB before heavy work waits, {:.1} in use\nkept sounds of unchanged tracks: {}{}, {:.1} of {} GB in {}\nsound folders: {}\nFL Studio: {}\nplugin folders besides the usual: {}\ntheme: {} (there are: {})\nfollow: {}\nassistants may install models: {}\nrecent songs: {}\nrecordings are kept in {}",
+            Ok(format!("{then}output: {} (there are: {})\ninput: {} (there are: {})\nblock: {}\nsamples per second while listening: {}\nprocessor cores for exports: {} of {}, for listening: {}\nmemory: at most {} of {:.0} GB before heavy work waits, {:.1} in use\nkept sounds of unchanged tracks: {}{}, {:.1} of {} GB in {}\nsound folders: {}\nFL Studio: {}\nplugin folders besides the usual: {}\ntheme: {} (there are: {})\nfollow: {}\nassistants may install models: {}\nassistants on this computer: {assistants}\nrecent songs: {}\nrecordings are kept in {}",
                 x.output.as_deref().unwrap_or("system"), outs.join(", "), x.input.as_deref().unwrap_or("system"), ins.join(", "), x.block.map_or("system".into(), |b| b.to_string()), if x.rate == 0 { "the sound card's own".into() } else { x.rate.to_string() }, x.cores(), crate::cores::all(), x.live_cores(), x.memory_gb(), crate::cores::memory(), crate::cores::memory_used(), match x.cache { crate::settings::When::Never => "never, only of frozen ones", crate::settings::When::Large => "for large songs", crate::settings::When::Always => "always" }, if x.cache_plugins { ", also with plugins" } else { "" }, s.kept.size() as f64 / 1e9, x.kept_gb(), s.kept.folder().display(), all(&x.folders),
                 kanade_plugins::fl::program().map_or("not on this computer".into(), |p| format!("in {}, its instruments {}, its recordings {}", p.display(), if x.fl_instruments { "offered" } else { "left out" }, if x.fl_samples { "shown" } else { "left out" })), all(&x.plugin_folders), THEMES[x.theme.min(THEMES.len() - 1)], THEMES.join(", "), x.follow, !x.no_installs, all(&x.recent), s.recordings.display()).into())
         })
@@ -4243,6 +4255,9 @@ mod handler {
 
     #[tool_handler]
     impl ServerHandler for Server {
+        async fn list_tools(&self, _: Option<PaginatedRequestParams>, _: RequestContext<RoleServer>) -> Result<ListToolsResult, ErrorData> {
+            Ok(ListToolsResult::with_all_items(crate::listing::tools()))
+        }
         async fn call_tool(&self, mut request: CallToolRequestParams, mut context: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
             self.prepare(&mut request, &mut context);
             if let Err(e) = Self::no_strangers(&request.name, request.arguments.as_ref().unwrap_or(&Default::default())) { return Ok(super::answer(Err(e)).into()) }
@@ -4265,7 +4280,7 @@ mod handler {
             info()
         }
         async fn list_tools(&self, _: Option<PaginatedRequestParams>, _: RequestContext<RoleServer>) -> Result<ListToolsResult, ErrorData> {
-            Ok(ListToolsResult::with_all_items(Server::tool_router().list_all()))
+            Ok(ListToolsResult::with_all_items(crate::listing::tools()))
         }
     }
 }

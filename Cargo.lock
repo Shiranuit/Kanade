@@ -1965,6 +1965,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tokio",
+ "toml_edit",
  "ureq",
  "windows-sys 0.61.2",
  "zip",
@@ -4175,6 +4176,7 @@ dependencies = [
  "indexmap",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

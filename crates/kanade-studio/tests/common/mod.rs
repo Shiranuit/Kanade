@@ -59,6 +59,7 @@ pub fn setup(name: &str) -> (String, PathBuf, std::sync::Arc<Studio>) {
         std::env::set_var("KANADE_SILENT", "1");
         // Whatever is installed here, tests see the same. One of them brings an FL Studio of its own.
         if std::env::var_os("KANADE_FL").is_none() { std::env::set_var("KANADE_FL", "none") }
+        if std::env::var_os("KANADE_ASSISTANTS").is_none() { std::env::set_var("KANADE_ASSISTANTS", "none") }
     });
     let id = format!("kanade-test-{name}-{}", std::process::id());
     let dir = std::env::temp_dir().join(&id);

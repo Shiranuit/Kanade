@@ -4,13 +4,15 @@ Kanade speaks [MCP](https://modelcontextprotocol.io), so an AI assistant can wor
 
 ## Connect
 
-For Claude Code, run this once in a terminal:
+Open *Settings > Assistants* and press **Connect** beside yours. Kanade adds itself to that assistant's settings and changes nothing else in them. **Disconnect** takes it out again.
 
-```
-claude mcp add --scope user kanade -- "C:/path/to/kanade.exe" mcp
-```
+| Assistant | Afterwards | By hand, in a terminal |
+|---|---|---|
+| Claude Code | New sessions have it. In an open one, type `/mcp` | `claude mcp add --scope user kanade -- "C:/path/to/kanade.exe" mcp` |
+| Codex (app, command line, editor extension) | Restart Codex | `codex mcp add kanade -- "C:/path/to/kanade.exe" mcp` |
+| Antigravity (app, editor, command line) | Restart Antigravity | `agy mcp add kanade -- "C:/path/to/kanade.exe" mcp` |
 
-For other programs, the command is `kanade` with the argument `mcp`. *Settings* shows it with the right path, ready to copy.
+For any other program that speaks MCP, the command is `kanade` with the argument `mcp`. *Settings* shows all of these with the right path, ready to copy.
 
 - The assistant joins the Kanade that is running, and sees the same songs as you.
 - If none is running, the first tool it uses opens one. Starting a session alone does not.
@@ -18,6 +20,8 @@ For other programs, the command is `kanade` with the argument `mcp`. *Settings* 
 - Everything stays on your computer, in a private channel. Nothing is opened to the network.
 
 Several assistants can work at once, on different songs or on the same one.
+
+**What they ask you.** Whether an assistant asks before it uses a tool is a setting of that assistant. Kanade tells it which tools only look, which make changes you can undo, and which do more, such as writing over a file or recording. Codex asks you only about the last kind; when it runs unattended (`codex exec`), it refuses them unless its settings hold `default_tools_approval_mode = "approve"` for Kanade. Antigravity asks about every tool until you allow it `mcp(kanade/*)`.
 
 ## Working together
 
@@ -67,4 +71,4 @@ Any tool can run in the background: it answers at once with a job number for `jo
 
 ## A skill for composing
 
-[`skills/composing-with-kanade`](../skills/composing-with-kanade/SKILL.md) tells an assistant how to plan a piece, write a tune, use Japanese scales, build a string section and make a synthetic instrument convincing, with the studies behind it. For Claude Code, copy the folder to `~/.claude/skills`.
+[`skills/composing-with-kanade`](../skills/composing-with-kanade/SKILL.md) tells an assistant how to plan a piece, write a tune, use Japanese scales, build a string section and make a synthetic instrument convincing, with the studies behind it. Copy the folder to `~/.claude/skills` for Claude Code, `~/.agents/skills` for Codex, or `~/.gemini/config/skills` for Antigravity.

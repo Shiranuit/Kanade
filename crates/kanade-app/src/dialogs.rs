@@ -134,6 +134,7 @@ pub fn show(app: &mut App, ui: &mut Ui, s: Option<&Shown>) {
 pub const EXTENSIONS: usize = 9;
 pub const MODELS: usize = 7;
 pub const INSTRUMENTS: usize = 5;
+pub const ASSISTANTS: usize = 6;
 const GROUPS: [(&str, &str); 10] = [
     ("Sound", "Where you hear Kanade, and what it records from"),
     ("Performance", "How much of the computer Kanade may use"),
@@ -198,7 +199,7 @@ fn settings(app: &mut App, ui: &Ui) {
                     }
                     4 => folders_page(app, ui, &mut x),
                     INSTRUMENTS => sources_page(app, ui, &mut x),
-                    6 => assistants_page(app, ui),
+                    ASSISTANTS => assistants_page(app, ui),
                     MODELS => models_page(app, ui, &mut x),
                     8 => keys_page(ui),
                     _ => match &own { Some(n) => crate::panels::page(app, ui, n), None => crate::panels::overview(app, ui, &mut x.no_installs) },
@@ -345,8 +346,16 @@ fn folders_page(app: &mut App, ui: &mut Ui, x: &mut Prefs) {
 }
 
 fn assistants_page(app: &mut App, ui: &mut Ui) {
-    let exe = std::env::current_exe().map(|e| e.display().to_string()).unwrap_or_default();
-    let mut line = |ui: &mut Ui, name: &str, about: &str, text: String| setting(ui, name, about, |ui| {
+    use kanade_studio::connect::{Assistant, State};
+    // Their settings are files, which are read again once in a while.
+    let (id, now) = (eframe::egui::Id::unique("assistants"), ui.input(|i| i.time));
+    let known = ui.data(|d| d.get_temp::<(f64, Vec<Result<State, String>>)>(id)).filter(|k| now - k.0 < 3.0);
+    let states = known.map_or_else(|| {
+        let l: Vec<_> = Assistant::ALL.iter().map(|a| a.state().map_err(|e| e.0)).collect();
+        ui.data_mut(|d| d.insert_temp(id, (now, l.clone())));
+        l
+    }, |k| k.1);
+    let line = |app: &mut App, ui: &mut Ui, text: String| {
         ui.horizontal(|ui| {
             if ui.button("Copy").clicked() {
                 ui.ctx().copy_text(text.clone());
@@ -354,9 +363,32 @@ fn assistants_page(app: &mut App, ui: &mut Ui) {
             }
             ui.add(Label::new(RichText::new(&text).monospace().size(12.0)).truncate()).on_hover_text(&text);
         });
+    };
+    let t = th();
+    ui.add(Label::new("A connected assistant sees the same songs as this window, and every change it makes to them can be undone.").wrap());
+    ui.add_space(10.0);
+    for (a, state) in Assistant::ALL.into_iter().zip(states) {
+        setting(ui, a.name(), if matches!(state, Ok(State::Missing)) { "" } else { a.then() }, |ui| {
+            ui.horizontal(|ui| {
+                let (word, off) = match &state { Ok(State::Free) => (Some("Connect"), false), Ok(State::Other(_)) => (Some("Connect to this one"), true), Ok(State::Off) => (Some("Switch on"), true), Ok(State::Connected) => (None, true), _ => (None, false) };
+                if let Some(w) = word && ui.button(w).on_hover_text(format!("Adds Kanade to the settings of {}. Nothing else in them changes", a.name())).clicked() { change(app, a, true, id) }
+                if off && ui.button("Disconnect").on_hover_text(format!("Takes Kanade out of the settings of {}", a.name())).clicked() { change(app, a, false, id) }
+                let (text, c) = match &state { Ok(s) => (s.text(), if *s == State::Connected { GOOD } else { t.dim }), Err(e) => (e.clone(), t.dim) };
+                let mut text = text.chars();
+                let text: String = text.next().into_iter().flat_map(char::to_uppercase).chain(text).collect();
+                ui.add(Label::new(RichText::new(&text).color(c)).truncate()).on_hover_text(&text);
+            });
+            line(app, ui, a.line());
+        });
+    }
+    setting(ui, "Other assistants", "For any program that speaks MCP: the command that connects it, and its argument", |ui| line(app, ui, format!("\"{}\" mcp", std::env::current_exe().unwrap_or_default().display())));
+}
+
+fn change(app: &mut App, a: kanade_studio::connect::Assistant, on: bool, seen: eframe::egui::Id) {
+    app.work(&format!("{} {}", if on { "Connecting" } else { "Disconnecting" }, a.name()), move || if on { a.connect() } else { a.disconnect() }, move |app, _| {
+        app.ctx.data_mut(|d| d.remove::<(f64, Vec<Result<kanade_studio::connect::State, String>>)>(seen));
+        app.toast(if on { format!("{} is connected. {}", a.name(), a.then()) } else { format!("{} no longer uses Kanade", a.name()) }, false)
     });
-    line(ui, "Claude Code", "Run this once in a terminal. Assistants then see the same songs as this window, and every change they make can be undone.", format!("claude mcp add --scope user kanade -- \"{exe}\" mcp"));
-    line(ui, "Other assistants", "For any program that speaks MCP: the command that connects it, and its argument", format!("\"{exe}\" mcp"));
 }
 
 fn sources_page(app: &mut App, ui: &mut Ui, x: &mut Prefs) {

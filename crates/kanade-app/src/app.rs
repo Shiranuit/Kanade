@@ -776,11 +776,11 @@ impl App {
                     names.iter().for_each(|n| { ui.label(format!("{n} is connected")); });
                     ui.separator();
                 }
-                ui.label("Command for a new one:");
+                ui.label("Command for any other program that speaks MCP:");
                 let exe = std::env::current_exe().unwrap_or_default().display().to_string();
                 ui.monospace(format!("\"{exe}\" mcp"));
-                if ui.button("Copy for Claude Code").clicked() {
-                    ui.ctx().copy_text(format!("claude mcp add --scope user kanade -- \"{exe}\" mcp"));
+                if ui.button("Connect an assistant...").on_hover_text("Claude Code, Codex or Antigravity").clicked() {
+                    (self.dialogs.settings, self.dialogs.group) = (true, dialogs::ASSISTANTS);
                     ui.close();
                 }
                 });
@@ -1178,6 +1178,7 @@ impl App {
                     "extensions" => (self.dialogs.settings, self.dialogs.group) = (true, dialogs::EXTENSIONS),
                     w if w.starts_with("page:") => (self.dialogs.settings, self.dialogs.group, self.dialogs.extension) = (true, dialogs::EXTENSIONS, Some(w[5..].into())),
                     w if w.starts_with("panel:") => v.tab = Some(Tab::Extension(crate::panels::Name(crate::panels::lasting(&w[6..])))),
+                    "assistants" => (self.dialogs.settings, self.dialogs.group) = (true, dialogs::ASSISTANTS),
                     "models" => (self.dialogs.settings, self.dialogs.group) = (true, dialogs::MODELS),
                     "instruments" => (self.dialogs.settings, self.dialogs.group) = (true, dialogs::INSTRUMENTS),
                     "offer" => self.dialogs.offer = Some(("vsco-2-ce".into(), String::new())),

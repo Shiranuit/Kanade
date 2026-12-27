@@ -219,6 +219,7 @@ fn a_person_can_make_a_song_and_a_random_one_breaks_nothing() {
         std::env::set_var("KANADE_SILENT", "1");
         std::env::set_var("KANADE_OFFLINE", "1");
         std::env::set_var("KANADE_FL", "none");
+        std::env::set_var("KANADE_ASSISTANTS", "none");
     }
     let ctx = Context::default();
     let app = App::new(&ctx, Studio::new(&home()), kanade_core::fail("alone"), vec![]);
