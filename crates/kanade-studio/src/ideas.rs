@@ -420,6 +420,10 @@ impl Table {
         for o in &self.offers { if !l.contains(&o.idea.by) { l.push(o.idea.by.clone()) } }
         l
     }
+    /// The idea whose change to one side of a track is on.
+    pub fn changes_side(&self, track: Id, side: Side) -> Option<SongId> {
+        self.from.iter().find(|x| x.1.each().any(|p| *p == Part::Side(track, side))).map(|x| x.0)
+    }
     fn by(&self, idea: SongId) -> Option<&Author> {
         self.offers.iter().find(|o| o.idea.id == idea).map(|o| &o.idea.by)
     }

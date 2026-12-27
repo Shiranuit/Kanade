@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use eframe::egui::*;
 use kanade_core::theory::note_name;
-use kanade_core::{Content, Envelope, Id, Instrument, MASTER, Project, Result, Source, Synth, Track, Wave, Zone};
+use kanade_core::{Content, Envelope, Id, Instrument, MASTER, Project, Result, Side, Source, Synth, Track, Wave, Zone};
 use kanade_studio::mapping;
 
 use crate::files::FileDialog;
@@ -159,7 +159,8 @@ pub fn add_folder(app: &mut App, s: &Shown, folder: PathBuf) {
     }
 }
 
-pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
+/// `s` has the sound as it is heard, `song` is the song itself.
+pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown, song: &Shown) {
     let t = th();
     let p = ui.painter().clone();
     p.rect_filled(rect, 0.0, t.panel);
@@ -175,11 +176,14 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
     let head = Rect::from_min_size(body.min, vec2(96.0, body.height()));
     let main = Rect::from_min_max(pos2(head.right() + 10.0, body.top()), body.max);
     plate(&p, head, 9.0, t.raised, lift(t.raised, -5), Some(lift(t.line, -4)));
-    let (mut db, mut pan) = (c.gain_db, c.pan);
+    // Its level belongs to the song, also while its sound is on trial.
+    let (level, side) = (app.side(song, c.id, Side::Level), app.side(song, c.id, Side::Pan));
+    let (mut db, mut pan) = (level.p.track(c.id).map_or(c.gain_db, |t| t.gain_db), side.p.track(c.id).map_or(c.pan, |t| t.pan));
     let cell = |i: f32| Rect::from_min_size(head.min + vec2(11.0, 10.0 + i * 92.0), vec2(74.0, 84.0));
     let a = named_knob(ui, ("level", c.id), cell(0.0), "Level", &mut db, &Range::new(-60.0, 12.0, 0.0, write_db), color).changed();
     let b = named_knob(ui, ("cpan", c.id), cell(1.0), "Pan", &mut pan, &PAN, color).changed();
-    if a || b { app.drag(s, &format!("level {}", c.id), &format!("Set the level of {}", c.name), |p| { p.track_mut(c.id)?.pan = pan; p.set_level(c.id, db) }); }
+    if a { app.drag(&level, &format!("level {}", c.id), &format!("Set the level of {}", c.name), |p| p.set_level(c.id, db)); }
+    if b { app.drag(&side, &format!("pan {}", c.id), "Pan a track", |p| { p.track_mut(c.id)?.pan = pan; Ok(()) }); }
     let Source::Instrument(sound) = &c.source else {
         if c.source == Source::Recordings { return recordings(app, ui, main, c, s) }
         let about = if c.id == MASTER { "The whole song passes through Master. Its effects are in the mixer" } else { "A shared track has no sound of its own. It collects what other tracks send to it, and its effects are in the mixer" };
@@ -187,7 +191,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
         if button(ui, Rect::from_center_size(main.center() + vec2(0.0, 16.0), vec2(150.0, 30.0)), "to mixer", "Show in the mixer", Kind::Plain, 12.5).clicked() { app.view(s).tab = Some(Tab::Mixer) }
         return;
     };
-    if button(ui, Rect::from_min_size(rect.right_top() + vec2(-142.0, 8.0), vec2(130.0, 26.0)), "write", "Write notes", Kind::Accent, 12.5).on_hover_text("Open the piano roll for this track").clicked() { write_notes(app, s, c.id) }
+    if button(ui, Rect::from_min_size(rect.right_top() + vec2(-142.0, 8.0), vec2(130.0, 26.0)), "write", "Write notes", Kind::Accent, 12.5).on_hover_text("Open the piano roll for this track").clicked() { let there = app.on(song, c.id); write_notes(app, &there, c.id) }
     let change = button(ui, Rect::from_min_size(rect.right_top() + vec2(-280.0, 8.0), vec2(130.0, 26.0)), "change", "Change sound", Kind::Plain, 12.5).on_hover_text("Another instrument for this track. The notes stay");
     Popup::menu(&change).width(220.0).show(|ui| choices(app, ui, s, Some(c.id)));
     if button(ui, Rect::from_min_size(rect.right_top() + vec2(-428.0, 8.0), vec2(140.0, 26.0)), "ear", "What is it like?", Kind::Plain, 12.5).on_hover_text("Kanade tries a few notes and says what a listener would notice: whether it is in tune, wavers, comes late or is uneven").clicked() { crate::ear::listen(app, s, c.id) }
@@ -280,7 +284,7 @@ fn recordings(app: &mut App, ui: &mut Ui, r: Rect, track: &Track, s: &Shown) {
     let last = cell(4.0);
     if last.left() + 100.0 < g.right()
         && switch(ui, Rect::from_min_size(last.min + vec2(4.0, 28.0), vec2(96.0, 24.0)), ("reverse", c.id), "Backwards", *reverse, color).on_hover_text("Play it from its end to its beginning").clicked() { timeline::turn(app, s, &[c.id]) }
-    let owner = mixer::Owner { id: c.id, name: "This piece".into(), color, effects: c.effects(), only: &[], track: None };
+    let owner = mixer::Owner { id: c.id, name: "This piece".into(), color, effects: c.effects(), only: &[], tried: &[], gone: &[], known: true, track: None };
     mixer::effects(app, ui, b, &owner, s);
 }
 

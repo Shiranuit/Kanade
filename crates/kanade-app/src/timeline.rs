@@ -667,10 +667,11 @@ fn draw_heads(app: &mut App, ui: &mut Ui, heads: Rect, rect: Rect, s: &Shown, to
         }
         if k.frozen { crate::layers::flake(&ui, if small { base - vec2(12.0, -9.0) } else { pos2(name.right() + 11.0, y) }, k.id, s) }
         if !small {
-            let mut db = k.gain_db;
+            let at = app.side(s, k.id, kanade_core::Side::Level);
+            let mut db = at.p.track(k.id).map_or(k.gain_db, |t| t.gain_db);
             let level = app.levels.get(&k.id).map_or(0.0, |l| l.now[0].max(l.now[1]));
             if slider(&ui, ("level", k.id), Rect::from_min_max(base + vec2(54.0, 0.0), pos2(r.right() - 6.0, base.y + 18.0)), &mut db, level, c).changed() {
-                app.drag(s, &format!("gain {}", k.id), &format!("Set the level of {}", k.name), |p| { p.set_level(k.id, db) });
+                app.drag(&at, &format!("gain {}", k.id), &format!("Set the level of {}", k.name), |p| { p.set_level(k.id, db) });
             }
         }
         if whole.clicked() || whole.secondary_clicked() { app.choose(s, k.id) }

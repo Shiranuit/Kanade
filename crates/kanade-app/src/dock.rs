@@ -143,10 +143,10 @@ fn draw(app: &mut App, ui: &mut Ui, t: Tab, s: &Shown) {
     if rect.width() < 60.0 || rect.height() < 60.0 { return }
     match t {
         Tab::Playlist => timeline::show(app, &mut c, rect, s),
-        Tab::Roll => { let s = app.wide(s); let r = crate::ideas::above(&c, rect, &s); roll::show(app, &mut c, r, &s) }
+        Tab::Roll => { let s = app.wide(s); let r = crate::ideas::above(&c, rect, &s, ""); roll::show(app, &mut c, r, &s) }
         Tab::Mixer => mixer::show(app, &mut c, rect, s),
-        Tab::Sound => { let track = app.view(s).track; let s = app.on(s, track); let r = crate::ideas::above(&c, rect, &s); sound::show(app, &mut c, r, &s) }
-        Tab::Nodes => { let s = app.in_nodes(s); let r = crate::ideas::above(&c, rect, &s); crate::nodes::show(app, &mut c, r, &s) }
+        Tab::Sound => { let track = app.view(s).track; let there = app.side(s, track, kanade_core::Side::Sound); let r = crate::ideas::above(&c, rect, &there, if s.p.track(track).is_ok() { "This sound" } else { "" }); sound::show(app, &mut c, r, &there, s) }
+        Tab::Nodes => { let track = app.view(s).track; let known = s.p.track(track).is_ok(); let s = app.in_nodes(s); let r = crate::ideas::above(&c, rect, &s, if known { "This sound" } else { "" }); crate::nodes::show(app, &mut c, r, &s) }
         Tab::Browser => browser::show(app, &mut c, rect, Some(s)),
         Tab::Collection => collection::show(app, &mut c, rect, s),
         Tab::Layers => layers::show(app, &mut c, rect, s),

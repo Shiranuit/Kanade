@@ -163,7 +163,8 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
     };
     let color = s.p.track(channel).map_or(t.accent, |c| col(c.color));
     // Drums and the like have a thing on every key.
-    let things = s.p.track(channel).ok().and_then(|t| t.instrument()).and_then(|i| if let kanade_core::Instrument::Patch(x) = &**i { kanade_studio::sources::names(x) } else { None });
+    let sounds = app.side(s, channel, kanade_core::Side::Sound);
+    let things = sounds.p.track(channel).ok().and_then(|t| t.instrument()).and_then(|i| if let kanade_core::Instrument::Patch(x) = &**i { kanade_studio::sources::names(x) } else { None });
     let around = others(app, s, &q);
     let bar = s.p.beats_per_bar as f64;
     let ruler = Rect::from_min_max(body.min + vec2(KEYS, 0.0), pos2(body.right(), body.top() + RULER));

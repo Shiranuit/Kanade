@@ -209,8 +209,11 @@ impl App {
     pub fn in_nodes(&mut self, s: &Shown) -> Shown {
         let (track, effect) = (self.view(s).track, self.nodes.effect);
         let there = self.on(s, track);
-        // An effect of another track is let go there.
-        match effect { Some(e) if there.idea.is_none() && self.sketch(s).is_some_and(|k| k.song.track(track).is_ok_and(|t| t.effects.iter().any(|x| x.id == e))) => self.on(s, e), _ => there }
+        if there.idea.is_some() { return there }
+        let on = |p: &Project| effect.filter(|e| p.track(track).is_ok_and(|t| t.effects.iter().any(|x| x.id == *e)));
+        if let Some(e) = on(&s.p) { return self.side(s, track, Side::Effect(e)) }
+        if let Some(e) = self.sketch(s).and_then(|k| on(&k.song)) { return self.on(s, e) }
+        self.side(s, track, Side::Sound)
     }
     fn comments(&self, s: &Shown, t: &Table) -> Vec<(Option<SongId>, String)> {
         t.offers.iter().map(|o| Some(o.idea.id)).chain([None]).filter_map(|i| Some((i, self.ideas.drafts.get(&(s.id, i))?.trim().to_owned()))).filter(|c| !c.1.is_empty()).collect()
@@ -218,13 +221,19 @@ impl App {
 }
 
 /// Says, above what is only proposed, where changes to it go. Gives the room that is left.
-pub fn above(ui: &Ui, r: Rect, s: &Shown) -> Rect {
+/// `what` names it when the rest of the track is in the song.
+pub fn above(ui: &Ui, r: Rect, s: &Shown, what: &str) -> Rect {
     if s.idea.is_none() { return r }
     let (line, rest) = r.split_top_bottom_at_y(r.top() + 22.0);
     let p = ui.painter();
     p.rect_filled(line, 0.0, mix(GOOD, th().bg, 0.84));
     dot(p, line.left_center() + vec2(16.0, 0.0), 3.5, GOOD);
-    let text = if line.width() > 620.0 { "Only proposed. What you change here changes the idea, and your song stays as it is until you keep it" } else { "Only proposed. Changes go into the idea" };
+    let text = match (what, line.width() > 620.0) {
+        ("", true) => "Only proposed. What you change here changes the idea, and your song stays as it is until you keep it".into(),
+        ("", false) => "Only proposed. Changes go into the idea".into(),
+        (x, true) => format!("{x} is only proposed. Changes to it go into the idea. Disable it to see the one in your song"),
+        (x, false) => format!("{x} is only proposed. Changes go into the idea"),
+    };
     label(p, text, line.left_center() + vec2(28.0, 0.0), Align2::LEFT_CENTER, 11.5, false, th().text, line.width() - 36.0);
     rest
 }

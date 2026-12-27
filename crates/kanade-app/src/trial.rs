@@ -227,6 +227,64 @@ fn an_extension_asks_first(h: &mut Hand) {
     h.choose("Done");
 }
 
+/// What is on trial is shown as it is heard: the sound, the level and an effect. The song keeps its own.
+fn what_is_heard_is_shown(h: &mut Hand) {
+    use kanade_core::{Author, EffectKind, Instrument, Side, Synth};
+    h.app.create();
+    h.rest();
+    let s = h.shown();
+    let (track, fx) = h.app.edit(&s, "Begin", |p| {
+        let t = p.add_track("Lead", Source::Instrument(Arc::new(Instrument::Synth(Synth::default()))));
+        Ok((t, p.add_effect(t, EffectKind::Saturator { drive_db: 6.0 }, None)?))
+    }).unwrap();
+    let ada = Author::Agent("Ada".into());
+    h.app.studio.propose(s.id, &ada, "Darker", "", |p| {
+        p.track_mut(track)?.source = Source::Instrument(Arc::new(kanade_core::Instrument::Sampler { zones: vec![], envelope: Default::default() }));
+        p.set_level(track, -7.0)?;
+        p.effect_mut(fx)?.kind = EffectKind::Saturator { drive_db: 20.0 }.into();
+        Ok(())
+    }).unwrap();
+    h.rest();
+    let s = h.shown();
+    h.app.choose(&s, track);
+    h.app.view(&s).tab = Some(Page::Sound);
+    h.rest();
+    let was = h.song();
+    let line = "This sound is only proposed. Changes to it go into the idea. Disable it to see the one in your song";
+    assert!(h.sees("WAVES") && !h.sees(line) && !h.sees("-7.0 dB"));
+    let o = h.app.table(&s).offers[0].clone();
+    assert_eq!(o.parts().len(), 3);
+    let one = |side| kanade_core::Part::Side(track, side);
+    h.app.turn(&s, o.idea.id, &[one(Side::Sound)], true);
+    h.rest();
+    assert!(h.sees(line) && !h.sees("WAVES"), "the new sound");
+    // Its level is not on trial, so it is the song's.
+    let there = h.app.side(&s, track, Side::Level);
+    assert!(there.idea.is_none());
+    h.app.turn(&s, o.idea.id, &[one(Side::Level)], true);
+    h.rest();
+    let there = h.app.side(&s, track, Side::Level);
+    assert!(there.idea == Some(o.idea.id) && there.p.track(track).unwrap().gain_db == -7.0);
+    h.app.drag(&there, "gain", "Level", |p| p.set_level(track, -9.0));
+    h.rest();
+    assert!(h.app.table(&s).song.as_ref().unwrap().track(track).unwrap().gain_db == -9.0 && h.song() == was);
+    // The effect, in the mixer.
+    h.app.turn(&s, o.idea.id, &[one(Side::Effect(fx))], true);
+    let v = h.app.view(&s);
+    (v.tab, v.effect) = (Some(Page::Mixer), Some(fx));
+    h.rest();
+    assert!(h.sees("20.0 dB") && h.sees("-9.0 dB") && h.sees("This effect is only proposed. Changes go into the idea"));
+    // Disabled, all is as in the song.
+    h.app.turn_all(&s, false);
+    h.rest();
+    assert!(h.sees("6.0 dB") && !h.sees("20.0 dB") && !h.sees("-9.0 dB"));
+    h.app.view(&s).tab = Some(Page::Sound);
+    h.rest();
+    assert!(h.sees("WAVES") && h.song() == was);
+    h.app.studio.keep_changes(s.id, &[]).unwrap();
+    h.rest();
+}
+
 /// "Drone" is on, but only proposed: it opens like any other track, is heard alone, and changes to it go into its idea.
 fn a_proposed_track_opens(h: &mut Hand) {
     let was = h.song();
@@ -703,6 +761,7 @@ fn a_person_can_make_a_song_and_a_random_one_breaks_nothing() {
     h.wait();
     assert!(!s.song.lock().is_dirty() && folder.join(format!("{}.kanade", s.p.name)).exists());
 
+    what_is_heard_is_shown(&mut h);
     ideas_are_offered(&mut h);
 
     // Now anything, anywhere.

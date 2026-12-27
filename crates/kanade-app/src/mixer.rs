@@ -1,7 +1,7 @@
 //! Mixer strips, and the effects and sends of the chosen one.
 
 use eframe::egui::*;
-use kanade_core::{Band, Effect, EffectKind, Id, MASTER, Send, Shape as Curve, Source, Track};
+use kanade_core::{Band, Effect, EffectKind, Id, MASTER, Send, Shape as Curve, Side, Source, Track};
 use kanade_engine::dsp::eq_response;
 use rustfft::{FftPlanner, num_complex::Complex};
 
@@ -69,14 +69,24 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
     let (track, now) = { let v = app.view(s); (v.track, v.effect) };
     // Effects that are only proposed stand between the others, where they would be.
     let mut all = s.p.track(track).map_or(vec![], |m| m.effects.clone());
-    let mut only = vec![];
+    let (mut only, mut tried, mut gone) = (vec![], vec![], vec![]);
     if let Some(k) = app.sketch(s) && s.p.track(track).is_ok() && let Ok(x) = k.song.track(track) {
+        // Those that are set differently show how they are heard, and those that go are struck out.
+        for e in &mut all {
+            match x.effects.iter().find(|n| n.id == e.id) { Some(n) if n != e => { *e = n.clone(); tried.push(e.id) } Some(_) => {} None => gone.push(e.id) }
+        }
         for (i, e) in x.effects.iter().enumerate().filter(|(_, e)| !s.p.effects().any(|o| o.id == e.id)) { all.insert(i.min(all.len()), e.clone()); only.push(e.id) }
     }
-    let there = app.on(s, now.filter(|e| only.contains(e)).unwrap_or(track));
+    let there = match now {
+        Some(e) if only.contains(&e) => app.on(s, e),
+        Some(e) if tried.contains(&e) => app.side(s, track, Side::Effect(e)),
+        None => app.side(s, track, Side::Sends),
+        _ => app.on(s, track),
+    };
+    let known = s.p.track(track).is_ok();
     let Ok(m) = there.p.track(track) else { return };
-    let owner = Owner { id: m.id, name: m.name.clone(), color: if m.id == MASTER { t.accent } else { col(m.color) }, effects: if only.is_empty() { &m.effects } else { &all }, only: &only, track: Some(m) };
-    let panel = crate::ideas::above(ui, panel, &there);
+    let owner = Owner { id: m.id, name: m.name.clone(), color: if m.id == MASTER { t.accent } else { col(m.color) }, effects: if known { &all } else { &m.effects }, only: &only, tried: &tried, gone: &gone, known, track: Some(m) };
+    let panel = crate::ideas::above(ui, panel, &there, match now { _ if !known => "", Some(_) => "This effect", None => "This" });
     effects(app, ui, panel, &owner, &there);
 }
 
@@ -105,22 +115,25 @@ fn strip(app: &mut App, ui: &mut Ui, r: Rect, m: &Track, s: &Shown) {
             _ => app.toast("Only effects go here. Drop instruments and sounds on the song above", true),
         }
     }
-    let mut pan = m.pan;
+    // On trial these may stand elsewhere.
+    let (level, side) = (app.side(s, m.id, Side::Level), app.side(s, m.id, Side::Pan));
+    let mute = if m.id == MASTER { m.mute } else { app.side(s, m.id, Side::Mute).p.track(m.id).map_or(m.mute, |t| t.mute) };
+    let mut pan = side.p.track(m.id).map_or(m.pan, |t| t.pan);
     if knob(ui, ("pan", m.id), pos2(r.center().x, r.top() + 51.0), 14.5, &mut pan, &PAN, c).changed() {
-        app.drag(s, &format!("pan {}", m.id), "Pan a track", |p| { p.track_mut(m.id)?.pan = pan; Ok(()) });
+        app.drag(&side, &format!("pan {}", m.id), "Pan a track", |p| { p.track_mut(m.id)?.pan = pan; Ok(()) });
     }
     let track = Rect::from_min_max(pos2(r.left() + 12.0, r.top() + 82.0), pos2(r.left() + 48.0, r.bottom() - 46.0));
-    let mut db = m.gain_db.max(-60.0);
+    let mut db = level.p.track(m.id).map_or(m.gain_db, |t| t.gain_db).max(-60.0);
     if track.height() > 20.0 {
         if fader(ui, ("gain", m.id), track, &mut db, c).changed() {
-            app.drag(s, &format!("gain {}", m.id), &format!("Set the level of {}", m.name), |p| { p.set_level(m.id, db) });
+            app.drag(&level, &format!("gain {}", m.id), &format!("Set the level of {}", m.name), |p| { p.set_level(m.id, db) });
         }
         let l = app.levels.get(&m.id).copied().unwrap_or_default();
         meter(&p, Rect::from_min_max(pos2(r.left() + 60.0, track.top()), pos2(r.left() + 72.0, track.bottom())), l.now, l.hold);
     }
     let y = r.bottom() - 38.0;
     label(&p, write_db(db), pos2(r.center().x, y + 28.0), Align2::CENTER_CENTER, 11.0, false, t.dim, 80.0);
-    if switch(ui, Rect::from_min_size(pos2(r.center().x - 24.0, y), vec2(22.0, 17.0)), ("m", m.id), "M", m.mute, t.accent).clicked() {
+    if switch(ui, Rect::from_min_size(pos2(r.center().x - 24.0, y), vec2(22.0, 17.0)), ("m", m.id), "M", mute, if mute != m.mute { WARM } else { t.accent }).clicked() {
         app.mute(s, m.id);
     }
     if m.id != MASTER && switch(ui, Rect::from_min_size(pos2(r.center().x + 2.0, y), vec2(22.0, 17.0)), ("s", m.id), "S", m.solo, WARM).clicked() {
@@ -153,6 +166,11 @@ pub struct Owner<'a> {
     pub effects: &'a [Effect],
     /// Those that are only proposed.
     pub only: &'a [Id],
+    /// Those that an idea sets differently, and those that it takes away.
+    pub tried: &'a [Id],
+    pub gone: &'a [Id],
+    /// The track is in the song itself.
+    pub known: bool,
     pub track: Option<&'a Track>,
 }
 
@@ -182,13 +200,14 @@ pub fn effects(app: &mut App, ui: &mut Ui, r: Rect, m: &Owner, s: &Shown) {
         let q = Rect::from_min_size(pos2(at, chips.top()), vec2(each - 5.0, 24.0));
         at += each;
         let b = button(ui, q, ("fx", e.id), e.kind.name(), if now == Some(e.id) { Kind::On } else { Kind::Plain }, 11.5);
-        if m.only.contains(&e.id) { crate::ideas::dashed(&p, q, GOOD) }
+        if m.only.contains(&e.id) || m.tried.contains(&e.id) { crate::ideas::dashed(&p, q, GOOD) }
+        if m.gone.contains(&e.id) { crate::ideas::struck(&p, q) }
         if !e.enabled { p.hline(q.shrink(6.0).x_range(), q.center().y, Stroke::new(1.2, t.dim)) ; }
         if b.clicked() { *m.chosen(app.view(s)) = Some(e.id) }
         // Its place among those of the song itself.
         let i = i - m.effects[..i].iter().filter(|x| m.only.contains(&x.id)).count();
         let last = i + 1 + m.only.len() >= m.effects.len();
-        if !m.only.contains(&e.id) && (s.idea.is_none() || m.only.is_empty()) { b.context_menu(|ui| {
+        if (s.idea.is_none() || !m.known) && ![m.only, m.tried, m.gone].iter().any(|l| l.contains(&e.id)) { b.context_menu(|ui| {
             if ui.button(if e.enabled { "Switch off" } else { "Switch on" }).clicked() { app.edit(s, "Switch an effect", |p| { let x = p.effect_mut(e.id)?; x.enabled = !x.enabled; Ok(()) }); ui.close(); }
             for (text, to, ok) in [("Earlier", i.wrapping_sub(1), i > 0), ("Later", i + 1, !last)] {
                 if ok && ui.button(text).clicked() { app.edit(s, "Move an effect", |p| { p.chain_mut(m.id)?.swap(i, to); Ok(()) }); ui.close(); }

@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, *};
 use kanade_core::theory::{self, ChordSpan, Key, Scale};
-use kanade_core::{EffectKind, Author, Clock, Content, Id, Instrument, MASTER, Note, Project, Result, Song, SongId, Source, Synth, midi};
+use kanade_core::{EffectKind, Author, Clock, Content, Id, Instrument, MASTER, Note, Project, Result, Song, Side, SongId, Source, Synth, midi};
 use kanade_engine::Sample;
 use kanade_studio::{Live, Status, Studio, home, serve, Settings};
 
@@ -436,8 +436,19 @@ impl App {
         if s.idea.is_some() || has(&s.p) { return s.clone() }
         let Some(k) = self.sketch(s).filter(|k| has(&k.song)) else { return s.clone() };
         let Some(idea) = self.table(s).home(&s.p, id) else { return s.clone() };
+        self.tried(s, &k, idea)
+    }
+    fn tried(&self, s: &Shown, k: &crate::ideas::Sketch, idea: SongId) -> Shown {
         let Ok(song) = self.studio.song(idea) else { return s.clone() };
         Shown { song, p: k.song.clone(), notes: k.heard(), idea: Some(idea), ..s.clone() }
+    }
+    /// The song as one side of a track is heard in it: its sound, its level, one of its effects. While an idea changes that
+    /// side, this is the song on trial, and changes to it go into the idea.
+    pub fn side(&mut self, s: &Shown, track: Id, side: Side) -> Shown {
+        let there = self.on(s, track);
+        if there.idea.is_some() { return there }
+        let Some(k) = self.sketch(s) else { return there };
+        match self.table(s).changes_side(track, side) { Some(idea) => self.tried(s, &k, idea), None => there }
     }
     /// The same for what is chosen: the track, or the pattern in the piano roll.
     pub fn wide(&mut self, s: &Shown) -> Shown {
