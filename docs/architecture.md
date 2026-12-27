@@ -38,7 +38,7 @@ cargo test --workspace
 
 `cargo test -p kanade-studio --test library -- --nocapture` measures every ready-made sound: tuning, loudness, and whether it ends. Real instruments are only measured where `KANADE_INSTRUMENTS` names a folder that has them. `cargo run --release -p kanade-studio --example collect -- <folder> vsco-2-ce` makes one, in `<folder>/instruments`.
 
-Set `KANADE_SILENT=1` for tests, so that nothing opens your speakers or microphone. The VST2 tests build a small plugin of their own.
+Set `KANADE_SILENT=1` for tests, so that nothing is heard and no microphone opened. With `KANADE_SILENT=clock` not even a sound card is needed: the clock drives the song, as on GitHub. The VST2 tests build a small plugin of their own.
 
 To look at one plugin without Kanade:
 

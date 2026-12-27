@@ -480,7 +480,7 @@ fn a_person_can_make_a_song_and_a_random_one_breaks_nothing() {
     // The only test here, so nothing else reads these at the same time.
     unsafe {
         std::env::set_var("KANADE_HOME", &folder);
-        std::env::set_var("KANADE_SILENT", "1");
+        if std::env::var_os("KANADE_SILENT").is_none() { std::env::set_var("KANADE_SILENT", "1") }
         std::env::set_var("KANADE_OFFLINE", "1");
         std::env::set_var("KANADE_FL", "none");
         std::env::set_var("KANADE_ASSISTANTS", "none");

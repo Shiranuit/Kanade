@@ -1,6 +1,6 @@
 //! Live playback through the computer's sound output.
 
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 
@@ -39,6 +39,15 @@ struct Feed {
 }
 
 impl Feed {
+    fn new(rate: u32, channels: usize, cores: usize) -> (Self, Producer<Command>, Consumer<Box<Plan>>, Arc<Shared>) {
+        let (commands, inbox) = RingBuffer::<Command>::new(1024);
+        let (outbox, old) = RingBuffer::<Box<Plan>>::new(1024);
+        let mut mixer = Mixer::new(rate);
+        mixer.set_cores(cores, true);
+        let shared = mixer.shared.clone();
+        let feed = Self { mixer, inbox, outbox, left: vec![0.0; 16384], right: vec![0.0; 16384], channels, rate: rate as f32, settled: false, silent: std::env::var_os("KANADE_SILENT").is_some() };
+        (feed, commands, old, shared)
+    }
     fn fill<T: Copy>(&mut self, data: &mut [T], late: Duration, convert: impl Fn(f32) -> T) {
         crate::fast_floats();
         if !std::mem::replace(&mut self.settled, true) { crate::crew::prefer_fast() }
@@ -87,7 +96,13 @@ impl Feed {
     }
 }
 
-type Started = (cpal::Stream, Producer<Command>, Consumer<Box<Plan>>, Arc<Shared>);
+/// What asks for the next piece of sound. It ends when this is dropped.
+enum Drive {
+    Card { _stream: cpal::Stream },
+    Clock { _stop: mpsc::Sender<()> },
+}
+
+type Started = (Drive, Producer<Command>, Consumer<Box<Plan>>, Arc<Shared>);
 
 fn bad(e: &dyn std::fmt::Display) -> Error {
     Error(format!("The sound output could not be opened: {e}"))
@@ -95,7 +110,7 @@ fn bad(e: &dyn std::fmt::Display) -> Error {
 
 /// Keeps a song playing while it is being edited.
 pub struct Player {
-    _stream: cpal::Stream,
+    _drive: Drive,
     commands: Producer<Command>,
     old: Consumer<Box<Plan>>,
     pub builder: Builder,
@@ -108,6 +123,10 @@ pub struct Player {
 
 impl Player {
     pub fn open(host: Box<dyn Host>, wanted: &Wanted) -> Result<Self> {
+        if std::env::var_os("KANADE_SILENT").is_some_and(|s| s == "clock") {
+            let rate = wanted.rate.unwrap_or(48000);
+            return Ok(Self::with(Self::by_clock(rate, wanted.cores), rate, "No sound card".into(), host, wanted));
+        }
         let device = devices::output(wanted.output.as_deref())?;
         let config = device.default_output_config().map_err(|e| bad(&e))?;
         let range = *config.buffer_size();
@@ -126,23 +145,33 @@ impl Player {
             }
             x => x,
         };
-        let (stream, commands, old, shared) = started?;
-        let rate = config.sample_rate;
-        let device = device.description().map(|d| d.name().to_string()).unwrap_or_else(|_| "Default output".into());
+        let name = device.description().map(|d| d.name().to_string()).unwrap_or_else(|_| "Default output".into());
+        Ok(Self::with(started?, config.sample_rate, name, host, wanted))
+    }
+
+    fn with((drive, commands, old, shared): Started, rate: u32, device: String, host: Box<dyn Host>, wanted: &Wanted) -> Self {
         let keeper = Keeper::new(&shared, rate);
         let mut builder = Builder::new(rate, host, false);
         builder.library.cores = wanted.cores;
-        Ok(Self { _stream: stream, commands, old, keeper, builder, shared, rate, device, latency: 0 })
+        Self { _drive: drive, commands, old, keeper, builder, shared, rate, device, latency: 0 }
+    }
+
+    /// For tests on computers without a sound card: a hundred times a second, as much as the time that went by.
+    fn by_clock(rate: u32, cores: usize) -> Started {
+        let (mut feed, commands, old, shared) = Feed::new(rate, 2, cores);
+        let (stop, stopped) = mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let (began, mut done, mut block) = (Instant::now(), 0, vec![0.0f32; rate as usize / 100 * 2]);
+            while let Err(mpsc::RecvTimeoutError::Timeout) = stopped.recv_timeout(Duration::from_millis(done * 10).saturating_sub(began.elapsed())) {
+                feed.fill(&mut block, Duration::ZERO, |x| x);
+                done += 1;
+            }
+        });
+        (Drive::Clock { _stop: stop }, commands, old, shared)
     }
 
     fn start(device: &cpal::Device, format: cpal::SampleFormat, config: cpal::StreamConfig, cores: usize) -> Result<Started> {
-        let (rate, channels) = (config.sample_rate, config.channels as usize);
-        let (commands, inbox) = RingBuffer::<Command>::new(1024);
-        let (outbox, old) = RingBuffer::<Box<Plan>>::new(1024);
-        let mut mixer = Mixer::new(rate);
-        mixer.set_cores(cores, true);
-        let shared = mixer.shared.clone();
-        let mut feed = Feed { mixer, inbox, outbox, left: vec![0.0; 16384], right: vec![0.0; 16384], channels, rate: rate as f32, settled: false, silent: std::env::var_os("KANADE_SILENT").is_some() };
+        let (mut feed, commands, old, shared) = Feed::new(config.sample_rate, config.channels as usize, cores);
         let late = |i: &cpal::OutputCallbackInfo| { let t = i.timestamp(); t.playback.saturating_duration_since(t.callback) };
         let trouble = |e: cpal::Error| eprintln!("Sound output: {e}");
         let stream = match format {
@@ -153,7 +182,7 @@ impl Player {
         }
         .map_err(|e| bad(&e))?;
         stream.play().map_err(|e| bad(&e))?;
-        Ok((stream, commands, old, shared))
+        Ok((Drive::Card { _stream: stream }, commands, old, shared))
     }
 
     fn send(&mut self, c: Command) {
