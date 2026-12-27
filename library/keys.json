@@ -1,43 +1,5 @@
 [
   {
-    "name": "Felt piano",
-    "about": "A piano played softly through felt, close and warm",
-    "tags": ["calm", "sad", "melody", "chords"],
-    "voices": 24,
-    "knobs": [],
-    "parts": [
-      {"name": "hiss", "part": "noise"},
-      {"name": "hammer", "part": "envelope", "attack": 0.0008, "decay": 0.006, "sustain": 0, "release": 0.01},
-      {"name": "felt", "part": "filter", "shape": "low", "input": "hammer + hiss * hammer * 0.25", "hz": "200 + hz * (0.5 + 2.2 * velocity * velocity)", "resonance": 0},
-      {"name": "string", "part": "string", "input": "felt", "hz": "hz * up(-0.0009)", "ring": "7 * up((60 - pitch) / 24)", "bright": "0.46 * (0.6 + 0.4 * velocity)", "stiff": 0.16},
-      {"name": "second", "part": "string", "input": "felt", "hz": "hz * up(0.0009)", "ring": "7 * 0.8 * up((60 - pitch) / 24)", "bright": "0.46 * (0.6 + 0.4 * velocity)", "stiff": 0.16},
-      {"name": "damper", "part": "envelope", "attack": 0.001, "decay": 0.1, "sustain": 1, "release": 0.22},
-      {"name": "wood", "part": "filter", "shape": "low", "input": "felt", "hz": 190, "resonance": 0.4}
-    ],
-    "out": "((string + second * 0.55 + wood * 0.5) * damper * velocity ^ 1.5) * 0.928",
-    "right": "((string * 0.55 + second + wood * 0.5) * damper * velocity ^ 1.5) * 0.928",
-    "room": {"amount": 0.2, "seconds": 1.0, "soft": 0.6}
-  },
-  {
-    "name": "Bright piano",
-    "about": "A clear piano that carries through other instruments",
-    "tags": ["happy", "melody", "chords"],
-    "voices": 24,
-    "knobs": [],
-    "parts": [
-      {"name": "hiss", "part": "noise"},
-      {"name": "hammer", "part": "envelope", "attack": 0.0008, "decay": 0.006, "sustain": 0, "release": 0.01},
-      {"name": "felt", "part": "filter", "shape": "low", "input": "hammer + hiss * hammer * 0.25", "hz": "700 + hz * (0.5 + 2.2 * velocity * velocity)", "resonance": 0},
-      {"name": "string", "part": "string", "input": "felt", "hz": "hz * up(-0.0009)", "ring": "9 * up((60 - pitch) / 24)", "bright": "0.7 * (0.6 + 0.4 * velocity)", "stiff": 0.2},
-      {"name": "second", "part": "string", "input": "felt", "hz": "hz * up(0.0009)", "ring": "9 * 0.8 * up((60 - pitch) / 24)", "bright": "0.7 * (0.6 + 0.4 * velocity)", "stiff": 0.2},
-      {"name": "damper", "part": "envelope", "attack": 0.001, "decay": 0.1, "sustain": 1, "release": 0.22},
-      {"name": "wood", "part": "filter", "shape": "low", "input": "felt", "hz": 190, "resonance": 0.4}
-    ],
-    "out": "((string + second * 0.55 + wood * 0.5) * damper * velocity ^ 1.5) * 0.803",
-    "right": "((string * 0.55 + second + wood * 0.5) * damper * velocity ^ 1.5) * 0.803",
-    "room": {"amount": 0.22, "seconds": 1.3, "soft": 0.5}
-  },
-  {
     "name": "Electric piano",
     "about": "Metal tines under soft hammers, with a slow sway from side to side",
     "tags": ["calm", "night", "chords"],
@@ -94,22 +56,6 @@
     ],
     "out": "((tooth + pure * fade * 0.13 + box * 0.4) * velocity ^ 1.2) * 2.6",
     "right": "((tooth * (0.9 + uneven * 0.1) + pure * fade * 0.13 + box * 0.4) * velocity ^ 1.2) * 2.6"
-  },
-  {
-    "name": "Celesta",
-    "about": "Little steel plates struck by felt, like stars",
-    "tags": ["magic", "night", "melody"],
-    "voices": 20,
-    "knobs": [],
-    "parts": [
-      {"name": "strike", "part": "envelope", "attack": 0.001, "decay": 0.09, "sustain": 0, "release": 0.05},
-      {"name": "fade", "part": "envelope", "attack": 0.002, "decay": 2.4, "sustain": 0, "release": 0.9},
-      {"name": "upper", "part": "wave", "shape": "sine", "hz": "hz * 4.0", "turn": 0},
-      {"name": "tone", "part": "wave", "shape": "sine", "hz": "hz", "turn": "upper * strike * 0.13 * velocity"},
-      {"name": "octave", "part": "wave", "shape": "sine", "hz": "hz * 2.002", "turn": 0}
-    ],
-    "out": "((tone + octave * 0.22) * fade * velocity ^ 1.4) * 0.694",
-    "right": "((tone + octave * 0.34) * fade * velocity ^ 1.4) * 0.694"
   },
   {
     "name": "Accordion",

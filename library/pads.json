@@ -109,5 +109,24 @@
     ],
     "out": "(left_soft * swell * (0.4 + 0.6 * velocity)) * 0.472",
     "right": "(right_soft * swell * (0.4 + 0.6 * velocity)) * 0.472"
+  },
+  {
+    "name": "Swirling glow",
+    "about": "It swells slowly and beats against itself",
+    "tags": ["calm", "temple", "meditation"],
+    "voices": 8,
+    "knobs": [],
+    "parts": [
+      {"name": "rub", "part": "envelope", "attack": 1.2, "decay": 0.5, "sustain": 0.9, "release": 2.5},
+      {"name": "one", "part": "wave", "shape": "sine", "hz": "hz", "turn": 0},
+      {"name": "two", "part": "wave", "shape": "sine", "hz": "hz * 1.004", "turn": 0},
+      {"name": "three", "part": "wave", "shape": "sine", "hz": "hz * 2.71", "turn": 0},
+      {"name": "four", "part": "wave", "shape": "sine", "hz": "hz * 2.722", "turn": 0},
+      {"name": "five", "part": "wave", "shape": "sine", "hz": "hz * 5.2", "turn": 0},
+      {"name": "hiss", "part": "noise"},
+      {"name": "stick", "part": "filter", "shape": "band", "input": "hiss * rub", "hz": "hz * 2.71", "resonance": 0.9}
+    ],
+    "out": "((one + two * 0.6 + three * 0.3 + four * 0.2 + five * 0.05 + stick * 0.1) * rub * velocity) * 0.35",
+    "right": "((two + one * 0.6 + four * 0.3 + three * 0.2 + five * 0.05 + stick * 0.1) * rub * velocity) * 0.35"
   }
 ]

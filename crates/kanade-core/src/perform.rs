@@ -27,7 +27,7 @@ impl Player {
         // Words that begin so: a flute is no lute.
         let has = |l: &[&str]| n.split(|c: char| !c.is_alphanumeric()).any(|w| l.iter().any(|x| w.starts_with(x)));
         if has(&["bassoon", "woodwind", "clarinet", "sax"]) { return Self::Wind }
-        if has(&["drum", "taiko", "perc", "timpani", "snare", "wood", "metal", "cymbal", "tubular", "marimba", "xylo", "glocken", "vibra", "bell", "gong"]) { Self::Struck }
+        if has(&["drum", "taiko", "perc", "timpani", "snare", "wood", "metal", "cymbal", "tubular", "marimba", "xylo", "glocken", "vibra", "bell", "gong", "chime", "mallet"]) { Self::Struck }
         else if has(&["koto", "shamisen", "biwa", "harp", "guitar", "lute", "zither", "pluck", "banjo", "piano", "dulcimer", "pizz", "mandolin", "sitar", "music box", "celesta", "kalimba"]) { Self::Plucked }
         else if has(&["violin", "viola", "cello", "string", "bass", "contrabass", "erhu", "fiddle"]) { Self::Bowed }
         else { Self::Wind }
@@ -313,6 +313,6 @@ mod tests {
 
     #[test]
     fn players_are_known_by_name() {
-        for (n, p) in [("Shakuhachi", Player::Wind), ("Flute", Player::Wind), ("Bassoon", Player::Wind), ("Trembling strings", Player::Bowed), ("Tubular bells", Player::Struck), ("Koto", Player::Plucked), ("Great drum", Player::Struck), ("Violins, low", Player::Bowed), ("Voices", Player::Wind)] { assert_eq!(Player::of(n), p, "{n}") }
+        for (n, p) in [("Shakuhachi", Player::Wind), ("Flute", Player::Wind), ("Orchestral chimes", Player::Struck), ("Swaying mallets", Player::Struck), ("Bassoon", Player::Wind), ("Trembling strings", Player::Bowed), ("Tubular bells", Player::Struck), ("Koto", Player::Plucked), ("Great drum", Player::Struck), ("Violins, low", Player::Bowed), ("Voices", Player::Wind)] { assert_eq!(Player::of(n), p, "{n}") }
     }
 }

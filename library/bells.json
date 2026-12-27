@@ -1,8 +1,8 @@
 [
   {
-    "name": "Temple bell",
-    "about": "A great bronze bell that is struck once and fills the valley",
-    "tags": ["temple", "japanese", "old", "calm"],
+    "name": "Shimmering bell",
+    "about": "A deep struck tone that shimmers for a long time",
+    "tags": ["calm", "old", "magic"],
     "voices": 12,
     "knobs": [],
     "parts": [
@@ -34,9 +34,9 @@
     "right": "((twin + metal * 0.35) * velocity ^ 1.4) * 1.29"
   },
   {
-    "name": "Church bell",
-    "about": "A heavy bell with its low hum",
-    "tags": ["village", "sacred", "grand"],
+    "name": "Humming chime",
+    "about": "A heavy, warm struck tone over a low hum",
+    "tags": ["calm", "grand"],
     "voices": 12,
     "knobs": [],
     "parts": [
@@ -48,25 +48,6 @@
     ],
     "out": "((metal + twin * 0.35) * velocity ^ 1.4) * 0.989",
     "right": "((twin + metal * 0.35) * velocity ^ 1.4) * 0.989"
-  },
-  {
-    "name": "Singing bowl",
-    "about": "A bowl rubbed with a wooden stick: it swells slowly and beats against itself",
-    "tags": ["calm", "temple", "meditation"],
-    "voices": 8,
-    "knobs": [],
-    "parts": [
-      {"name": "rub", "part": "envelope", "attack": 1.2, "decay": 0.5, "sustain": 0.9, "release": 2.5},
-      {"name": "one", "part": "wave", "shape": "sine", "hz": "hz", "turn": 0},
-      {"name": "two", "part": "wave", "shape": "sine", "hz": "hz * 1.004", "turn": 0},
-      {"name": "three", "part": "wave", "shape": "sine", "hz": "hz * 2.71", "turn": 0},
-      {"name": "four", "part": "wave", "shape": "sine", "hz": "hz * 2.722", "turn": 0},
-      {"name": "five", "part": "wave", "shape": "sine", "hz": "hz * 5.2", "turn": 0},
-      {"name": "hiss", "part": "noise"},
-      {"name": "stick", "part": "filter", "shape": "band", "input": "hiss * rub", "hz": "hz * 2.71", "resonance": 0.9}
-    ],
-    "out": "((one + two * 0.6 + three * 0.3 + four * 0.2 + five * 0.05 + stick * 0.1) * rub * velocity) * 0.35",
-    "right": "((two + one * 0.6 + four * 0.3 + three * 0.2 + five * 0.05 + stick * 0.1) * rub * velocity) * 0.35"
   },
   {
     "name": "Glass",
@@ -87,8 +68,8 @@
     "right": "((tone + upper * 0.05 * (1 - sway * 0.4) + finger * 0.05) * touch * velocity) * 0.551"
   },
   {
-    "name": "Vibraphone",
-    "about": "Metal bars with turning lids below them, which make the sound sway",
+    "name": "Swaying mallets",
+    "about": "Round struck tones that sway softly",
     "tags": ["night", "jazz", "calm", "chords"],
     "voices": 12,
     "knobs": [
@@ -160,5 +141,21 @@
     "out": "(west * velocity ^ 1.23) * 0.323",
     "right": "(east * velocity ^ 1.23) * 0.323",
     "room": {"amount": 0.31, "seconds": 2.68, "soft": 0.59}
+  },
+  {
+    "name": "Starry mallets",
+    "about": "Small, clear struck tones, like stars",
+    "tags": ["magic", "night", "melody"],
+    "voices": 20,
+    "knobs": [],
+    "parts": [
+      {"name": "strike", "part": "envelope", "attack": 0.001, "decay": 0.09, "sustain": 0, "release": 0.05},
+      {"name": "fade", "part": "envelope", "attack": 0.002, "decay": 2.4, "sustain": 0, "release": 0.9},
+      {"name": "upper", "part": "wave", "shape": "sine", "hz": "hz * 4.0", "turn": 0},
+      {"name": "tone", "part": "wave", "shape": "sine", "hz": "hz", "turn": "upper * strike * 0.13 * velocity"},
+      {"name": "octave", "part": "wave", "shape": "sine", "hz": "hz * 2.002", "turn": 0}
+    ],
+    "out": "((tone + octave * 0.22) * fade * velocity ^ 1.4) * 0.694",
+    "right": "((tone + octave * 0.34) * fade * velocity ^ 1.4) * 0.694"
   }
 ]

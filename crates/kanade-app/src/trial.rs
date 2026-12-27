@@ -261,11 +261,11 @@ fn a_person_can_make_a_song_and_a_random_one_breaks_nothing() {
     let before = h.song();
     h.app.browser.open_groups(&["Keys"]);
     h.rest();
-    let first = h.find("Felt piano").expect("it is in the group of keys");
+    let first = h.find("Electric piano").expect("it is in the group of keys");
     h.click(first);
     h.wait();
-    let felt = h.app.studio.ready_named("Felt piano", false).unwrap();
-    assert_eq!(h.app.preview.as_ref().unwrap().path, crate::app::taste_of(&felt));
+    let piano = h.app.studio.ready_named("Electric piano", false).unwrap();
+    assert_eq!(h.app.preview.as_ref().unwrap().path, crate::app::taste_of(&piano));
     let playing = |h: &Hand, want: bool| (0..100).any(|_| { std::thread::sleep(std::time::Duration::from_millis(10)); h.app.preview.as_ref().unwrap().live.status().playing == want });
     assert!(playing(&h, true));
     assert!(Arc::ptr_eq(&before, &h.song()));
@@ -274,7 +274,7 @@ fn a_person_can_make_a_song_and_a_random_one_breaks_nothing() {
     h.wait();
     assert!(playing(&h, false));
     h.choose("Keys");
-    assert!(!h.sees("Felt piano"));
+    assert!(!h.sees("Electric piano"));
     // A collection has a folder for each family of instruments.
     let real = &kanade_studio::sources::all()[0].title;
     h.choose(real);
