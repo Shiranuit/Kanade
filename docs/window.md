@@ -35,7 +35,7 @@ Built-in effects: EQ, compressor, limiter, reverb, delay, saturator, chorus and 
 
 ## Trying things
 
-- **Ideas from your assistant** appear in a bar over the song and are drawn into it. Hear each, then choose. [More](assistants.md#working-together)
+- **Ideas from your assistant** open in a panel of their own. Switch every change on and off in your song, then keep what you like. [More](assistants.md#working-together)
 - **Versions** keep the song as it is now. Compare two at the same loudness, or go back.
 - **Alternatives** are several ideas for the same place. Only the chosen one is heard.
 - **Undo** (Ctrl+Z) goes back step by step, for your changes and those of assistants.

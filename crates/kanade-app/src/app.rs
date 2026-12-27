@@ -27,6 +27,7 @@ pub enum Tab {
     Comments,
     Layers,
     Collection,
+    Ideas,
     Versions,
     Scripts,
     /// The panel of an extension.
@@ -172,6 +173,7 @@ pub struct App {
     pub orders: crate::sections::Orders,
     pub shelf: crate::collection::Shelf,
     pub versions: crate::versions::Versions,
+    pub ideas: crate::ideas::Ideas,
     pub scripts: crate::scripts::Scripts,
     pub nodes: crate::nodes::Nodes,
     pub origins: crate::origins::Origins,
@@ -298,7 +300,7 @@ impl App {
             going: Default::default(),
             orders: Default::default(),
             shelf: Default::default(),
-            versions: Default::default(),
+            versions: Default::default(), ideas: Default::default(),
             scripts: Default::default(),
             nodes: Default::default(),
             origins: Default::default(),
@@ -473,6 +475,7 @@ impl App {
                 Panel::Comments => Tab::Comments,
                 Panel::Layers => Tab::Layers,
                 Panel::Collection => Tab::Collection,
+                Panel::Ideas => Tab::Ideas,
                 Panel::Versions => Tab::Versions,
                 Panel::Scripts => Tab::Scripts,
             }).or(v.tab);
@@ -485,9 +488,8 @@ impl App {
             let mut seen: Vec<String> = self.places.keys().map(|t| t.name().to_owned()).collect();
             seen.sort();
             let at_work = match self.focus { Focus::Timeline => Tab::Playlist, Focus::Roll => Tab::Roll, Focus::Nodes => Tab::Nodes }.name().to_owned();
-            let idea = self.versions.looked.filter(|_| crate::versions::offered(self, s));
             let v = self.view(s);
-            kanade_studio::together::Focus { song: s.id, seen, at_work, track: Some(v.track), pattern: v.pattern, notes: if v.pattern.is_some() { v.roll.chosen.clone() } else { vec![] }, clips: v.clips.iter().copied().collect(), area: v.area.clone(), comment: v.thread, idea }
+            kanade_studio::together::Focus { song: s.id, seen, at_work, track: Some(v.track), pattern: v.pattern, notes: if v.pattern.is_some() { v.roll.chosen.clone() } else { vec![] }, clips: v.clips.iter().copied().collect(), area: v.area.clone(), comment: v.thread }
         });
         self.studio.together.look(f);
     }
@@ -789,7 +791,7 @@ impl App {
                     ui.label("Any assistant that speaks MCP can work here, each on its own song or together with you.");
                 } else {
                     names.iter().for_each(|n| { ui.label(format!("{n} is connected")); });
-                    if !waits.is_empty() { ui.label("It goes on as soon as you choose among its ideas, or write a comment on a part of the song."); }
+                    if !waits.is_empty() { ui.label("It goes on as soon as you keep some of its ideas, send comments on them, or write a comment on a part of the song."); }
                     ui.separator();
                 }
                 ui.label("Command for any other program that speaks MCP:");
@@ -1164,7 +1166,8 @@ impl App {
                     "collection" => v.tab = Some(Tab::Collection),
                     "scripts" => v.tab = Some(Tab::Scripts),
                     "versions" => v.tab = Some(Tab::Versions),
-                    w if w.starts_with("idea") => self.versions.looked = self.studio.proposals(s.id).get(w[4..].parse().unwrap_or(0)).map(|p| p.id),
+                    "ideas" => v.tab = Some(Tab::Ideas),
+                    w if w.starts_with("idea") => if let Some(o) = self.table(&s).offers.get(w[4..].parse().unwrap_or(0)) { self.turn(&s, o.idea.id, &o.parts(), true) },
                     "comments" => v.tab = Some(Tab::Comments),
                     "helper" => v.tab = Some(Tab::Helper),
                     "out" => self.layout.take_out(Tab::Mixer),
@@ -1257,7 +1260,7 @@ impl App {
             }
             self.keys(s);
             self.read_levels(s);
-            self.proposals(s);
+            self.ideas_come_and_go(s);
         }
         let title = s.as_ref().map_or("Kanade".into(), |s| format!("{} - Kanade", s.p.name));
         if title != self.title {
@@ -1271,14 +1274,6 @@ impl App {
         self.top_bar(ui, top, s.as_ref());
         let (tabs, rest) = rest.split_top_bottom_at_y(rest.top() + 30.0);
         self.tabs(ui, tabs);
-        let rest = match &s {
-            Some(s) if crate::versions::offered(self, s) => {
-                let (bar, rest) = rest.split_top_bottom_at_y(rest.top() + 40.0);
-                crate::versions::offer(self, ui, bar, s);
-                rest
-            }
-            _ => rest,
-        };
         match &s {
             Some(s) => dock::show(self, ui, rest, s),
             None => self.welcome(ui, rest),

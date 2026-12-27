@@ -209,7 +209,7 @@ fn an_extension_asks_first(h: &mut Hand) {
     h.choose("Done");
 }
 
-/// An assistant offers ideas: they are drawn into the song, heard, taken note by note, or chosen.
+/// An assistant offers ideas: their changes are switched on and off in the song, talked about, and kept.
 fn ideas_are_offered(h: &mut Hand) {
     use kanade_core::{Author, Note};
     h.app.create();
@@ -223,54 +223,88 @@ fn ideas_are_offered(h: &mut Hand) {
         p.add_clip(t, 0.0, 4.0, kanade_core::Content::Pattern { pattern: q })?;
         Ok((t, q))
     }).unwrap();
-    assert!(!h.sees("The song"));
+    assert!(!h.sees("You hear your song as it is"));
+    let synth = || Source::Instrument(Arc::new(kanade_core::Instrument::Synth(Default::default())));
     studio.propose(s.id, &ada, "Higher end", "", |p| { let q = p.pattern_mut(pattern)?; q.notes[1].pitch = 79; q.notes.push(Note::new(2.0, 1.0, 81, 90)); Ok(()) }).unwrap();
-    studio.propose(s.id, &ada, "Low drone", "Calm", |p| { p.add_track("Drone", Source::Instrument(Arc::new(kanade_core::Instrument::Synth(Default::default())))); Ok(()) }).unwrap();
+    studio.propose(s.id, &ada, "Low drone", "Calm", |p| { p.add_track("Drone", synth()); p.track_mut(track)?.mute = true; Ok(()) }).unwrap();
+    studio.propose(s.id, &ada, "Alone", "", |p| p.remove_track(track)).unwrap();
     let s = h.shown();
     h.app.choose(&s, track);
     h.app.view(&s).tab = Some(Page::Roll);
     h.rest();
-    // The first is drawn at once, and nothing of it is in the song.
-    for x in ["The song", "Higher end", "Low drone", "Higher end:  +2 -1 notes"] { assert!(h.sees(x), "{x}") }
-    assert_eq!(h.song().pattern(pattern).unwrap().notes.len(), 2);
-    let s = h.shown();
-    let k = h.app.sketch(&s).unwrap();
-    assert!(k.tracks.is_empty() && k.clips.len() == 1);
-    // A click on a new note takes it, and with it goes the one it replaces.
+    // The panel is there by itself, with everything off.
+    for x in ["Higher end", "Low drone", "Lead: muted", "New track Drone", "Track Lead removed", "You hear your song as it is", "Ask for more ideas", "Keep my song as it is", "Higher end:  +2 -1 notes"] { assert!(h.sees(x), "{x}") }
+    let was = h.song();
+    let on = |h: &mut Hand| { let s = h.shown(); h.app.table(&s).on };
+    assert!(on(h) == 0 && h.app.sketch(&s).is_none());
+    // Notes in the piano roll: all of them on, then one of them off with a click, and on again.
+    h.choose("Enable");
+    let pitches = |h: &mut Hand| { let s = h.shown(); h.app.table(&s).song.as_ref().map(|p| p.pattern(pattern).unwrap().notes.iter().map(|n| n.pitch).collect::<Vec<_>>()) };
+    assert_eq!(pitches(h), Some(vec![72, 79, 81]));
     let spot = |h: &mut Hand, start: f64, pitch: u8| { let s = h.shown(); let v = &h.app.view(&s).roll; let (x, y) = (54.0 + ((start - v.left) as f32 + 0.5) * v.scale, 42.0 + 38.0 + (127 - pitch) as f32 * v.row - v.top + v.row / 2.0); h.on(Page::Roll, x, y) };
     let at = spot(h, 1.0, 79);
     h.click(at);
     h.rest();
-    let pitches = |h: &mut Hand| h.song().pattern(pattern).unwrap().notes.iter().map(|n| n.pitch).collect::<Vec<_>>();
-    assert_eq!(pitches(h), [72, 79]);
-    // A right click refuses the other one, and that was all of this idea.
-    let at = spot(h, 2.0, 81);
-    h.go(at);
-    h.press(PointerButton::Secondary, true);
-    h.press(PointerButton::Secondary, false);
+    assert_eq!(pitches(h), Some(vec![72, 74, 81]));
+    assert!(h.sees("Lead, Tune: 2 new notes, 1 note gone (1 of 3 enabled)"));
+    h.click(at);
     h.rest();
-    assert_eq!((pitches(h), studio.proposals(s.id).len()), (vec![72, 79], 1));
-    // The other is chosen in the bar, which draws and plays it; then it is taken.
-    h.choose("Low drone");
-    h.wait();
-    assert!(h.sees("proposed track"));
-    // Assistants know what is chosen.
-    h.key(egui::Key::A, Modifiers::COMMAND);
+    assert_eq!(pitches(h), Some(vec![72, 79, 81]));
+    // One switch: the one before the text. The track goes silent, but only on trial.
+    let switch = |h: &mut Hand, text: &str| { let wide = |h: &mut Hand| h.find(text).unwrap(); let at = wide(h); let left = h.app.places[&Page::Ideas].left(); h.rest(); h.click(pos2(left + 12.0 + 10.0 + 15.0, at.y)); h.rest() };
+    switch(h, "Lead: muted");
+    assert!(on(h) == 2 && h.sees("Muted") && h.sees("You hear your song with 2 changes enabled"));
+    let s = h.shown();
+    let k = h.app.sketch(&s).unwrap();
+    let tags: Vec<&str> = k.tags[&track].iter().map(|t| t.0.as_str()).collect();
+    assert_eq!((tags, k.tracks.len(), k.tags.len()), (vec!["Muted", "+2 -1 notes"], 0, 1));
+    switch(h, "New track Drone");
+    assert!(on(h) == 3 && h.sees("New track"));
+    // Without the track, neither its notes nor its silence make sense.
+    switch(h, "Track Lead removed");
+    assert!(on(h) == 2 && h.sees("Removed"));
+    let s = h.shown();
+    assert!(h.app.table(&s).note.contains("because of a clash"));
+    // Off to compare, and on again.
+    h.choose("Disable all");
     h.rest();
+    if on(h) != 0 { let s = h.shown(); h.app.turn_all(&s, false); }
+    assert!(on(h) == 0 && !h.sees("Removed"));
+    h.choose("Enable them again");
+    assert_eq!(on(h), 2);
+    assert_eq!(h.song(), was);
+    // The mute switch of a track that is only muted on trial ends that.
+    switch(h, "Lead: muted");
+    assert!(on(h) == 2 && h.sees("Muted"));
+    let s = h.shown();
+    h.app.mute(&s, track);
+    assert!(on(h) == 1 && !h.song().track(track).unwrap().mute);
+    // Assistants know what is chosen and what is heard.
     let t = studio.focus_words();
-    assert!(t.contains("Lead") && t.contains("the idea \"Low drone\" by Ada"), "{t}");
-    h.choose("Accept");
+    assert!(t.contains("Lead") && t.contains("New track Drone (enabled)"), "{t}");
+    h.rest();
+    h.rest();
+    // Not convinced: a comment goes out, and everything is as before.
+    h.choose("Not convinced yet? Say what is missing");
+    h.frame(vec![Event::Text("too cold".into())]);
+    h.rest();
+    h.choose("Send 1 comment");
+    let s = h.shown();
+    assert!(on(h) == 1 && h.app.table(&s).talk.len() == 1 && h.sees("Ask for more ideas"));
+    // Kept, the panel goes, and it is one step back.
+    h.choose("Keep 1 change");
     h.rest();
     assert!(h.song().tracks.iter().any(|t| t.name == "Drone") && h.song().track(track).is_ok() && studio.proposals(s.id).is_empty());
-    assert!(!h.sees("proposed track") && !h.sees("The song"));
-    // Two that are left there for the random part, and one refused with a reason.
-    studio.propose(s.id, &ada, "One", "", |p| { p.track_mut(track)?.pan = 0.5; Ok(()) }).unwrap();
-    h.choose("Refuse...");
-    h.frame(vec![Event::Text("too wide".into())]);
-    h.key(egui::Key::Enter, Modifiers::NONE);
+    assert!(!h.app.layout.has(Page::Ideas) && !h.sees("You hear your song as it is"));
+    let s = h.shown();
+    s.song.lock().undo();
+    assert_eq!(h.song(), was);
+    // Two that are left there for the random part, one of them on.
+    for n in ["Two", "Three"] { studio.propose(s.id, &ada, n, "", |p| { let q = p.pattern_mut(pattern)?; q.notes.push(Note::new(3.0, 1.0, if n == "Two" { 60 } else { 84 }, 90)); q.notes.remove(0); p.track_mut(track)?.pan = 0.3; Ok(()) }).unwrap() }
     h.rest();
-    assert!(studio.proposals(s.id).is_empty());
-    for n in ["Two", "Three"] { studio.propose(s.id, &ada, n, "", |p| { let q = p.pattern_mut(pattern)?; q.notes.push(Note::new(3.0, 1.0, if n == "Two" { 60 } else { 84 }, 90)); q.notes.remove(0); Ok(()) }).unwrap() }
+    let s = h.shown();
+    let o = h.app.table(&s).offers[0].clone();
+    h.app.turn(&s, o.idea.id, &o.parts(), true);
     h.rest();
 }
 
@@ -617,6 +651,8 @@ fn a_person_can_make_a_song_and_a_random_one_breaks_nothing() {
     h.wait();
     println!("{changes} changes, {} songs", h.app.studio.workspace.songs().len());
     h.app.dialogs = Default::default();
+    // The mess may have left parts too small to read.
+    h.app.layout = Default::default();
     h.app.create();
     h.rest();
     instruments_are_offered(&mut h);

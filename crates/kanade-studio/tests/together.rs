@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use kanade_core::{Author, Part, Spot, note_changes};
+use kanade_studio::ideas::Lit;
 use kanade_studio::serve;
 use kanade_studio::together::Focus;
 use serde_json::json;
@@ -48,66 +49,140 @@ fn ideas_to_choose_from() {
     assert!(main.project() == before);
     let t = a.ok("proposal", json!({"song": s, "action": "ready", "text": "Which mood?"}));
     assert!(["\"Low drone\"", "Calm and dark", "\"Higher end\"", "\"Both\""].iter().all(|w| t.contains(w)), "{t}");
-    let all = studio.proposals(id);
-    assert!(all.len() == 3 && all.iter().all(|p| p.ready && p.about == "Which mood?") && all[1].begins() == Some(0.0));
+    let all = studio.table(id).offers;
+    assert!(all.len() == 3 && all.iter().all(|o| o.idea.about == "Which mood?" && o.on() == 0) && studio.table(id).song.is_none());
     // Afterwards the assistant works on the song itself again.
     a.ok("track_change", json!({"song": s, "track": "Lead", "gain_db": -2}));
     assert_eq!(main.project().tracks[1].gain_db, -2.0);
 
-    // It waits, and the window can show that. Meanwhile the user asks for more of a kind.
-    let find = |n: &str| studio.proposals(id).into_iter().find(|p| p.name == n).unwrap();
-    let mut waiter = Agent::new(&channel, "Ada");
-    let t = std::thread::spawn(move || waiter.ok("wait_for_user", json!({"song": s, "seconds": 20})));
-    until("it is shown that she waits", || studio.together.waiting() == [(Author::Agent("Ada".into()), id)]);
-    studio.more_like(find("Low drone").id, "but softer").unwrap();
-    let t = t.join().unwrap();
-    assert!(t.contains("more ideas like \"Low drone\"") && t.contains("\"but softer\"") && t.contains("`from`"), "{t}");
-    until("she no longer waits", || studio.together.waiting().is_empty());
-    assert!(a.ok("wait_for_user", json!({"song": s, "seconds": 0.2})).contains("not answered yet"));
+    // Changes are switched on one by one, and heard in the song, which does not know them.
+    let now = || studio.table(id);
+    let find = |n: &str| now().offers.into_iter().find(|o| o.idea.name == n).unwrap();
+    let live = || { let l = studio.live(id).unwrap(); l.ready(); std::thread::sleep(Duration::from_millis(60)); l.status().other };
+    let tried = || now().song.expect("something is on");
+    let has = |p: &kanade_core::Project, n: &str| p.tracks.iter().any(|t| t.name == n);
+    let drone = find("Low drone");
+    let was = main.project();
+    studio.switch(id, drone.idea.id, &drone.parts(), true).unwrap();
+    assert!(has(&tried(), "Drone") && !has(&main.project(), "Drone") && Some(kanade_studio::live::TRIAL) == live());
+    // The other idea has the same track, so there it is on as well.
+    assert_eq!(find("Both").lit.iter().filter(|l| **l == Lit::On).count(), 1);
+    assert_eq!((now().on, find("Low drone").on()), (1, 1));
+    // The user goes on working on the song meanwhile, and hears that too.
+    studio.edit(id, &Author::User, "Mute", |p| { p.tracks[1].mute = true; Ok(()) }).unwrap();
+    assert!(tried().tracks[1].mute && has(&tried(), "Drone"));
+    main.lock().undo();
+    // A pattern alone, and afterwards the song on trial again, at the place where it stood. Without a sound output nothing plays.
+    let l = studio.live(id).unwrap();
+    if l.shared().is_some() {
+        let calm = || { l.ready(); std::thread::sleep(Duration::from_millis(60)); l.status() };
+        l.seek(2.0);
+        assert!((calm().beat - 2.0).abs() < 1e-3);
+        l.play_pattern(main.project().patterns[0].id, None, 0.0);
+        assert!(calm().alone.is_some());
+        studio.switch_all(id, false).unwrap();
+        assert!(calm().alone.is_some(), "it goes on while changes are switched");
+        studio.switch_all(id, true).unwrap();
+        l.stop();
+        let st = calm();
+        assert!(st.other == Some(kanade_studio::live::TRIAL) && st.alone.is_none() && (st.beat - 2.0).abs() < 1e-3, "{:?} {}", st.other, st.beat);
+    }
+    // Everything off, to compare, and the same on again.
+    studio.switch_all(id, false).unwrap();
+    assert!(now().song.is_none() && now().before == 1 && live().is_none());
+    studio.switch_all(id, true).unwrap();
+    assert!(has(&tried(), "Drone") && now().before == 0 && live().is_some());
+    // A proposed track is heard alone without anything in the song.
+    let new = tried().tracks.iter().find(|t| t.name == "Drone").unwrap().id;
+    studio.trial_track(id, new, true).unwrap();
+    assert!(tried().track(new).unwrap().solo && main.project() == was);
+    studio.trial_track(id, new, true).unwrap();
 
     // Single notes of an idea: only the last one, and what it replaces.
-    let high = find("Higher end");
+    let high = find("Higher end").idea;
     let pattern = main.project().patterns[0].id;
-    let (new, gone) = note_changes(&main.project().pattern(pattern).unwrap().notes, &high.song.pattern(pattern).unwrap().notes);
-    let last = *new.iter().max_by(|a, b| a.start.total_cmp(&b.start)).unwrap();
+    let (come, gone) = note_changes(&main.project().pattern(pattern).unwrap().notes, &high.song.pattern(pattern).unwrap().notes);
+    let last = *come.iter().max_by(|a, b| a.start.total_cmp(&b.start)).unwrap();
     let old = kanade_core::replaced(&last, &gone).unwrap();
     assert!(last.pitch == 81 && old.pitch == 77 && last.start == old.start);
     let one = Part::Notes { pattern, gone: vec![old], new: vec![last] };
-    let heard = studio.with_parts(high.id, std::slice::from_ref(&one)).unwrap();
     let pitches = |p: &kanade_core::Project| p.pattern(pattern).unwrap().notes.iter().map(|n| n.pitch).collect::<Vec<_>>();
-    assert_eq!(pitches(&heard), [72, 74, 76, 81]);
-    studio.accept(high.id, Some(&[one]), "").unwrap();
-    assert_eq!(pitches(&main.project()), [72, 74, 76, 81]);
-    // The rest of it is still there, and refused the same way.
-    let high = find("Higher end");
-    let q = &high.song.pattern(pattern).unwrap().notes;
-    let (new, gone) = note_changes(&main.project().pattern(pattern).unwrap().notes, q);
-    assert!(new.len() == 1 && gone.len() == 1);
-    studio.refuse(high.id, Some(&[Part::Notes { pattern, gone, new }]), "too high").unwrap();
-    assert!(studio.proposals(id).iter().all(|p| p.name != "Higher end"), "nothing is left of it");
-    // She does not wait, and learns it with whatever she does next.
+    studio.switch(id, high.id, std::slice::from_ref(&one), true).unwrap();
+    assert!(pitches(&tried()) == [72, 74, 76, 81] && find("Higher end").lit == [Lit::Some(2, 4)]);
+    studio.switch(id, high.id, &[high.changes[0].part.clone()], true).unwrap();
+    assert!(pitches(&tried()) == [72, 74, 79, 81] && find("Higher end").lit == [Lit::On]);
+    studio.switch(id, high.id, &[one], false).unwrap();
+    assert!(pitches(&tried()) == [72, 74, 79, 77] && now().on == 2);
+
+    // Not convinced: comments go to her, and everything stays. She waits, and the window can show that.
+    let mut waiter = Agent::new(&channel, "Ada");
+    let t = std::thread::spawn(move || waiter.ok("wait_for_user", json!({"song": s, "seconds": 20})));
+    until("it is shown that she waits", || studio.together.waiting() == [(Author::Agent("Ada".into()), id)]);
+    studio.send_comments(id, &[(Some(drone.idea.id), "but softer".into()), (None, "more life. ".into()), (None, " ".into())]).unwrap();
+    let t = t.join().unwrap();
+    assert!(t.contains("not convinced") && t.contains("About \"Low drone\" they say: \"but softer\"") && t.contains("They say: \"more life\"") && t.contains("`from`"), "{t}");
+    until("she knows", || studio.asked(id) == [(Author::Agent("Ada".into()), true)]);
+    until("she no longer waits", || studio.together.waiting().is_empty());
+    assert!(a.ok("wait_for_user", json!({"song": s, "seconds": 0.2})).contains("not answered yet"));
+    assert!(now().on == 2 && now().talk.len() == 2);
+    a.ok("proposal", json!({"song": s, "action": "say", "idea": "Low drone", "text": "Softer it is"}));
+    assert!(now().talk.last().is_some_and(|l| l.text == "Softer it is" && l.idea == Some(drone.idea.id)) && studio.asked(id).is_empty());
+    // She offers another one beside the old ones. Its drone is another one, so both cannot be had.
+    a.ok("proposal", json!({"song": s, "action": "begin", "idea": "Soft drone", "from": "Low drone"}));
+    a.ok("track_change", json!({"song": s, "track": "Drone", "gain_db": -9}));
+    assert_eq!(now().offers.len(), 3, "not before it is ready");
+    assert_eq!(now().busy, [Author::Agent("Ada".into())]);
+    let t = a.ok("proposal", json!({"song": s, "action": "ready"}));
+    assert!(t.contains("All 4 are on offer") && t.contains("the user: but softer"), "{t}");
+    let soft = find("Soft drone");
+    studio.switch(id, soft.idea.id, &soft.parts(), true).unwrap();
+    let t = now();
+    assert!(t.note.starts_with("New track Drone (1 note) (\"Low drone\") is disabled now, because of a clash") && t.on == 2 && find("Low drone").on() == 0, "{}", t.note);
+    // What she changes of something that is on is off until the user has seen it.
+    a.ok("proposal", json!({"song": s, "action": "begin", "idea": "Soft drone"}));
+    a.ok("track_change", json!({"song": s, "track": "Drone", "gain_db": -20}));
+    a.ok("proposal", json!({"song": s, "action": "ready"}));
+    assert!(now().note.contains("was changed by Ada, so it is disabled") && find("Soft drone").on() == 0 && !has(&tried(), "Drone"));
+    // She can switch for the user, but not decide.
+    assert!(a.ok("proposal", json!({"song": s, "action": "enable", "idea": "both", "changes": [1]})).contains("on trial"));
+    assert!(a.no("proposal", json!({"song": s, "action": "keep"})).contains("Only the user") && a.no("proposal", json!({"song": s, "action": "send"})).contains("Only the user"));
+    let on: Vec<String> = now().offers.iter().flat_map(|o| o.idea.changes.iter().zip(&o.lit).filter(|x| *x.1 != Lit::Off).map(|x| x.0.text.clone())).collect();
+    assert_eq!(on, ["Lead, Tune: 2 new notes, 2 notes gone", "Lead: further right"]);
+    // What she withdraws is no longer heard.
+    a.ok("proposal", json!({"song": s, "action": "withdraw", "idea": "Soft drone"}));
+    assert_eq!(now().offers.len(), 3);
+    assert_eq!(main.project(), was, "nothing of all this is in the song");
+
+    // Deciding ends it: what is on goes into the song as one step, and she hears all of it.
+    studio.switch(id, find("Both").idea.id, &find("Both").parts(), true).unwrap();
+    let tried = tried();
+    studio.keep_changes(id, &[(None, "lovely".into())]).unwrap();
+    let p = main.project();
+    assert!(has(&p, "Drone") && p.tracks[1].pan == 0.4 && pitches(&p) == [72, 74, 79, 77] && studio.proposals(id).is_empty());
+    assert_eq!(kanade_core::differences(&p, &tried), vec![], "what was heard is what is kept");
+    assert!(live().is_none() && now().offers.is_empty() && now().talk.is_empty());
     let (_, _, r) = a.raw("song_read", json!({"song": s}));
     let t = r["content"][1]["text"].as_str().unwrap();
-    assert!(t.starts_with("MEANWHILE") && t.contains("A5 at beat 3") && t.contains("G5 at beat 2") && t.contains("\"too high\""), "{t}");
+    assert!(t.starts_with("MEANWHILE") && t.contains("In the song now") && t.contains("only these notes in Tune: new: G5 at beat 2, gone: E5 at beat 2 (\"Higher end\")") && t.contains("\"lovely\""), "{t}");
     assert!(a.raw("song_read", json!({"song": s})).2["content"][1].is_null(), "it is said once");
-
-    // Choosing one ends the others.
-    studio.accept(find("Both").id, None, "").unwrap();
-    let p = main.project();
-    assert!(p.tracks.iter().any(|t| t.name == "Drone") && p.tracks[1].pan == 0.4 && studio.proposals(id).is_empty());
-    assert!(a.ok("wait_for_user", json!({"song": s})).contains("accepted \"Both\""));
     main.lock().undo();
-    assert!(!main.project().tracks.iter().any(|t| t.name == "Drone"), "one step to undo");
+    assert_eq!(main.project(), was, "one step to undo");
 
-    // All refused, with a reason.
+    // Nothing of it, with a reason.
     for n in ["One", "Two"] {
         a.ok("proposal", json!({"song": s, "action": "begin", "idea": n}));
         a.ok("track_change", json!({"song": s, "track": "Lead", "pan": if n == "One" { -0.5 } else { 0.5 }}));
     }
+    a.ok("proposal", json!({"song": s, "action": "begin", "idea": "Three"}));
+    a.ok("track_change", json!({"song": s, "track": "Lead", "mute": true}));
     a.ok("proposal", json!({"song": s, "action": "ready"}));
-    studio.refuse_all(id, &Author::Agent("Ada".into()), "keep it in the middle").unwrap();
+    let (x, y, z) = (find("One"), find("Two"), find("Three"));
+    for o in [&x, &z, &y] { studio.switch(id, o.idea.id, &o.parts(), true).unwrap() }
+    assert!(now().note.starts_with("Lead: further left (\"One\") is disabled") && now().on == 2 && now().song.unwrap().tracks[1].mute);
+    studio.switch_all(id, false).unwrap();
+    studio.keep_changes(id, &[(None, "keep it in the middle".into())]).unwrap();
     let t = a.ok("wait_for_user", json!({"song": s}));
-    assert!(t.contains("refused all") && t.contains("in the middle") && studio.proposals(id).is_empty());
+    assert!(t.contains("kept the song as it is") && t.contains("in the middle") && studio.proposals(id).is_empty() && main.project() == was);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

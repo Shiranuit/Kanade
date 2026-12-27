@@ -24,8 +24,6 @@ pub struct Focus {
     /// A stretch of beats on some tracks.
     pub area: Option<(f64, f64, Vec<Id>)>,
     pub comment: Option<Id>,
-    /// The proposal that is drawn into the song.
-    pub idea: Option<SongId>,
 }
 
 #[derive(Default)]
@@ -61,6 +59,10 @@ impl Together {
     /// Who waits for the user, and with which song.
     pub fn waiting(&self) -> Vec<(Author, SongId)> {
         lock(&self.waiting).iter().map(|w| (w.1.clone(), w.2)).collect()
+    }
+    /// Has this assistant still to hear something?
+    pub(crate) fn unread(&self, to: &Author, song: SongId) -> bool {
+        lock(&self.said).iter().any(|x| x.0 == *to && x.1 == song)
     }
     /// A closed song has nothing more to say.
     pub(crate) fn forget(&self, song: SongId) {
@@ -121,13 +123,12 @@ impl Studio {
         if !clips.is_empty() { let _ = writeln!(s, "CHOSEN CLIPS: {}{}", clips.join("; "), if f.clips.len() > clips.len() { format!(" and {} more", f.clips.len() - clips.len()) } else { String::new() }); }
         if let Some((a, b, on)) = &f.area { let _ = writeln!(s, "CHOSEN STRETCH: beats {} to {} (bars {} to {}) on {}", num(*a), num(*b), (a / bar + 1e-6) as u32 + 1, ((b / bar - 1e-6).max(0.0)) as u32 + 1, on.iter().map(|t| of(*t)).collect::<Vec<_>>().join(", ")); }
         if let Some(c) = f.comment.and_then(|c| p.comment(c).ok()) { let _ = write!(s, "Open comment:\n{}", text::comment(&p, c)); }
-        let ideas = self.proposals(f.song);
-        let named = |id: SongId| ideas.iter().find(|i| i.id == id).map(|i| format!("{} by {}", if i.name.is_empty() { "the proposal".to_owned() } else { format!("the idea \"{}\"", i.name) }, i.by));
-        if let Some(n) = f.idea.and_then(named) { let _ = writeln!(s, "Drawn into the song: {n}"); }
+        let ideas = self.table(f.song);
+        if ideas.on > 0 { let _ = write!(s, "They hear and see the song with {} of the offered changes:\n{}", ideas.on, ideas.words()); }
         if let Some(l) = self.running(f.song) {
             let st = l.status();
             let _ = writeln!(s, "Playhead: beat {} (bar {}){}", num(st.beat), (st.beat / bar + 1e-6) as u32 + 1, if st.playing { ", playing" } else { "" });
-            if let Some(n) = st.other.filter(|x| *x != 0) { let _ = writeln!(s, "They hear {} in place of the song", named(n).unwrap_or("another version".into())); }
+            if st.other.is_some_and(|x| x != 0 && x != crate::live::TRIAL) { s += "They hear another version in place of the song\n" }
         }
         if f.notes.is_empty() && clips.is_empty() && f.area.is_none() { s += "No notes, clips or stretch are chosen\n" }
         s

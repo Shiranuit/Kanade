@@ -438,34 +438,40 @@ pub enum ProposalDo {
     List,
     /// Begin the idea named in `idea`, or go back to it. Your next changes to this song belong to it and not to the song.
     Begin,
-    /// Your ideas are complete: the user sees them all and chooses. Say in `text` what they are for.
+    /// Your ideas are complete: the user can try them. Say in `text` what they are for, or what you ask.
     Ready,
+    /// Answer what the user wrote about your ideas, in `text`.
+    Say,
     /// Give up the idea named in `idea`, or the one you work on.
     Withdraw,
-    /// Only the user can accept, refuse or ask for more of the kind. `text` tells the assistant why.
-    Accept,
-    Refuse,
-    More,
-    /// Only for the user: hear the song with the proposal, or with some of its `changes`.
-    Hear,
+    /// Switch changes of an idea on, or off, for the user to hear: all of it, or `changes`. Several ideas can be on together.
+    /// Without an idea, `disable` switches everything off, and `enable` the same on again. Use it only when they ask you to.
+    Enable,
+    Disable,
+    /// Only the user can do these. `send`: not convinced yet, everything stays, `text` and `comments` say what is missing.
+    Send,
+    /// What is enabled goes into the song, the rest is dismissed.
+    Keep,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct ProposalArgs {
     pub song: SongId,
     pub action: ProposalDo,
-    /// With `begin`: what is special about this idea, in one sentence. With `ready`: what they are for, or what you ask.
+    /// With `begin`: what is special about this idea, in one sentence.
     pub text: Option<String>,
     /// Short name of the idea, such as "Low drone".
     pub idea: Option<String>,
     /// With `begin`: a new idea begins as a copy of this one of yours, not as the song is.
     pub from: Option<String>,
-    /// Number of the proposal, from the list.
+    /// Its number, instead of its name.
     pub proposal: Option<SongId>,
     /// Numbers of single changes, from the list. All without it.
     pub changes: Option<Vec<usize>>,
     /// Of one changed pattern, only the notes that begin between these beats.
     pub beats: Option<[f64; 2]>,
+    /// With `send` and `keep`: comments on single ideas, by their names.
+    pub comments: Option<std::collections::BTreeMap<String, String>>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -1323,6 +1329,8 @@ pub enum Panel {
     Comments,
     Layers,
     Collection,
+    /// What assistants offer.
+    Ideas,
     Versions,
     Scripts,
 }
@@ -3061,9 +3069,9 @@ impl Server {
         .await
     }
 
-    #[tool(description = "Offer the user something to hear before it is in the song. For a choice, `begin` two to four ideas in turn, each with a name, make the changes for each with the usual tools, then say `ready` and use `wait_for_user`: they see each idea drawn into the song, hear it, and choose, also in part. Where the user wants to be asked first, all your changes are a proposal by themselves, and you only say `ready`")]
+    #[tool(description = "Offer the user something to hear before it is in the song. For a choice, `begin` two to four ideas in turn, each with a name, make the changes for each with the usual tools, then say `ready` and use `wait_for_user`: they switch single changes of all ideas on and off, see and hear them in the song, and keep some, or send comments and wait for more. An idea may also mute or remove tracks. Where the user wants to be asked first, all your changes are a proposal by themselves, and you only say `ready`")]
     async fn proposal(&self, Parameters(a): Parameters<ProposalArgs>, call: Call) -> Out {
-        use crate::drafts;
+        use crate::{drafts, ideas};
         let at = self.at;
         self.run(call, move |s, by| {
             let all = s.proposals(a.song);
@@ -3071,20 +3079,29 @@ impl Server {
                 Some(n) => s.idea_named(a.song, by, n).ok_or_else(|| Error(format!("You have no idea \"{}\"", n.trim()))),
                 None => s.draft_of(a.song, by, at).or_else(|| match &all.iter().filter(|p| p.by == *by).collect::<Vec<_>>()[..] { [one] => Some(one.id), _ => None }).ok_or_else(|| Error("Say which `idea`. `list` shows them".into())),
             };
-            let one = || -> Result<&drafts::Proposal> {
-                if *by != Author::User { return fail("Only the user can answer proposals. `wait_for_user` waits for that") }
-                match (a.proposal, &a.idea, &all[..]) {
-                    (Some(i), _, l) => l.iter().find(|p| p.id == i).ok_or_else(|| Error(format!("There is no proposal {i}"))),
-                    (None, Some(n), l) => l.iter().find(|p| p.name.eq_ignore_ascii_case(n.trim())).ok_or_else(|| Error(format!("There is no idea \"{n}\""))),
+            // An idea by its number or name; the only one there is needs neither.
+            let one = |t: &ideas::Table| -> Result<ideas::Offer> {
+                let l = &t.offers;
+                match (a.proposal, &a.idea, &l[..]) {
+                    (Some(i), ..) => l.iter().find(|o| o.idea.id == i).ok_or_else(|| Error(format!("There is no idea {i} on offer"))),
+                    (None, Some(n), _) => l.iter().find(|o| o.idea.name.eq_ignore_ascii_case(n.trim())).ok_or_else(|| Error(format!("There is no idea \"{}\" on offer", n.trim()))),
                     (None, None, [one]) => Ok(one),
-                    _ => fail("Say which `proposal`"),
-                }
+                    _ => fail("Say which `idea`"),
+                }.cloned()
             };
-            let song = s.song(a.song)?.project();
-            let parts = |p: &drafts::Proposal| a.changes.as_ref().map(|l| drafts::picked(p, &song, l, a.beats)).transpose();
-            let say = a.text.as_deref().unwrap_or_default();
+            let decides = |what: &str| if *by == Author::User { Ok(()) } else { fail(format!("Only the user can {what}. `wait_for_user` waits for that")) };
+            let comments = |t: &ideas::Table| -> Result<Vec<(Option<SongId>, String)>> {
+                let about = if a.idea.is_some() || a.proposal.is_some() { Some(one(t)?.idea.id) } else { None };
+                let mut l: Vec<(Option<SongId>, String)> = a.text.iter().map(|x| (about, x.clone())).collect();
+                for (n, x) in a.comments.iter().flatten() { l.push((Some(t.offers.iter().find(|o| o.idea.name.eq_ignore_ascii_case(n.trim())).ok_or_else(|| Error(format!("There is no idea \"{n}\" on offer")))?.idea.id), x.clone())) }
+                Ok(l)
+            };
             Ok(match a.action {
-                ProposalDo::List => if all.is_empty() { "Nothing waits for an answer".into() } else { all.iter().map(drafts::words).collect::<String>() },
+                ProposalDo::List => {
+                    let mut t = s.table(a.song).words();
+                    for p in all.iter().filter(|p| !p.ready) { t += &format!("Not offered yet: {}, by {}, with {} changes\n", if p.name.is_empty() { "a proposal".into() } else { format!("\"{}\"", p.name) }, p.by, p.changes.len()) }
+                    if t.is_empty() { "Nothing is on offer".into() } else { t }
+                }
                 ProposalDo::Begin => {
                     let name = a.idea.as_deref().unwrap_or_default();
                     let new = s.idea(a.song, by, at, name, a.from.as_deref())?;
@@ -3093,25 +3110,29 @@ impl Server {
                 }
                 ProposalDo::Ready => {
                     let l = s.offer(a.song, by, a.text.clone())?;
-                    s.get_ready(a.song);
-                    format!("The user sees this now. `wait_for_user` waits for what they choose\n{}", l.iter().map(drafts::words).collect::<String>())
+                    format!("{} on offer now, with every change disabled until the user enables it. `wait_for_user` waits for what they say\n{}", if l.len() == 1 { "It is".into() } else { format!("All {} are", l.len()) }, s.table(a.song).words())
                 }
                 ProposalDo::Withdraw => { s.withdraw(mine()?)?; "Given up. The song is as it was".into() }
-                ProposalDo::Accept => { let p = one()?; s.accept(p.id, parts(p)?.as_deref(), say)?; "Accepted".into() }
-                ProposalDo::Refuse => { let p = one()?; s.refuse(p.id, parts(p)?.as_deref(), say)?; "Refused".into() }
-                ProposalDo::More => { let p = one()?; s.more_like(p.id, say)?; format!("{} is told", p.by) }
-                ProposalDo::Hear => {
-                    let p = one()?;
-                    let what = match parts(p)? { Some(l) => s.with_parts(p.id, &l)?, None => p.song.clone() };
-                    s.hear(a.song, Some((p.id, what)))?;
-                    "The song is heard with the proposal".into()
+                ProposalDo::Say => { s.say(a.song, by, if a.idea.is_some() { Some(mine()?) } else { None }, a.text.as_deref().unwrap_or_default())?; "The user reads it beside your ideas".into() }
+                ProposalDo::Enable | ProposalDo::Disable => {
+                    let on = a.action == ProposalDo::Enable;
+                    let t = s.table(a.song);
+                    if a.idea.is_none() && a.proposal.is_none() && a.changes.is_none() && (!on || t.before > 0) { s.switch_all(a.song, on)? } else {
+                        let o = one(&t)?;
+                        let parts = match &a.changes { Some(l) => drafts::picked(&o.idea, &*s.song(a.song)?.project(), l, a.beats)?, None => o.parts() };
+                        s.switch(a.song, o.idea.id, &parts, on)?;
+                    }
+                    let t = s.table(a.song);
+                    if t.on == 0 { "The user hears the song as it is".into() } else { format!("The user hears the song with these on trial\n{}", t.words()) }
                 }
+                ProposalDo::Send => { decides("send comments")?; let t = s.table(a.song); s.send_comments(a.song, &comments(&t)?)?; "Sent. All ideas are still there".into() }
+                ProposalDo::Keep => { decides("decide")?; let t = s.table(a.song); s.keep_changes(a.song, &comments(&t)?)?; format!("{} changes are in the song now", t.on) }
             }.into())
         })
         .await
     }
 
-    #[tool(description = "Wait until the user chooses among your ideas, answers a proposal, or writes a comment; says what they did and why. Use it after `proposal` `ready`, or to go on working together. It ends by itself after a while: then wait again, or end your turn", annotations(read_only_hint = true))]
+    #[tool(description = "Wait until the user decides on your ideas, comments on them, or writes a comment in the song; says what they did and why. Use it after `proposal` `ready`, or to go on working together. It ends by itself after a while: then wait again, or end your turn", annotations(read_only_hint = true))]
     async fn wait_for_user(&self, Parameters(a): Parameters<WaitForUser>, call: Call) -> Out {
         let s = &self.studio;
         // Claude Code lets a tool wait for half an hour, and goes on with other things meanwhile. Others give up after a minute.

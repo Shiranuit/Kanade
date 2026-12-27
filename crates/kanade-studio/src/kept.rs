@@ -108,6 +108,11 @@ fn run_in(p: &Project, second: f64) -> f64 {
     from.max(0.0)
 }
 
+/// Does a track sound the same in both, by itself?
+pub(crate) fn same(a: &Project, b: &Project, id: Id) -> bool {
+    Face::of(a, id).is_some_and(|f| Face::of(b, id) == Some(f))
+}
+
 /// Is this one of the files kept here? Others are never touched.
 fn is_own(f: &Path) -> bool {
     f.extension().is_some_and(|e| e == "sound") && f.file_stem().and_then(|s| s.to_str()).is_some_and(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))

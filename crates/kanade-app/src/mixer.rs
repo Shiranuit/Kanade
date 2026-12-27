@@ -103,7 +103,7 @@ fn strip(app: &mut App, ui: &mut Ui, r: Rect, m: &Track, s: &Shown) {
     let y = r.bottom() - 38.0;
     label(&p, write_db(db), pos2(r.center().x, y + 28.0), Align2::CENTER_CENTER, 11.0, false, t.dim, 80.0);
     if switch(ui, Rect::from_min_size(pos2(r.center().x - 24.0, y), vec2(22.0, 17.0)), ("m", m.id), "M", m.mute, t.accent).clicked() {
-        app.edit(s, "Mute a track", |p| { let x = p.track_mut(m.id)?; x.mute = !x.mute; Ok(()) });
+        app.mute(s, m.id);
     }
     if m.id != MASTER && switch(ui, Rect::from_min_size(pos2(r.center().x + 2.0, y), vec2(22.0, 17.0)), ("s", m.id), "S", m.solo, WARM).clicked() {
         app.edit(s, "Solo a track", |p| { let x = p.track_mut(m.id)?; x.solo = !x.solo; Ok(()) });

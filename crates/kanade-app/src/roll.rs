@@ -7,7 +7,9 @@ use kanade_core::perform::{PLAYERS, Player, perform};
 
 use crate::app::{App, Focus, Shown};
 use crate::dialogs::Rename;
+use crate::ideas::Within;
 use crate::look::*;
+use kanade_studio::ideas::Lit;
 use crate::timeline::{grid, lines, playhead, snap, travel};
 use crate::{comments, sound};
 
@@ -269,17 +271,20 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
             label(&p, things.and_then(|l| l.get(&n.pitch).cloned()).unwrap_or_else(|| note_name(n.pitch, flats)), pos2(r.left() + 4.0, r.center().y), Align2::LEFT_CENTER, 8.6, true, Color32::from_black_alpha(180), r.width() - 6.0);
         }
     }
-    // What an assistant proposes: new notes are outlined, and what goes is struck out.
+    // What is on trial: new notes are outlined, and what goes is struck out.
     let idea = app.sketch(s);
+    let ideas = crate::ideas::within(&app.table(s), &s.p, q.id);
     if let Some(k) = &idea {
-        for (track, n) in &others_of(k, s, &q, channel) { if shape(n).intersects(area) { crate::versions::dashed(&p, shape(n), alpha(s.p.track(*track).or(k.song.track(*track)).map_or(GOOD, |c| col(c.color)), 110)) } }
+        for (track, n) in &others_of(k, s, &q, channel) { if shape(n).intersects(area) { crate::ideas::dashed(&p, shape(n), alpha(s.p.track(*track).or(k.song.track(*track)).map_or(GOOD, |c| col(c.color)), 110)) } }
+        // Notes of the same idea that were switched off one by one can come back.
+        for n in offs(&ideas, Some(k), q.id) { if shape(&n).intersects(area) { crate::ideas::dashed(&p, shape(&n), alpha(t.dim, 130)) } }
         if let Some((new, gone)) = k.notes.get(&q.id) {
-            for n in gone { crate::versions::struck(&p, shape(n)) }
+            for n in gone { crate::ideas::struck(&p, shape(n)) }
             for n in new {
                 let r = shape(n);
                 if !r.intersects(area) { continue }
                 p.rect_filled(r, 2.5, alpha(GOOD, 90));
-                crate::versions::dashed(&p, r, GOOD);
+                crate::ideas::dashed(&p, r, GOOD);
                 if row >= 13.0 && r.width() > 26.0 { label(&p, note_name(n.pitch, flats), pos2(r.left() + 4.0, r.center().y), Align2::LEFT_CENTER, 8.6, true, t.text, r.width() - 6.0); }
             }
         }
@@ -381,7 +386,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
             None => {}
         }
     }
-    if idea.as_ref().is_some_and(|k| proposed(app, ui, area, &q, k, &shape, s)) { return }
+    if proposed(app, ui, area, &q, &ideas, idea.as_deref(), &shape, s) { return }
     let (down, up, other, m, at) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_released(), i.pointer.secondary_down(), i.modifiers, i.pointer.latest_pos()));
     let Some(at) = at else { return };
     if r.contains_pointer() && (down || ui.input(|i| i.pointer.secondary_pressed())) { app.focus = Focus::Roll }
@@ -468,12 +473,12 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
 }
 
 /// What other tracks would play while this pattern does, where that is new.
-fn others_of(k: &crate::versions::Sketch, s: &Shown, q: &Pattern, own: Id) -> Vec<(Id, Note)> {
+fn others_of(k: &crate::ideas::Sketch, s: &Shown, q: &Pattern, own: Id) -> Vec<(Id, Note)> {
     let Some(c) = s.p.clips.iter().find(|c| c.pattern() == Some(q.id)) else { return vec![] };
     let from = c.start - c.offset;
     let mut l = vec![];
     for (c, mark) in &k.clips {
-        if *mark != crate::versions::Mark::New || c.track == own || c.end() <= from || c.start >= from + q.length { continue }
+        if *mark != crate::ideas::Mark::New || c.track == own || c.end() <= from || c.start >= from + q.length { continue }
         let Some(p) = c.pattern().and_then(|x| k.song.pattern(x).ok()) else { continue };
         let mut notes = vec![];
         kanade_core::midi::place(&p.notes, p.length, c.start - from, c.length, c.offset, &mut notes);
@@ -482,39 +487,52 @@ fn others_of(k: &crate::versions::Sketch, s: &Shown, q: &Pattern, own: Id) -> Ve
     l
 }
 
-/// Lets the user take single notes of a proposal, or all of them here. Says whether the mouse is busy with that.
-fn proposed(app: &mut App, ui: &Ui, area: Rect, q: &Pattern, k: &crate::versions::Sketch, shape: &impl Fn(&Note) -> Rect, s: &Shown) -> bool {
-    let Some((new, gone)) = k.notes.get(&q.id) else { return false };
-    if !matches!(app.view(s).roll.drag, Drag::None) { return false }
+/// New notes of ideas that are only partly on, which are off.
+fn offs(ideas: &[Within], k: Option<&crate::ideas::Sketch>, q: Id) -> Vec<Note> {
+    let on = k.and_then(|k| k.notes.get(&q));
+    ideas.iter().filter(|w| matches!(w.lit, Lit::Some(..))).flat_map(|w| &w.new).filter(|n| !on.is_some_and(|x| x.0.contains(n))).copied().collect()
+}
+
+/// Lets the user switch the notes of ideas on and off, together or one by one. Says whether the mouse is busy with that.
+fn proposed(app: &mut App, ui: &Ui, area: Rect, q: &Pattern, ideas: &[Within], k: Option<&crate::ideas::Sketch>, shape: &impl Fn(&Note) -> Rect, s: &Shown) -> bool {
+    if ideas.is_empty() || !matches!(app.view(s).roll.drag, Drag::None) { return false }
     let mut busy = false;
-    let end = k.only_gone(q.id);
-    let list = new.iter().map(|n| (true, *n)).chain(end.iter().map(|n| (false, *n)));
-    for (i, (comes, n)) in list.enumerate() {
-        let r = shape(&n).intersect(area);
-        if !r.is_positive() { continue }
-        let x = ui.interact(r, ui.scope_id().with(("proposed", i)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
-        busy |= x.hovered() || x.is_pointer_button_down_on();
-        let one = |k: &crate::versions::Sketch| if comes { k.single(q.id, Some(n), None) } else { k.single(q.id, None, Some(n)) };
-        if x.clicked() { app.answer_part(s, k.id, true, one(k)); return true }
-        if x.secondary_clicked() { app.answer_part(s, k.id, false, one(k)); return true }
-        x.on_hover_text(format!("{} {}. Click to accept this note only, right-click to refuse it", k.by, if comes { "proposes this note" } else { "would take this note away" }));
+    let off = offs(ideas, k, q.id);
+    for w in ideas.iter().filter(|w| w.lit != Lit::Off) {
+        let on = k.and_then(|k| k.notes.get(&q.id));
+        let end = w.only_gone().into_iter().filter(|n| on.is_some_and(|x| x.1.contains(n)));
+        for (i, (comes, n)) in w.new.iter().map(|n| (true, *n)).chain(end.map(|n| (false, n))).enumerate() {
+            let r = shape(&n).intersect(area);
+            if !r.is_positive() { continue }
+            let x = ui.interact(r, ui.scope_id().with(("on trial", w.idea, i)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+            busy |= x.hovered() || x.is_pointer_button_down_on();
+            let is_off = comes && off.contains(&n);
+            if x.clicked() {
+                app.turn(s, w.idea, &[if comes { w.single(q.id, Some(n), None) } else { w.single(q.id, None, Some(n)) }], is_off);
+                return true;
+            }
+            x.on_hover_text(format!("{}: {}. Click to {} only this one", w.name, if comes { "a new note" } else { "this note goes" }, if is_off { "enable" } else { "disable" }));
+        }
     }
-    // All of them at once.
-    let text = format!("{}+{} -{} notes", if k.name.is_empty() { String::new() } else { format!("{}:  ", k.name) }, new.len(), gone.len());
-    let w = ui.painter().layout_no_wrap(text.clone(), FontId::proportional(12.0 * 1.1), th().text).size().x.min(280.0) + 2.0;
-    let r = Rect::from_min_size(pos2(area.right() - w - 196.0, area.top() + 8.0), vec2(w + 186.0, 30.0));
-    if r.left() < area.left() { return busy }
+    // Each idea for these notes as a whole.
     let p = ui.painter().with_clip_rect(area);
-    shadow(&p, r, 7.0, 10, 2, 110);
-    plate(&p, r, 7.0, lift(th().raised, 12), th().raised, Some(mix(GOOD, th().bg, 0.4)));
-    let cover = ui.interact(r, ui.scope_id().with("proposed notes"), Sense::click());
-    label(&p, text, r.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, 12.0, false, th().text, w);
-    let all = || kanade_core::Part::Notes { pattern: q.id, gone: gone.clone(), new: new.clone() };
-    let yes = button(ui, Rect::from_min_size(pos2(r.right() - 168.0, r.top() + 4.0), vec2(82.0, 22.0)), "take notes", "Accept all", Kind::Accent, 11.5).on_hover_text("These notes go into the song. The rest of the proposal still waits");
-    let no = button(ui, Rect::from_min_size(pos2(r.right() - 82.0, r.top() + 4.0), vec2(76.0, 22.0)), "leave notes", "Refuse all", Kind::Plain, 11.5).on_hover_text("These notes go from the proposal. The rest of it still waits");
-    if yes.clicked() { app.answer_part(s, k.id, true, all()) }
-    if no.clicked() { app.answer_part(s, k.id, false, all()) }
-    busy || cover.contains_pointer()
+    let mut y = area.top() + 8.0;
+    for w in ideas.iter().take(5) {
+        let on = w.lit != Lit::Off;
+        let text = format!("{}:  +{} -{} notes", w.name, w.new.len(), w.gone.len());
+        let wide = ui.painter().layout_no_wrap(text.clone(), FontId::proportional(12.0 * 1.1), th().text).size().x.min(280.0) + 2.0;
+        let r = Rect::from_min_size(pos2(area.right() - wide - 104.0, y), vec2(wide + 94.0, 28.0));
+        if r.left() < area.left() || r.bottom() > area.bottom() { break }
+        shadow(&p, r, 7.0, 10, 2, 110);
+        plate(&p, r, 7.0, lift(th().raised, 12), th().raised, Some(if on { mix(GOOD, th().bg, 0.4) } else { th().line }));
+        let cover = ui.interact(r, ui.scope_id().with(("notes on trial", w.idea)), Sense::click());
+        label(&p, text, r.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, 12.0, false, if on { th().text } else { th().dim }, wide);
+        let b = button(ui, Rect::from_min_size(pos2(r.right() - 78.0, r.top() + 3.0), vec2(74.0, 22.0)), ("turn notes", w.idea), if on { "Disable" } else { "Enable" }, if on { Kind::Plain } else { Kind::Accent }, 11.5).on_hover_text(if on { "Your notes as they are" } else { "Try these notes in your song. Then click a single one to disable only that" });
+        if b.clicked() { app.turn(s, w.idea, std::slice::from_ref(&w.part), !on); return true }
+        busy |= cover.contains_pointer();
+        y += 32.0;
+    }
+    busy
 }
 
 /// Lets a key sound while it is held, one at a time.

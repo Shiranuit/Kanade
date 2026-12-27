@@ -228,12 +228,17 @@ fn clip_color(p: &Project, c: &Clip) -> Color {
 
 pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
     let t = th();
+    let rect = if app.table(s).offers.is_empty() { rect } else {
+        let (line, rest) = rect.split_top_bottom_at_y(rect.top() + 32.0);
+        crate::ideas::line(app, ui, line, s);
+        rest
+    };
     let bar = s.p.beats_per_bar as f64;
     let ruler = Rect::from_min_max(rect.min + vec2(HEAD, 0.0), pos2(rect.right(), rect.top() + RULER));
     let lanes = Rect::from_min_max(pos2(ruler.left(), ruler.bottom()), rect.max);
     let heads = Rect::from_min_max(pos2(rect.left(), ruler.bottom()), pos2(ruler.left(), rect.bottom()));
     let rows: Vec<&Track> = s.p.rows().collect();
-    // What an assistant proposes: tracks that are not there yet stand below the others.
+    // What is on trial: tracks that are not in the song yet stand below the others.
     let idea = app.sketch(s);
     let coming: &[Track] = idea.as_ref().map_or(&[], |k| &k.tracks);
     let all = (rows.len() + coming.len()) as f32;
@@ -331,17 +336,19 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
     // --- clips
     let chosen = app.view(s).clips.clone();
     let mut hits: Vec<(Rect, &Clip)> = vec![];
-    let single = s.p.tracks.iter().any(|t| s.p.is_solo(t));
+    // What is heard decides, also when it is only on trial.
+    let heard = idea.as_ref().map_or(&*s.p, |k| &*k.song);
+    let single = heard.tracks.iter().any(|t| heard.is_solo(t));
+    let quiet = |id: Id| heard.track(id).is_ok_and(|t| heard.is_muted(t) || (single && !heard.is_solo(t)));
     for c in &s.p.clips {
         let r = place(c);
         if !r.intersects(lanes) { continue; }
         hits.push((r, c));
-        let track = s.p.track(c.track).ok();
-        let silent = c.mute || track.is_some_and(|t| s.p.is_muted(t) || (single && !s.p.is_solo(t)));
+        let silent = c.mute || quiet(c.track);
         draw_clip(app, &p, s, c, r, silent, chosen.contains(&c.id), scale);
     }
 
-    if let Some(k) = &idea { propose(app, &p, s, k, &place, scale) }
+    if let Some(k) = &idea { propose(app, &p, s, k, &place, scale, &quiet) }
 
     let r = ui.interact(lanes, ui.scope_id().with("lanes"), Sense::click_and_drag());
     let hit = |at: Pos2| hits.iter().rev().find(|h| h.0.contains(at)).map(|(r, c)| { let e = 7.0_f32.min(r.width() / 4.0); (c.id, if at.x > r.right() - e { 1 } else if at.x < r.left() + e { -1 } else { 0i8 }) });
@@ -573,12 +580,12 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
     if x >= lanes.left() - 1.0 {
         playhead(&ui.painter().with_clip_rect(Rect::from_min_max(ruler.min - vec2(7.0, 0.0), lanes.max)), x, ruler.bottom() - 16.0, lanes.bottom());
     }
-    draw_heads(app, ui, heads, rect, s, top, row, coming);
+    draw_heads(app, ui, heads, rect, s, top, row, idea.as_deref());
 }
 
-/// Draws what a proposal would change: what is new is outlined, and what goes is struck out.
-fn propose(app: &App, p: &Painter, s: &Shown, k: &crate::versions::Sketch, place: &impl Fn(&Clip) -> Rect, scale: f32) {
-    use crate::versions::{Mark, dashed, struck};
+/// Draws what is on trial: what is new is outlined, and what goes is struck out.
+fn propose(app: &App, p: &Painter, s: &Shown, k: &crate::ideas::Sketch, place: &impl Fn(&Clip) -> Rect, scale: f32, quiet: &impl Fn(Id) -> bool) {
+    use crate::ideas::{Mark, dashed, struck};
     let there = Shown { p: k.song.clone(), ..s.clone() };
     let mut faint = p.clone();
     faint.multiply_opacity(0.62);
@@ -586,7 +593,7 @@ fn propose(app: &App, p: &Painter, s: &Shown, k: &crate::versions::Sketch, place
         let r = place(c);
         if !r.intersects(p.clip_rect()) { continue }
         match mark {
-            Mark::New => { draw_clip(app, &faint, &there, c, r, false, false, scale); dashed(p, r, GOOD) }
+            Mark::New => { draw_clip(app, &faint, &there, c, r, quiet(c.track), false, scale); dashed(p, r, GOOD) }
             Mark::Gone => struck(p, r),
             Mark::Inside => {
                 dashed(p, r, GOOD);
@@ -603,10 +610,11 @@ fn propose(app: &App, p: &Painter, s: &Shown, k: &crate::versions::Sketch, place
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_heads(app: &mut App, ui: &mut Ui, heads: Rect, rect: Rect, s: &Shown, top: f32, row: f32, coming: &[Track]) {
+fn draw_heads(app: &mut App, ui: &mut Ui, heads: Rect, rect: Rect, s: &Shown, top: f32, row: f32, idea: Option<&crate::ideas::Sketch>) {
     let t = th();
     ui.painter().rect_filled(Rect::from_min_max(rect.min, pos2(heads.right(), heads.top())), 0.0, t.panel);
     label(ui.painter(), "TRACKS", rect.min + vec2(16.0, RULER / 2.0), Align2::LEFT_CENTER, 10.5, true, t.faint, 100.0);
+    let coming: &[Track] = idea.map_or(&[], |k| &k.tracks);
     let mut ui = ui.new_child(UiBuilder::new().max_rect(heads).id_salt("heads"));
     ui.set_clip_rect(heads);
     let p = ui.painter().clone();
@@ -624,17 +632,21 @@ fn draw_heads(app: &mut App, ui: &mut Ui, heads: Rect, rect: Rect, s: &Shown, to
         let small = row < 42.0;
         let y = if small { r.center().y } else { r.top() + row * 0.29 };
         let kind = match &k.source { Source::Instrument(i) => match &**i { kanade_core::Instrument::Plugin(x) => x.name.clone(), i => i.kind().to_string() }, _ => "recordings".into() };
-        let name = label(&p, &k.name, pos2(r.left() + 16.0, y), Align2::LEFT_CENTER, 13.0, true, if s.p.is_muted(k) { t.faint } else { t.text }, if small { HEAD - 78.0 } else { HEAD - 60.0 });
+        // On trial it may be muted, or gone.
+        let there = idea.map(|x| x.song.track(k.id).ok());
+        let (gone, mute) = (there == Some(None), there.flatten().map_or(k.mute, |t| t.mute));
+        let tags = idea.and_then(|x| x.tags.get(&k.id));
+        let name = label(&p, &k.name, pos2(r.left() + 16.0, y), Align2::LEFT_CENTER, 13.0, true, if gone || mute || s.p.is_muted(k) { t.faint } else { t.text }, if small { HEAD - 78.0 } else if tags.is_some() { HEAD * 0.46 } else { HEAD - 60.0 });
+        if gone { p.hline(name.x_range(), name.center().y, Stroke::new(1.5, BAD)); }
         let room = r.right() - name.right() - if k.frozen { 34.0 } else { 16.0 };
         match k.layer.and_then(|l| s.p.layer(l).ok()) {
+            _ if tags.is_some_and(|l| !l.is_empty()) => if let Some(l) = tags && !small { crate::ideas::tags(&p, pos2(r.right() - 8.0, y), room, l); },
             Some(l) if !small && room > 24.0 => { label(&p, &l.name, pos2(r.right() - 8.0, y), Align2::RIGHT_CENTER, 10.0, true, mix(col(l.color), t.panel, 0.1), room); }
             None if !small && room > 34.0 && !kind.eq_ignore_ascii_case(&k.name) => { label(&p, &kind, pos2(r.right() - 8.0, y), Align2::RIGHT_CENTER, 10.0, false, t.faint, room); }
             _ => {}
         }
         let base = if small { pos2(r.right() - 56.0, r.center().y - 9.0) } else { pos2(r.left() + 16.0, r.top() + row * 0.52) };
-        if switch(&ui, Rect::from_min_size(base, vec2(22.0, 18.0)), ("m", k.id), "M", k.mute, t.accent).on_hover_text("Mute").clicked() {
-            app.edit(s, "Mute a track", |p| { let x = p.track_mut(k.id)?; x.mute = !x.mute; Ok(()) });
-        }
+        if switch(&ui, Rect::from_min_size(base, vec2(22.0, 18.0)), ("m", k.id), "M", mute, if mute != k.mute { WARM } else { t.accent }).on_hover_text(if mute != k.mute { "Muted on trial. Click to disable that change" } else { "Mute" }).clicked() { app.mute(s, k.id) }
         if switch(&ui, Rect::from_min_size(base + vec2(26.0, 0.0), vec2(22.0, 18.0)), ("s", k.id), "S", k.solo, WARM).on_hover_text("Hear this track alone").clicked() {
             app.edit(s, "Solo a track", |p| { let x = p.track_mut(k.id)?; x.solo = !x.solo; Ok(()) });
         }
@@ -667,16 +679,23 @@ fn draw_heads(app: &mut App, ui: &mut Ui, heads: Rect, rect: Rect, s: &Shown, to
             if i + 1 < rows.len() && ui.button("Move down").clicked() { app.edit(s, "Move a track", |p| p.move_track(k.id, i + 1)); ui.close(); }
             if ui.button("Remove").clicked() { app.edit(s, "Remove a track", |p| p.remove_track(k.id)); ui.close(); }
         });
-        whole.on_hover_text("Double-click to change how it sounds");
+        let about = tags.filter(|l| !l.is_empty()).map_or(String::new(), |l| format!("On trial: {}\n", l.iter().map(|x| x.0.as_str()).collect::<Vec<_>>().join(", ")));
+        whole.on_hover_text(format!("{about}Double-click to change how it sounds"));
     }
     for (i, k) in coming.iter().enumerate() {
         let r = Rect::from_min_size(pos2(heads.left(), heads.top() + (rows.len() + i) as f32 * row - top), vec2(HEAD, row - 1.0));
         if !r.intersects(heads) { continue }
         p.rect_filled(r, 0.0, mix(GOOD, t.panel, 0.9));
-        crate::versions::dashed(&p, r.shrink(2.0), alpha(GOOD, 150));
+        crate::ideas::dashed(&p, r.shrink(2.0), alpha(GOOD, 150));
         let small = row < 42.0;
-        label(&p, &k.name, pos2(r.left() + 16.0, if small { r.center().y } else { r.top() + row * 0.33 }), Align2::LEFT_CENTER, 13.0, true, mix(t.text, t.panel, 0.25), HEAD - 26.0);
-        if !small { label(&p, "proposed track", pos2(r.left() + 16.0, r.top() + row * 0.66), Align2::LEFT_CENTER, 10.5, false, GOOD, HEAD - 26.0); }
+        let y = if small { r.center().y } else { r.top() + row * 0.29 };
+        label(&p, &k.name, pos2(r.left() + 16.0, y), Align2::LEFT_CENTER, 13.0, true, mix(t.text, t.panel, 0.1), if small { HEAD - 78.0 } else { HEAD - 100.0 });
+        if !small { crate::ideas::tags(&p, pos2(r.right() - 8.0, y), 90.0, &[("New track".into(), GOOD)]); }
+        let base = if small { pos2(r.right() - 56.0, r.center().y - 9.0) } else { pos2(r.left() + 16.0, r.top() + row * 0.52) };
+        for (n, (text, on, color, about)) in [("M", k.mute, t.accent, "Mute it while you try it"), ("S", k.solo, WARM, "Hear this track alone")].into_iter().enumerate() {
+            if switch(&ui, Rect::from_min_size(base + vec2(26.0 * n as f32, 0.0), vec2(22.0, 18.0)), (text, k.id), text, on, color).on_hover_text(about).clicked()
+                && let Err(e) = app.studio.trial_track(s.id, k.id, n == 1) { app.toast(e.0, true) }
+        }
     }
     let y = heads.top() + (rows.len() + coming.len()) as f32 * row - top;
     let plus = button(&ui, Rect::from_min_size(pos2(heads.left() + 10.0, y + 5.0), vec2(HEAD - 20.0, 24.0)), "add", "+ Track", Kind::Ghost, 12.0);

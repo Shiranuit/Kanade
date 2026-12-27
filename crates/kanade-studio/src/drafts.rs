@@ -25,6 +25,8 @@ pub struct Draft {
     pub name: String,
     /// What the assistant asks about all of its ideas together.
     pub about: String,
+    /// How the copy was when the user last saw it, but for what came from the song.
+    seen: Arc<Project>,
     /// The connection that works on this one now. Another session of the same assistant is not drawn into it.
     now: Option<u64>,
 }
@@ -86,10 +88,11 @@ impl Studio {
         // Numbers for new things that neither the song nor another idea gives out meanwhile.
         let highest = lock(&self.drafts).iter().filter(|d| d.of == song).filter_map(|d| Some(self.workspace.song(d.id).ok()?.project().next_id)).fold(base.next_id, Id::max);
         copy.next_id = highest + 100_000;
-        let id = self.workspace.create_draft(copy, song).id;
+        let made = self.workspace.create_draft(copy, song);
+        let (id, seen) = (made.id, made.project());
         let mut all = lock(&self.drafts);
         all.iter_mut().filter(|d| d.of == song && d.now == Some(at)).for_each(|d| d.now = None);
-        all.push(Draft { id, of: song, by: by.clone(), base: base.clone(), ready: false, text: String::new(), name, about: String::new(), now: Some(at) });
+        all.push(Draft { id, of: song, by: by.clone(), base: base.clone(), ready: false, text: String::new(), name, about: String::new(), seen, now: Some(at) });
         id
     }
     /// Begins an idea of this name, or goes back to it: what the assistant does from now on belongs to it. A new one can
@@ -102,7 +105,7 @@ impl Studio {
             for d in lock(&self.drafts).iter_mut().filter(|d| d.of == song) { if d.id == id { d.now = Some(at) } else if d.now == Some(at) { d.now = None } }
             return Ok(false);
         }
-        if lock(&self.drafts).iter().filter(|d| d.of == song && d.by == *by).count() >= 8 { return fail("Eight ideas at once are too many to choose from. Withdraw some") }
+        if lock(&self.drafts).iter().filter(|d| d.of == song && d.by == *by && !d.ready).count() >= 8 { return fail("Eight ideas at once are too many to choose from. Withdraw some") }
         let base = self.workspace.song(song)?.project();
         let other = match from {
             Some(f) => {
@@ -136,12 +139,12 @@ impl Studio {
         if Arc::ptr_eq(&now, &d.base) { return }
         let list = differences(&d.base, &now);
         if !list.is_empty() {
-            let mut p = (*copy.project()).clone();
+            let mine = copy.project();
+            let mut p = (*mine).clone();
             for c in list { let _ = p.take_over(&d.base, &now, &c.part); }
-            let next = p.next_id;
             p.versions = now.versions.clone();
-            p.next_id = next;
             copy.lock().replace(p, None);
+            if Arc::ptr_eq(&mine, &d.seen) { d.seen = copy.project() }
         }
         d.base = now;
     }
@@ -156,14 +159,22 @@ impl Studio {
             Some(Proposal { id, by: d.by.clone(), ready: d.ready, text: d.text.clone(), name: d.name.clone(), about: d.about.clone(), changes: differences(&d.base, &p), song: p })
         }).collect()
     }
+    /// Those that their assistant has changed since the user last saw them, as they were then.
+    pub(crate) fn reworked(&self, song: SongId) -> Vec<(SongId, Arc<Project>)> {
+        lock(&self.drafts).iter_mut().filter(|d| d.of == song).filter_map(|d| {
+            let now = self.workspace.song(d.id).ok()?.project();
+            if Arc::ptr_eq(&now, &d.seen) { return None }
+            Some((d.id, std::mem::replace(&mut d.seen, now)))
+        }).collect()
+    }
     /// How many proposals wait for the user, for all songs.
     pub fn offers(&self) -> usize {
         lock(&self.drafts).iter().filter(|d| d.ready).count()
     }
-    /// A number that changes whenever a proposal for the song, or the song, does.
+    /// A number that changes whenever a proposal for the song, or the song, does, or what is tried of them.
     pub fn proposals_stamp(&self, song: SongId) -> u64 {
         let of = |id| self.workspace.song(id).map_or(0, |s| s.lock().revision());
-        lock(&self.drafts).iter().filter(|d| d.of == song).fold(of(song), |n, d| n.wrapping_mul(31).wrapping_add(of(d.id) * 2 + d.ready as u64).wrapping_add(d.id as u64 * 7919))
+        lock(&self.drafts).iter().filter(|d| d.of == song).fold(of(song).wrapping_add(self.trial_stamp(song) << 32), |n, d| n.wrapping_mul(31).wrapping_add(of(d.id) * 2 + d.ready as u64).wrapping_add(d.id as u64 * 7919))
     }
 
     /// Says what one of them is.
@@ -176,7 +187,7 @@ impl Studio {
         let mine = || self.proposals(song).into_iter().filter(|p| p.by == *by).collect::<Vec<_>>();
         let list = mine();
         if list.is_empty() { return fail("You have no proposal for this song. It begins with your first change, or with an idea: action `begin`") }
-        if let Some(p) = list.iter().find(|p| p.changes.is_empty()) { return fail(format!("{} changes nothing yet", if p.name.is_empty() { "The proposal".into() } else { format!("The idea \"{}\"", p.name) })) }
+        if let Some(p) = list.iter().find(|p| !p.ready && p.changes.is_empty()) { return fail(format!("{} changes nothing yet", if p.name.is_empty() { "The proposal".into() } else { format!("The idea \"{}\"", p.name) })) }
         let ask = self.workspace.song(song)?.project().ask;
         let one = list.len() == 1;
         for d in lock(&self.drafts).iter_mut().filter(|d| d.of == song && d.by == *by) {
@@ -184,6 +195,7 @@ impl Studio {
             if !ask { d.now = None }
             match &text { Some(t) if one => d.text = t.clone(), Some(t) => d.about = t.clone(), None => {} }
         }
+        self.came_back(song, by);
         Ok(mine())
     }
     /// The one the assistant works on now, at this connection. A proposal without a name goes on at the next one.
@@ -200,112 +212,13 @@ impl Studio {
         lock(&self.drafts).iter().find(|d| d.id == id && !d.name.is_empty()).map_or(String::new(), |d| format!("THIS IS THE SONG WITH YOUR IDEA \"{}\", which you work on now. The song itself is as it was\n", d.name))
     }
 
-    /// Takes some parts of a proposal into the song, or all of it. It ends when nothing of it is left.
-    /// Taking the whole of an idea decides for it: the assistant's other ideas go. It is told, with the user's words.
-    pub fn accept(&self, draft: SongId, parts: Option<&[Part]>, say: &str) -> Result<()> {
-        let (of, by, text) = self.known(draft)?;
-        self.current(draft)?;
-        self.follow(draft);
-        let new = self.workspace.song(draft)?.project();
-        let song = self.workspace.song(of)?;
-        let old = song.project();
-        let list = parts.map_or_else(|| differences(&old, &new).into_iter().map(|c| c.part).collect(), <[Part]>::to_vec);
-        let label = if text.is_empty() { "Accept a proposal".into() } else { format!("Accept: {text}") };
-        self.edit(of, &by, &label, |p| list.iter().try_for_each(|x| p.take_over(&old, &new, x)))?;
-        let title = self.title(draft);
-        if parts.is_none() {
-            let others: Vec<SongId> = lock(&self.drafts).iter().filter(|d| d.of == of && d.by == by && d.id != draft).map(|d| d.id).collect();
-            self.tell_agent(&by, of, format!("accepted {title}. It is in the song now{}", if others.is_empty() { "" } else { ", and your other ideas are gone" }), say);
-            for d in others { self.end_draft(d)? }
-            return self.end_draft(draft);
-        }
-        self.tell_agent(&by, of, format!("took this from {title}: {}", self.said(&old, &new, &list)), say);
-        self.follow(draft);
-        self.end_if_empty(draft)
-    }
-    /// Gives up some parts of a proposal, or all of it. The assistant is told, with the user's reason.
-    pub fn refuse(&self, draft: SongId, parts: Option<&[Part]>, say: &str) -> Result<()> {
-        let (of, by, _) = self.known(draft)?;
-        let title = self.title(draft);
-        let Some(parts) = parts else {
-            self.tell_agent(&by, of, format!("refused {title}"), say);
-            return self.end_draft(draft);
-        };
-        self.follow(draft);
-        let base = self.workspace.song(of)?.project();
-        let copy = self.workspace.song(draft)?;
-        let mut p = (*copy.project()).clone();
-        let new = p.clone();
-        for x in parts { p.take_over(&new, &base, &x.back())? }
-        self.tell_agent(&by, of, format!("refused this from {title}: {}", self.said(&base, &new, parts)), say);
-        copy.lock().replace(p, None);
-        self.end_if_empty(draft)
-    }
-    /// None of what an assistant offers for a song.
-    pub fn refuse_all(&self, of: SongId, by: &Author, say: &str) -> Result<()> {
-        let list: Vec<SongId> = lock(&self.drafts).iter().filter(|d| d.of == of && d.by == *by && d.ready).map(|d| d.id).collect();
-        match list[..] {
-            [] => fail("There is no proposal"),
-            [one] => self.refuse(one, None, say),
-            _ => {
-                self.tell_agent(by, of, "refused all of your ideas".into(), say);
-                list.into_iter().try_for_each(|d| self.end_draft(d))
-            }
-        }
-    }
-    /// The user likes where this goes and would hear more of the kind. Everything stays until they choose.
-    pub fn more_like(&self, draft: SongId, say: &str) -> Result<()> {
-        let (of, by, _) = self.known(draft)?;
-        let (title, name) = (self.title(draft), lock(&self.drafts).iter().find(|d| d.id == draft).map(|d| d.name.clone()).unwrap_or_default());
-        let how = if name.is_empty() { "It still waits. Offer ideas beside it: `proposal` with `begin` and a new `idea`".to_owned() } else { format!("It still waits. Begin new ones from it: `proposal` with `begin`, a new `idea`, and `from`: \"{name}\"") };
-        self.tell_agent(&by, of, format!("would like more ideas like {title}. {how}"), say);
-        Ok(())
-    }
     /// An assistant takes back what it proposed. It need not be told.
     pub(crate) fn withdraw(&self, draft: SongId) -> Result<()> {
-        self.end_draft(draft)
-    }
-    /// The song with only some parts of a proposal, to hear them by themselves.
-    pub fn with_parts(&self, draft: SongId, parts: &[Part]) -> Result<Arc<Project>> {
-        let (of, ..) = self.known(draft)?;
-        self.follow(draft);
-        let (old, new) = (self.workspace.song(of)?.project(), self.workspace.song(draft)?.project());
-        let mut p = (*old).clone();
-        parts.iter().try_for_each(|x| p.take_over(&old, &new, x))?;
-        Ok(Arc::new(p))
-    }
-    fn title(&self, draft: SongId) -> String {
-        lock(&self.drafts).iter().find(|d| d.id == draft).filter(|d| !d.name.is_empty()).map_or("your proposal".into(), |d| format!("\"{}\"", d.name))
-    }
-    /// Names parts the way they were shown.
-    fn said(&self, old: &Project, new: &Project, parts: &[Part]) -> String {
-        let all = differences(old, new);
-        parts.iter().map(|x| match x {
-            Part::Notes { pattern, gone, new: come } => {
-                let name = old.pattern(*pattern).map_or("?", |q| q.name.as_str());
-                let of = |l: &[kanade_core::Note]| l.iter().take(12).map(|n| format!("{} at beat {}", kanade_core::theory::note_name(n.pitch, false), (n.start * 1000.0).round() / 1000.0)).collect::<Vec<_>>().join(", ");
-                format!("in {name}, {}", [(come, "new"), (gone, "gone")].into_iter().filter(|x| !x.0.is_empty()).map(|(l, w)| format!("{w}: {}", of(l))).collect::<Vec<_>>().join("; "))
-            }
-            x => all.iter().find(|c| c.part == *x).map_or("a part".into(), |c| c.text.clone()),
-        }).collect::<Vec<_>>().join("; ")
-    }
-    /// Works out how loud everything on offer is, so that each is heard at once when the user wants it.
-    pub(crate) fn get_ready(self: &Arc<Self>, song: SongId) {
-        let studio = Arc::downgrade(self);
-        std::thread::spawn(move || {
-            let Some(s) = studio.upgrade() else { return };
-            let mut list: Vec<Arc<Project>> = s.proposals(song).into_iter().map(|p| p.song).collect();
-            list.extend(s.workspace.song(song).ok().map(|x| x.project()));
-            // One that cannot be played says so when it is chosen.
-            for p in list { let _ = s.loudness_of(&p); }
-        });
-    }
-    fn known(&self, draft: SongId) -> Result<(SongId, Author, String)> {
-        lock(&self.drafts).iter().find(|d| d.id == draft).map(|d| (d.of, d.by.clone(), if d.name.is_empty() { d.text.chars().take(60).collect() } else { d.name.clone() })).ok_or_else(|| Error(format!("There is no proposal {draft}")))
-    }
-    fn end_if_empty(&self, draft: SongId) -> Result<()> {
-        let (of, ..) = self.known(draft)?;
-        if differences(&*self.workspace.song(of)?.project(), &*self.workspace.song(draft)?.project()).is_empty() { self.end_draft(draft) } else { Ok(()) }
+        let of = self.main_of(draft);
+        self.end_draft(draft)?;
+        // It may be heard just now.
+        self.table(of);
+        Ok(())
     }
     pub(crate) fn end_draft(&self, draft: SongId) -> Result<()> {
         lock(&self.drafts).retain(|d| d.id != draft);
@@ -336,19 +249,20 @@ impl Studio {
         Ok((louder(a, (least - x).min(0.0)), louder(b, (least - y).min(0.0))))
     }
 
-    /// Lets another version, or a proposal, play in place of the song, without a break and equally loud. `None` goes back.
+    /// Lets another version play in place of the song, without a break and equally loud. `None` goes back to the song, with
+    /// whatever is on trial.
     pub fn hear(&self, song: SongId, other: Option<(Id, Arc<Project>)>) -> Result<()> {
+        let Some((id, other)) = other else { return self.hear_trial(song) };
         let live = self.live(song)?;
-        let Some((id, other)) = other else { live.hear(None); return Ok(()) };
         let (_, b) = self.evened(&self.current(song)?, &other)?;
-        live.hear(Some(Heard { id, song: Arc::new(b) }));
+        live.hear(Some(Heard { id, song: Arc::new(b), base: None }));
         Ok(())
     }
     /// The song itself, as quiet as it must be to compare it with another. Heard under the number 0.
     pub fn hear_itself(&self, song: SongId, beside: &Arc<Project>) -> Result<()> {
         let live = self.live(song)?;
         let (a, _) = self.evened(&self.current(song)?, beside)?;
-        live.hear(Some(Heard { id: 0, song: Arc::new(a) }));
+        live.hear(Some(Heard { id: 0, song: Arc::new(a), base: None }));
         Ok(())
     }
     /// A version, a proposal, or nothing for the song itself.
@@ -368,14 +282,6 @@ impl Studio {
         drop(old);
         let _ = self.workspace.close(id, true);
     }
-}
-
-/// What was changed, with numbers to answer by.
-pub fn words(p: &Proposal) -> String {
-    let mut t = format!("Proposal {}{} by {}{}{}\n", p.id, if p.name.is_empty() { String::new() } else { format!(" \"{}\"", p.name) }, p.by, if p.ready { "" } else { ", still being written" }, if p.text.is_empty() { String::new() } else { format!(": {}", p.text) });
-    if p.changes.is_empty() { t += "  Nothing is changed yet\n" }
-    for (i, c) in p.changes.iter().enumerate() { t += &format!("  {}. {}\n", i + 1, c.text) }
-    t
 }
 
 /// The parts with these numbers. With `beats`, only the notes of one changed pattern that begin there.

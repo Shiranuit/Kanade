@@ -26,22 +26,26 @@ Several assistants can work at once, on different songs or on the same one.
 
 ## Working together
 
-**Ideas to choose from.** Ask for them: "Give me three ideas for a bass here". The assistant makes each beside your song, and a bar over the song offers them:
+**Ideas to choose from.** Ask for them: "Give me three ideas for a bass here". The assistant makes each beside your song, and the *Ideas* panel opens with a switch for every single change: a new track, new notes, an effect, a level, a track that is muted or removed.
 
-- Click an idea to hear it, at the same place and equally loud. *The song* plays yours again.
-- New notes and tracks are outlined in green, and what would go is struck out in red.
-- *Choose this one* puts it into the song, and the others go. *More like this...* and *None of these...* tell the assistant why, if you write a few words.
-- *Details* lists every change. Hear one by itself, accept it or refuse it. In the piano roll, a click accepts a single note and a right-click refuses it.
+- **Everything starts disabled**, so your song sounds as before. Enable a change, and it plays in your song, also while it is playing. You can mix changes of several ideas. If two cannot go together, such as two levels for one track, the first is disabled and the panel says so.
+- **You see what you hear.** In the song, new tracks and notes are outlined in green, what goes is struck out in red, and the head of each track says what is different. The line above the song tells how many changes are enabled. *Disable all* and *Enable them again* let you compare.
+- Hear a proposed track alone with its *S* button, like any other track. In the piano roll, enable an idea's notes, then click a single one to disable only that.
+- **Comment** on one idea, or on all of it.
+- **Not convinced yet?** *Send comments* keeps nothing and loses nothing. The assistant answers with more ideas beside the first ones, as often as you like.
+- **Decided?** *Keep changes* puts what is enabled into your song, as one step you can undo. The rest is dismissed, and the assistant is told what you kept and what you wrote.
+
+Until you keep them, changes are never saved or exported with your song.
 
 **"This" and "here".** The assistant can see what you have chosen in the window: notes, clips, a stretch, a track. So "make this warmer" is enough.
 
-**Waiting for you.** After offering something, an assistant can wait: the top of the window says so. It goes on as soon as you choose, refuse or write a comment. If it has stopped waiting, it learns your answer when you next write to it, since a program cannot wake an assistant by itself.
+**Waiting for you.** After offering something, an assistant can wait: the top of the window says so. It goes on as soon as you send comments, decide on its ideas or write a comment in the song. If it has stopped waiting, it learns your answer when you next write to it, since a program cannot wake an assistant by itself.
 
 **Comments.** Choose some notes or a stretch of a track and write what should change: "warmer", "this enters too early". The assistant finds the comment with the notes it is about, does the work and answers in the thread. You close it.
 
 **Undo.** Every change is a step in the history, with the name of who made it.
 
-**Asking first.** Assistants change songs directly unless they offer ideas. If you would rather decide every time, turn on *Assistants ask me first* in the *Versions* panel. All their work then waits for you in the same way.
+**Asking first.** Assistants change songs directly unless they offer ideas. If you would rather decide every time, turn on *Assistants ask me first* in the *Ideas* panel. All their work then waits for you there in the same way.
 
 **Recording** starts only when you have asked for it, and the window always shows it.
 

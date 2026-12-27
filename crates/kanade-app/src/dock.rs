@@ -9,7 +9,7 @@ use crate::app::{App, Shown, Tab};
 use crate::look::*;
 use crate::{browser, collection, comments, helper, layers, mixer, roll, sound, timeline};
 
-pub const ALL: [Tab; 12] = [Tab::Playlist, Tab::Roll, Tab::Mixer, Tab::Sound, Tab::Nodes, Tab::Layers, Tab::Browser, Tab::Collection, Tab::Helper, Tab::Comments, Tab::Versions, Tab::Scripts];
+pub const ALL: [Tab; 13] = [Tab::Playlist, Tab::Roll, Tab::Mixer, Tab::Sound, Tab::Nodes, Tab::Layers, Tab::Browser, Tab::Collection, Tab::Helper, Tab::Comments, Tab::Ideas, Tab::Versions, Tab::Scripts];
 
 impl Tab {
     pub fn name(self) -> &'static str {
@@ -22,6 +22,7 @@ impl Tab {
             Self::Layers => "Layers",
             Self::Browser => "Browser",
             Self::Collection => "Collection",
+            Self::Ideas => "Ideas",
             Self::Versions => "Versions",
             Self::Scripts => "Scripts",
             Self::Helper => "Helper",
@@ -39,7 +40,8 @@ impl Tab {
             Self::Layers => "Groups of tracks, heard and exported as one (F8)",
             Self::Browser => "Instruments, effects and sounds to drag into the song",
             Self::Scripts => "Small programs that work on the song: many changes at once, rhythms, curves, sounds of your own",
-            Self::Versions => "What assistants propose, how the song was before, and alternatives for parts of it",
+            Self::Ideas => "What assistants offer. Try every change in your song, then keep what you like",
+            Self::Versions => "How the song was before, and alternatives for parts of it",
             Self::Collection => "Songs that belong together, and the melodies, sounds and styles they share",
             Self::Helper => "Ideas for chords, and a look over your notes",
             Self::Extension(_) => "The panel of an extension",
@@ -69,7 +71,10 @@ impl Default for Layout {
 
 impl Layout {
     pub fn read(v: Option<&serde_json::Value>) -> Self {
-        v.and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default()
+        let mut l: Self = v.and_then(|v| serde_json::from_value(v.clone()).ok()).unwrap_or_default();
+        // It opens by itself when there is something in it.
+        l.hide(Tab::Ideas);
+        l
     }
     pub fn has(&self, t: Tab) -> bool {
         self.out.contains(&t) || self.docks.find_tab(&t).is_some()
@@ -81,17 +86,17 @@ impl Layout {
         } else if let Some(path) = self.docks.find_tab(&t) {
             let _ = self.docks.set_active_tab(path);
         } else {
-            self.put(t);
+            self.put(t, ctx.content_rect().width());
         }
     }
     /// Beside the parts it usually lies with.
-    fn put(&mut self, t: Tab) {
+    fn put(&mut self, t: Tab, wide: f32) {
         let friends: &[Tab] = match t {
             Tab::Comments => &[Tab::Versions, Tab::Helper, Tab::Browser],
             Tab::Versions => &[Tab::Comments, Tab::Helper, Tab::Browser],
             Tab::Collection => &[Tab::Browser, Tab::Helper, Tab::Comments],
             Tab::Browser | Tab::Helper => &[Tab::Browser, Tab::Collection, Tab::Helper, Tab::Comments],
-            Tab::Playlist => &[],
+            Tab::Playlist | Tab::Ideas => &[],
             _ => &[Tab::Roll, Tab::Mixer, Tab::Sound, Tab::Nodes, Tab::Layers],
         };
         let near = friends.iter().filter(|f| **f != t).find_map(|f| self.docks.find_main_surface_tab(f));
@@ -101,6 +106,8 @@ impl Layout {
             None if main.is_empty() => main.push_to_first_leaf(t),
             None => match t {
                 Tab::Browser | Tab::Collection | Tab::Helper | Tab::Comments | Tab::Versions => { main.split_left(NodeIndex::root(), 0.17, vec![t]); }
+                // Beside the whole song, as wide as its texts need. The number is what the others keep.
+                Tab::Ideas => { main.split_right(NodeIndex::root(), 1.0 - (350.0 / wide.max(1.0)).clamp(0.12, 0.45), vec![t]); }
                 Tab::Playlist => { main.split_above(NodeIndex::root(), 0.5, vec![t]); }
                 _ => { main.split_below(NodeIndex::root(), 0.55, vec![t]); }
             },
@@ -145,6 +152,7 @@ fn draw(app: &mut App, ui: &mut Ui, t: Tab, s: &Shown) {
         Tab::Layers => layers::show(app, &mut c, rect, s),
         Tab::Helper => helper::show(app, &mut c, rect, s),
         Tab::Comments => comments::show(app, &mut c, rect, s),
+        Tab::Ideas => crate::ideas::show(app, &mut c, rect, s),
         Tab::Versions => crate::versions::show(app, &mut c, rect, s),
         Tab::Scripts => crate::scripts::show(app, &mut c, rect, s),
         Tab::Extension(n) => crate::panels::show(app, &mut c, rect, s, n),
@@ -243,7 +251,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
         });
         if back {
             l.hide(t);
-            l.put(t);
+            l.put(t, ui.ctx().content_rect().width());
         }
     }
     if l.out.iter().any(|t| !app.places.contains_key(t)) { ui.ctx().request_repaint() }

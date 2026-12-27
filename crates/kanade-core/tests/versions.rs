@@ -50,17 +50,21 @@ fn parts_are_taken_over_one_by_one() {
 
     let list = differences(&old, &new);
     let find = |w: &str| list.iter().find(|c| c.text.contains(w)).unwrap_or_else(|| panic!("{w}: {list:#?}"));
-    assert_eq!(find("Flute: -3.0 dB, Reverb added").track, Some(flute));
-    assert!(find("Tune: 2 new notes, 1 note gone").beats == Some((0.0, 4.0)));
+    assert_eq!(find("Flute: 3.0 dB quieter").track, Some(flute));
+    assert!(find("Harp: also plays into Hall").part == Part::Side(harp, Side::Sends));
+    assert!(find("Flute, Tune: 2 new notes, 1 note gone").beats == Some((0.0, 4.0)));
     // The user went on working meanwhile, on the same track and the same notes.
     let mut mine = old.clone();
     mine.track_mut(flute).unwrap().pan = 0.5;
     mine.pattern_mut(tune).unwrap().notes[0].pitch = 48;
     let own = mine.add_pattern("Mine", 4.0);
-    mine.take_over(&old, &new, &find("Flute: -3.0").part).unwrap();
-    mine.take_over(&old, &new, &find("Tune").part).unwrap();
-    // The new notes bring their track and its layer along.
-    mine.take_over(&old, &new, &find("New notes Low").part).unwrap();
+    mine.take_over(&old, &new, &find("Flute: 3.0").part).unwrap();
+    assert!(mine.track(flute).unwrap().effects.is_empty(), "each by itself");
+    mine.take_over(&old, &new, &find("Flute: Reverb added").part).unwrap();
+    mine.take_over(&old, &new, &find("Flute, Tune").part).unwrap();
+    // A new track comes with its notes and its layer.
+    assert!(!list.iter().any(|c| c.text.contains("Low")), "{list:#?}");
+    mine.take_over(&old, &new, &find("New track Bass (1 note)").part).unwrap();
     let t = mine.track(flute).unwrap();
     assert_eq!((t.pan, t.gain_db, t.effects.len()), (0.5, -3.0, 1));
     assert_eq!(mine.pattern(tune).unwrap().notes.iter().map(|n| n.pitch).collect::<Vec<_>>(), [48, 63, 64, 65, 67]);
@@ -138,4 +142,39 @@ fn variations_stay_close() {
     assert!(same(0.1) > same(0.5) && same(0.5) > same(1.0));
     let drums = vary(&tune, 16.0, 4.0, None, true, 1.0, 3);
     assert!(drums.iter().all(|n| tune.iter().any(|m| m.pitch == n.pitch)));
+}
+
+#[test]
+fn changes_that_cannot_both_be_had() {
+    let (old, flute, harp, tune) = song();
+    let make = |f: &dyn Fn(&mut Project)| { let mut p = old.clone(); f(&mut p); p };
+    // Do any changes of one get in the way of any of the other?
+    let clashes = |a: &Project, b: &Project| {
+        let (x, y) = (differences(&old, a), differences(&old, b));
+        let both = |s: &Project, l: &[Change], t: &Project, m: &[Change]| l.iter().any(|c| m.iter().any(|d| clash(&old, (s, &c.part), (t, &d.part))));
+        assert_eq!(both(a, &x, b, &y), both(b, &y, a, &x));
+        both(a, &x, b, &y)
+    };
+    let quiet = make(&|p| p.track_mut(flute).unwrap().gain_db = -3.0);
+    let loud = make(&|p| p.track_mut(flute).unwrap().gain_db = 2.0);
+    let muted = make(&|p| p.track_mut(flute).unwrap().mute = true);
+    let gone = make(&|p| p.remove_track(flute).unwrap());
+    let other = make(&|p| p.track_mut(harp).unwrap().gain_db = 2.0);
+    let notes = make(&|p| p.pattern_mut(tune).unwrap().notes[0].pitch = 48);
+    let more = make(&|p| p.pattern_mut(tune).unwrap().notes[1].pitch = 48);
+    let place = |at: f64| make(&move |p| { p.next_id += (at * 100.0) as u32 + 100; let q = p.add_pattern("New", 4.0); p.add_clip(harp, at, 4.0, Content::Pattern { pattern: q }).unwrap(); });
+    assert!(clashes(&quiet, &loud) && !clashes(&quiet, &quiet.clone()) && !clashes(&quiet, &muted) && !clashes(&quiet, &other));
+    assert!(clashes(&gone, &quiet) && clashes(&gone, &muted) && clashes(&gone, &notes) && !clashes(&gone, &other) && !clashes(&gone, &gone.clone()));
+    assert!(clashes(&notes, &more) && !clashes(&notes, &quiet));
+    assert!(clashes(&place(0.0), &place(2.0)) && !clashes(&place(0.0), &place(4.0)) && !clashes(&place(0.0), &gone));
+    // A track goes with all that is on it, and new notes come with their place.
+    let l = differences(&old, &gone);
+    assert!(l.len() == 1 && l[0].text == "Track Flute removed" && l[0].beats == Some((0.0, 8.0)), "{l:#?}");
+    let l = differences(&old, &place(4.0));
+    assert!(l.len() == 1 && l[0].text.contains("new notes New"), "{l:#?}");
+    both_ways(&old, &gone);
+    both_ways(&old, &place(4.0));
+    // Another song has moved on meanwhile.
+    let both = quiet.followed(&old, &notes);
+    assert!(both.track(flute).unwrap().gain_db == -3.0 && both.pattern(tune).unwrap().notes[0].pitch == 48);
 }

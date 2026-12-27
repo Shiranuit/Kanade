@@ -17,7 +17,7 @@ fn versions_and_alternatives() {
     a.ok("version", json!({"song": s, "action": "keep", "name": "Quiet"}));
     a.ok("track_change", json!({"song": s, "track": "Lead", "gain_db": 6, "pan": 0.3}));
     let t = a.ok("version", json!({"song": s, "action": "compare", "version": "Quiet"}));
-    assert!(t.contains("Lead: +6.0 dB, moved left or right") && t.contains("Loudness -"), "{t}");
+    assert!(t.contains("Lead: 6.0 dB louder") && t.contains("Lead: further right") && t.contains("Loudness -"), "{t}");
 
     // Heard in turn, equally loud, without losing the place.
     let live = studio.live(s as _).unwrap();
@@ -97,10 +97,10 @@ fn assistants_ask_first() {
     // Meanwhile the user goes on, on the same track.
     studio.edit(id, &Author::User, "Pan", |p| { let t = p.tracks[1].id; p.track_mut(t)?.pan = -0.5; p.add_track("Hall", kanade_core::Source::Bus); Ok(()) }).unwrap();
     assert!(a.ok("song_read", json!({"song": s})).contains("Hall"));
-    assert!(a.no("proposal", json!({"song": s, "action": "accept"})).contains("Only the user"));
+    assert!(a.no("proposal", json!({"song": s, "action": "keep"})).contains("Only the user"));
     assert!(a.no("song_change", json!({"song": s, "ask_first": false})).contains("Only the user"));
     let t = a.ok("proposal", json!({"song": s, "action": "ready", "text": "A bass below"}));
-    assert!(t.contains("1. Lead: -4.0 dB") && t.contains("New track Bass") && !t.contains("Hall"), "{t}");
+    assert!(t.contains("1. Lead: 4.0 dB quieter") && t.contains("New track Bass") && !t.contains("Hall"), "{t}");
     assert!(a.no("song_close", json!({"song": s})).contains("nobody has answered"));
 
     let all = studio.proposals(id);
@@ -108,24 +108,20 @@ fn assistants_ask_first() {
     let ada = all.iter().find(|p| p.by.to_string() == "Ada").unwrap();
     assert!(ada.ready && ada.text == "A bass below");
     // Heard before it is answered.
-    studio.hear(id, Some((ada.id, ada.song.clone()))).unwrap();
+    studio.switch(id, ada.id, &[ada.changes.iter().find(|c| c.text.starts_with("New track Bass")).unwrap().part.clone()], true).unwrap();
     let live = studio.live(id).unwrap();
     live.ready();
-    assert_eq!(live.status().other, Some(ada.id));
-    studio.hear(id, None).unwrap();
-    // The bass is accepted, the level is not.
-    let part = |w: &str| ada.changes.iter().find(|c| c.text.contains(w)).unwrap().part.clone();
-    studio.accept(ada.id, Some(&[part("Low")]), "").unwrap();
+    assert_eq!(live.status().other, Some(kanade_studio::live::TRIAL));
+    // The bass is kept, the level is not. Bob is still at work, so his is left alone.
+    studio.keep_changes(id, &[]).unwrap();
     let p = main.project();
     assert!(p.tracks.iter().any(|t| t.name == "Bass") && p.clips.len() == 2 && p.tracks[1].gain_db == 0.0 && p.tracks[1].pan == -0.5);
-    let left = studio.proposals(id);
-    let ada = left.iter().find(|p| p.by.to_string() == "Ada").unwrap();
-    assert_eq!(ada.changes.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["Lead: -4.0 dB"]);
-    studio.refuse(ada.id, Some(&[ada.changes[0].part.clone()]), "").unwrap();
-    // Nothing is left of it, so it is over. The other one is accepted as a whole, as one step.
     let bob = &studio.proposals(id)[..];
     assert!(bob.len() == 1 && bob[0].by.to_string() == "Bob");
-    studio.accept(bob[0].id, None, "").unwrap();
+    b.ok("proposal", json!({"song": s, "action": "ready"}));
+    let t = studio.table(id);
+    studio.switch(id, t.offers[0].idea.id, &t.offers[0].parts(), true).unwrap();
+    studio.keep_changes(id, &[]).unwrap();
     assert!(main.project().bpm() == 80.0 && studio.proposals(id).is_empty());
     main.lock().undo();
     assert!(main.project().bpm() == 100.0 && main.project().track(MASTER).is_ok());

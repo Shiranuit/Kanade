@@ -26,7 +26,7 @@ pub mod workspace;
 pub use bend::{Bend, Curve, GAP, before};
 pub use model::*;
 pub use arrange::{Order, Passage, Role, Run, Scene, SceneLevel, Section};
-pub use change::{Change, Part, differences, notes as note_changes, replaced};
+pub use change::{Change, Part, Side, clash, differences, notes as note_changes, replaced};
 pub use choice::{Alternative, Choice, Dice, vary};
 pub use origin::{Origin, Terms};
 pub use patch::{Formula, Knob, Patch};

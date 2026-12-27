@@ -31,6 +31,7 @@ mod sound;
 mod timeline;
 #[cfg(test)]
 mod trial;
+mod ideas;
 mod versions;
 
 use std::path::PathBuf;
