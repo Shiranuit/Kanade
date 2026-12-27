@@ -7,7 +7,7 @@ Press Ctrl+E. The ending of the file name chooses the format.
 | WAV (16, 24, 32 bit) | working on in another program |
 | FLAC (16, 24 bit) | the same quality, about half the size |
 | OGG | games. Loops without a seam |
-| MP3, M4A | sharing (Windows only for now). Cannot loop without a seam |
+| MP3, M4A | sharing. Cannot loop without a seam |
 
 You can bring a song to a chosen loudness, such as -14 LUFS for streaming. Peaks stay below -1 dB.
 

@@ -245,7 +245,7 @@ impl Studio {
     /// The same for everybody else: of a key, only whether there is one.
     pub fn shown_settings(&self, d: &Desk, kept: &Kept) -> Map<String, Value> {
         let mut all = kept.settings.clone();
-        for id in secrets(&lock(&d.face).settings) { let set = crate::vault::get(&d.name, &id).is_some(); all.insert(id, json!(if set { "(kept)" } else { "" })); }
+        for id in secrets(&lock(&d.face).settings) { let set = crate::vault::has(&d.name, &id); all.insert(id, json!(if set { "(kept)" } else { "" })); }
         all
     }
 

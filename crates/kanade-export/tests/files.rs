@@ -15,9 +15,7 @@ fn every_format_reads_back_right() {
     for rate in [44100, 48000] {
         let sound = tone(rate);
         // 16 bits: half a step of rounding, and up to one step of the noise that hides it.
-        for (name, bits, exact) in [("a.wav", Some(16), 1.5 / 32768.0 + 1e-7), ("b.wav", None, 3e-7), ("c.wav", Some(32), 0.0), ("d.flac", Some(16), 1.5 / 32768.0 + 1e-7), ("e.flac", None, 3e-7), ("f.ogg", None, 1.0), ("g.mp3", None, 1.0), ("h.m4a", None, 1.0)] {
-            // Their encoders come with Windows.
-            if cfg!(not(windows)) && exact == 1.0 && name != "f.ogg" { continue }
+        for (name, bits, exact) in [("a.wav", Some(16), 1.5 / 32768.0 + 1e-7), ("b.wav", None, 3e-7), ("c.wav", Some(32), 0.0), ("d.flac", Some(16), 1.5 / 32768.0 + 1e-7), ("e.flac", None, 3e-7), ("f.ogg", None, 1.0), ("g.mp3", None, 1.0), ("h.m4a", None, 1.0), ("i.aac", None, 1.0)] {
             let path = dir.join(format!("{rate}-{name}"));
             write(&path, &sound, rate, Format::from_name(&path, bits, None).unwrap(), name == "a.wav").unwrap();
             let back = Sample::read(&path).unwrap();
@@ -31,6 +29,12 @@ fn every_format_reads_back_right() {
                 assert!((level(&back.left[mid.clone()], 440.0, rate) - 0.4).abs() < 0.01, "{name} left");
                 assert!((level(&back.right[mid.clone()], 660.0, rate) - 0.4).abs() < 0.01, "{name} right");
                 assert!(level(&back.left[mid], 660.0, rate) < 0.01, "{name} keeps the sides apart");
+                // A bare .aac cannot say what comes before the sound; the others are as long as the song and begin with it.
+                if name != "i.aac" {
+                    assert!(back.left.len().abs_diff(sound[0].len()) <= 1024, "{name} is {} samples longer", back.left.len() as i64 - sound[0].len() as i64);
+                    let off = |by: usize| (rate as usize / 2..rate as usize).map(|i| (back.left[i + by] - sound[0][i]).abs()).fold(0.0, f32::max);
+                    assert!(off(0) < 0.05, "{name} begins at another time");
+                }
             }
         }
     }

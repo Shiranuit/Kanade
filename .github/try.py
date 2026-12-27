@@ -3,7 +3,7 @@ python try.py <kanade> <folder for what it makes> [formats, such as wav,flac,ogg
 import array, json, os, pathlib, subprocess, sys, threading, time, wave
 
 kanade, out = pathlib.Path(sys.argv[1]).resolve(), pathlib.Path(sys.argv[2]).resolve()
-formats = (sys.argv[3] if len(sys.argv) > 3 else "wav,flac,ogg").split(",")
+formats = (sys.argv[3] if len(sys.argv) > 3 else "wav,flac,ogg,mp3,m4a").split(",")
 out.mkdir(parents=True, exist_ok=True)
 # A home of its own; no sound card, no internet, no other assistants.
 env = dict(os.environ, KANADE_HOME=str(out / "home"), KANADE_CHANNEL=f"kanade-try-{os.getpid()}", KANADE_SILENT="1", KANADE_OFFLINE="1", KANADE_ASSISTANTS="none")

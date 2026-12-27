@@ -2,8 +2,7 @@
 
 mod files;
 pub mod listen;
-#[cfg(windows)]
-mod windows_encoder;
+mod small;
 
 use kanade_core::Result;
 use kanade_engine::render::Stereo;

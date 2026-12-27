@@ -4,6 +4,8 @@ use std::path::Path;
 use kanade_core::{Error, Result, fail};
 use kanade_engine::render::Stereo;
 
+use crate::small;
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Format {
     /// 16, 24 or 32 bits; 32 is floating point.
@@ -98,12 +100,11 @@ pub fn write(path: &Path, sound: &Stereo, rate: u32, format: Format, repeat: boo
             let file = std::io::BufWriter::new(std::fs::File::create(path).map_err(|e| bad(&e))?);
             vorbis(&[&sound[0], &sound[1]], rate, quality, file).and_then(|mut f| Ok(std::io::Write::flush(&mut f)?)).map_err(|e| bad(&e))
         }
-        #[cfg(windows)]
-        Format::Mp3 { kbps } => crate::windows_encoder::encode(path, &integers(sound, 16), rate, kbps, false).map_err(|e| bad(&e)),
-        #[cfg(windows)]
-        Format::M4a { kbps } => crate::windows_encoder::encode(path, &integers(sound, 16), rate, kbps, true).map_err(|e| bad(&e)),
-        #[cfg(not(windows))]
-        _ => fail("MP3 and M4A can only be written on Windows for now. OGG works everywhere"),
+        Format::Mp3 { kbps } => std::fs::write(path, small::mp3(sound, rate, kbps)?).map_err(|e| bad(&e)),
+        Format::M4a { kbps } => {
+            let bare = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("aac"));
+            std::fs::write(path, small::aac(sound, rate, kbps, bare)?).map_err(|e| bad(&e))
+        }
     }
 }
 

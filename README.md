@@ -37,13 +37,12 @@ Take the file for your system from the [releases](https://github.com/Shiranuit/K
 | Write, play, mix and record songs | ✓ | ✓ | ✓ |
 | Included sounds, real instruments, SoundFonts, sound editor | ✓ | ✓ | ✓ |
 | Assistants (MCP), Luau scripts, extensions | ✓ | ✓ | ✓ |
-| Export to WAV, FLAC and OGG | ✓ | ✓ | ✓ |
-| Export to MP3 and M4A | ✓ | not yet | not yet |
-| Keys of extensions stay when Kanade closes | ✓ | not yet | not yet |
+| Export to WAV, FLAC, OGG, MP3 and M4A | ✓ | ✓ | ✓ |
+| Keys of extensions stay when Kanade closes | ✓ | ✓ | ✓ |
 | VST3 and VST2 plugins | ✓ | planned | later |
 | FL Studio instruments | ✓ | – | – |
 
-Plugins come to Linux next, and to macOS after that. Until then, a song that uses them opens there too, but their instruments are silent and their effects do nothing. Both systems are tested automatically, not yet by hand: [tell what goes wrong](https://github.com/Shiranuit/Kanade/issues).
+VST plugins come to Linux next, and to macOS after that; FL Studio instruments stay on Windows. Until then, a song that uses plugins opens there too, but their instruments are silent and their effects do nothing. Both systems are tested automatically, not yet by hand: [tell what goes wrong](https://github.com/Shiranuit/Kanade/issues).
 
 ### Build it yourself
 

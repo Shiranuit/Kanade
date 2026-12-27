@@ -1,4 +1,4 @@
-# Runs every test on Linux and macOS, where Kanade is not worked on day by day. Started by hand on the Actions page.
+# Runs every test on all systems, also those where Kanade is not worked on day by day. Started by hand on the Actions page.
 name: Tests
 
 on:
@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        on: [ubuntu-24.04, macos-15]
+        on: [ubuntu-24.04, macos-15, windows-2025]
     name: ${{ matrix.on }}
     runs-on: ${{ matrix.on }}
     timeout-minutes: 60
@@ -31,5 +31,27 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build
         run: cargo test --workspace --locked --no-run
+      # These computers have no sound card, and some tests listen to what comes out.
+      - name: A sound card that is not there
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -qy pulseaudio libasound2-plugins > /dev/null
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=nowhere
+          pactl set-default-sink nowhere
+          pactl set-default-source nowhere.monitor
+          printf 'pcm.!default pulse\nctl.!default pulse\n' > ~/.asoundrc
       - name: Test
         run: cargo test --workspace --locked --no-fail-fast
+      # These computers are thrown away afterwards, so their own place for passwords may be used.
+      - name: Keys and passwords
+        if: always()
+        shell: bash
+        run: |
+          try="cargo test --locked -p kanade-studio --lib -- --ignored the_system_keeps_it"
+          if [ "$RUNNER_OS" = Linux ]; then
+            sudo apt-get install -qy gnome-keyring dbus-x11 > /dev/null
+            dbus-run-session -- bash -c "echo try | gnome-keyring-daemon --unlock --components=secrets > /dev/null && $try"
+          else
+            $try
+          fi

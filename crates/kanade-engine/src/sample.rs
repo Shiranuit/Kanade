@@ -20,6 +20,38 @@ pub struct Sample {
     pub right: Arc<[f32]>,
 }
 
+/// Where the sound of an MP4 file begins and how long it is, in seconds. Encoders add silence at both ends, and the file
+/// says how much. Only the usual case is known, one stretch of the first track with sound.
+fn kept_part(data: &[u8]) -> Option<(f64, f64)> {
+    fn inside<'a>(data: &'a [u8], name: &'a [u8; 4]) -> impl Iterator<Item = &'a [u8]> {
+        let mut rest = data;
+        std::iter::from_fn(move || {
+            while rest.len() >= 8 {
+                let size = u32::from_be_bytes(rest[..4].try_into().unwrap()) as usize;
+                // Zero: until the end. One: a longer number follows.
+                let (head, size) = match size { 0 => (8, rest.len()), 1 => (16, u64::from_be_bytes(rest.get(8..16)?.try_into().unwrap()) as usize), n => (8, n) };
+                if size < head || size > rest.len() { return None }
+                let (this, next) = rest.split_at(size);
+                rest = next;
+                if this[4..8] == *name { return Some(&this[head..]) }
+            }
+            None
+        })
+    }
+    let number = |d: &[u8], at: usize, wide: bool| Some(if wide { i64::from_be_bytes(d.get(at..at + 8)?.try_into().unwrap()) } else { i32::from_be_bytes(d.get(at..at + 4)?.try_into().unwrap()) as i64 });
+    // The first byte tells whether times take 64 bits.
+    let clock = |d: &[u8]| { let wide = *d.first()? == 1; number(d, if wide { 20 } else { 12 }, false).filter(|n| *n > 0).map(|n| n as f64) };
+    let moov = inside(data, b"moov").next()?;
+    let whole = clock(inside(moov, b"mvhd").next()?)?;
+    let trak = inside(moov, b"trak").find(|t| inside(t, b"mdia").next().and_then(|m| inside(m, b"hdlr").next()).is_some_and(|h| h.get(8..12) == Some(b"soun")))?;
+    let own = clock(inside(inside(trak, b"mdia").next()?, b"mdhd").next()?)?;
+    let elst = inside(inside(trak, b"edts").next()?, b"elst").next()?;
+    let wide = *elst.first()? == 1;
+    if number(elst, 4, false)? != 1 { return None }
+    let (long, from) = (number(elst, 8, wide)?, number(elst, if wide { 16 } else { 12 }, wide)?);
+    (long > 0 && from >= 0).then(|| (from as f64 / own, long as f64 / whole))
+}
+
 /// Some WAV files, such as many that come with FL Studio, only wrap an Ogg file.
 fn ogg_inside(d: &[u8]) -> Option<&[u8]> {
     let mut at = 12;
@@ -75,6 +107,12 @@ impl Sample {
         let bad = |e: &dyn std::fmt::Display| Error(format!("Could not read {}: {e}", path.display()));
         let file = std::fs::File::open(path).map_err(|e| bad(&e))?;
         let ending = path.extension().and_then(|e| e.to_str()).unwrap_or("");
+        if ["m4a", "mp4", "m4b"].iter().any(|e| ending.eq_ignore_ascii_case(e)) {
+            let data = std::fs::read(path).map_err(|e| bad(&e))?;
+            let part = kept_part(&data);
+            let all = Self::of(std::io::Cursor::new(data), ending).map_err(|e| bad(&e))?;
+            return Ok(match part { Some((from, long)) => all.part(from, long), None => all });
+        }
         Self::of(file, ending).or_else(|e| {
             if !ending.eq_ignore_ascii_case("wav") { return Err(e) }
             let mut data = std::fs::read(path)?;
@@ -126,6 +164,16 @@ impl Sample {
         let left: Arc<[f32]> = left.into();
         let right = if stereo { right.into() } else { left.clone() };
         Ok(Self { rate, left, right })
+    }
+
+    /// From one second to another, as far as there is sound.
+    fn part(self, from: f64, long: f64) -> Self {
+        let at = |s: f64| ((s * self.rate as f64).round() as usize).min(self.left.len());
+        let r = at(from)..at(from + long);
+        if r.is_empty() || r.len() == self.left.len() { return self }
+        let left: Arc<[f32]> = self.left[r.clone()].into();
+        let right = if Arc::ptr_eq(&self.left, &self.right) { left.clone() } else { self.right[r].into() };
+        Self { rate: self.rate, left, right }
     }
 
     pub fn at_rate(self, rate: u32) -> Self {

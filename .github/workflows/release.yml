@@ -104,7 +104,7 @@ jobs:
         run: |
           mkdir try && cd try
           case "${{ matrix.system.name }}" in
-            windows) 7z x -bso0 ../out/*.zip; python ../.github/try.py kanade-*/kanade.exe made wav,flac,ogg,mp3,m4a ;;
+            windows) 7z x -bso0 ../out/*.zip; python ../.github/try.py kanade-*/kanade.exe made ;;
             linux)
               # What docs/install.md asks for, and a screen that is not there.
               sudo apt-get install -qy libasound2t64 libxkbcommon-x11-0 mesa-vulkan-drivers xvfb > /dev/null
