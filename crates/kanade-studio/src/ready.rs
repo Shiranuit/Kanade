@@ -105,16 +105,16 @@ pub fn comes_with_kanade(e: &Extension) -> bool {
 /// The patch of a track or an effect, and whether it is an effect.
 pub fn patch_of(p: &Project, owner: Id) -> Result<(&Patch, bool)> {
     if let Ok(t) = p.track(owner) {
-        return match t.instrument().map(|i| &**i) { Some(Instrument::Patch(x)) => Ok((x, false)), _ => fail(format!("{} is not made of boxes", t.name)) };
+        return match t.instrument().map(|i| &**i) { Some(Instrument::Patch(x)) => Ok((x, false)), _ => fail(format!("{} is not made of nodes", t.name)) };
     }
-    match p.effects().find(|e| e.id == owner).map(|e| &*e.kind) { Some(EffectKind::Patch(x)) => Ok((x, true)), Some(k) => fail(format!("{} is not made of boxes", k.name())), None => fail(format!("There is no track or effect {owner}")) }
+    match p.effects().find(|e| e.id == owner).map(|e| &*e.kind) { Some(EffectKind::Patch(x)) => Ok((x, true)), Some(k) => fail(format!("{} is not made of nodes", k.name())), None => fail(format!("There is no track or effect {owner}")) }
 }
 pub fn patch_mut(p: &mut Project, owner: Id) -> Result<(&mut Patch, bool)> {
     patch_of(p, owner)?;
     if p.track(owner).is_ok() {
-        return match p.sound_mut(owner)? { Instrument::Patch(x) => Ok((x, false)), _ => fail("This sound is not made of boxes") };
+        return match p.sound_mut(owner)? { Instrument::Patch(x) => Ok((x, false)), _ => fail("This sound is not made of nodes") };
     }
-    match Arc::make_mut(&mut p.effect_mut(owner)?.kind) { EffectKind::Patch(x) => Ok((x, true)), _ => fail("This effect is not made of boxes") }
+    match Arc::make_mut(&mut p.effect_mut(owner)?.kind) { EffectKind::Patch(x) => Ok((x, true)), _ => fail("This effect is not made of nodes") }
 }
 
 /// A tiny song that shows what a sound is like: a few notes that suit it, or a plain tune through an effect.
@@ -159,7 +159,7 @@ pub fn taste(r: &Ready) -> Result<Project> {
     Ok(p)
 }
 
-/// Says how a patch is made, and what each box gives while a note is held.
+/// Says how a patch is made, and what each node gives while a note is held.
 pub fn describe(x: &Patch, effect: bool, key: u8, seconds: f32) -> Result<String> {
     let mut library = kanade_engine::Library::new(48000);
     let scope = kanade_engine::patch::look(x, effect, key, seconds, |f| library.sample(f))?;

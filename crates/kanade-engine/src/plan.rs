@@ -260,7 +260,7 @@ pub struct Builder {
     /// By how many samples each track was late when it last played itself.
     late: HashMap<Id, usize>,
     reels: HashMap<PathBuf, Weak<Reel>>,
-    /// What the boxes of patches give, by the track or effect they belong to.
+    /// What the nodes of patches give, by the track or effect they belong to.
     pub scopes: HashMap<Id, Arc<Scope>>,
     /// What went wrong while preparing the last plan, for the user.
     pub problems: Vec<String>,

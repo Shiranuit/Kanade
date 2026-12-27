@@ -1,4 +1,4 @@
-//! Boxes worked out for all voices of a chord at once. Each voice gets the very same numbers as by itself, so what stands
+//! Nodes worked out for all voices of a chord at once. Each voice gets the very same numbers as by itself, so what stands
 //! here must stay step by step what stands in `alone` and in `bodies`.
 //!
 //! `W` is for how many voices there is room: 4 or 8, as processors work out so many numbers at once.
@@ -8,7 +8,7 @@ use crate::bodies::Line;
 
 type States<'a, 'b> = &'a mut [Option<&'b mut State>; CHORD];
 
-/// The rows of all voices, and which of them a box reads and writes.
+/// The rows of all voices, and which of them a node reads and writes.
 pub(super) struct Rows<'a> {
     pub all: &'a mut [Row],
     pub size: usize,
@@ -47,7 +47,7 @@ macro_rules! each {
     ($states:expr, $k:ident, $state:pat => $do:expr) => { for ($k, s) in $states.iter_mut().flatten().enumerate() { if let $state = &mut **s { $do } } };
 }
 
-/// False for boxes that gain nothing from this, or where the voices differ too much.
+/// False for nodes that gain nothing from this, or where the voices differ too much.
 #[inline(always)]
 pub(super) fn run(kind: &PartKind, states: States, rows: &mut Rows, n: usize, rate: f32) -> bool {
     if states[4].is_some() { wide::<8>(kind, states, rows, n, rate) } else { wide::<4>(kind, states, rows, n, rate) }

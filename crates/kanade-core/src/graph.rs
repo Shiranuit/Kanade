@@ -1,4 +1,4 @@
-//! A patch as boxes and wires: what is connected to what, changing it, and finding places for the boxes.
+//! A patch as nodes and wires: what is connected to what, changing it, and finding places for the nodes.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -7,12 +7,12 @@ use serde_json::Value;
 use crate::patch::{KNOWN, Part, PartKind, SORTS};
 use crate::{Error, Formula, Knob, Patch, Result, extension, fail};
 
-/// The box with what comes from outside: the notes, or the sound of the track.
+/// The node with what comes from outside: the notes, or the sound of the track.
 pub const SOURCE: &str = "@in";
-/// The box that is heard. Its sockets are `left` and `right`.
+/// The node that is heard. Its sockets are `left` and `right`.
 pub const OUT: &str = "@out";
 
-/// A wire from what a box gives (`tone`, `pad.left`, `hz`) to a socket of another.
+/// A wire from what a node gives (`tone`, `pad.left`, `hz`) to a socket of another.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wire {
     pub from: String,
@@ -29,15 +29,15 @@ pub enum Join {
     Multiply,
 }
 
-/// The box that gives something: `pad.left` comes from `pad`, `hz` from outside.
+/// The node that gives something: `pad.left` comes from `pad`, `hz` from outside.
 pub fn owner(name: &str) -> &str {
     let part = name.split('.').next().unwrap_or(name);
     if KNOWN.contains(&part) { SOURCE } else { part }
 }
 
-/// The names that `box_` gives.
-fn of(box_: &str) -> impl Fn(&str) -> bool + '_ {
-    move |n| n == box_ || n.strip_prefix(box_).is_some_and(|s| s.starts_with('.'))
+/// The names that `node` gives.
+fn of(node: &str) -> impl Fn(&str) -> bool + '_ {
+    move |n| n == node || n.strip_prefix(node).is_some_and(|s| s.starts_with('.'))
 }
 
 impl Patch {
@@ -46,16 +46,16 @@ impl Patch {
         if effect { &["input", "left", "right", "time", "beat", "bpm"] } else { &["hz", "velocity", "gate", "pitch", "time", "beat", "bpm"] }
     }
     fn spot(&self, name: &str) -> Result<usize> {
-        self.parts.iter().position(|p| p.name == name).ok_or_else(|| Error(format!("{} has no box \"{name}\". It has: {}", self.name, self.boxes().collect::<Vec<_>>().join(", "))))
+        self.parts.iter().position(|p| p.name == name).ok_or_else(|| Error(format!("{} has no node \"{name}\". It has: {}", self.name, self.nodes().collect::<Vec<_>>().join(", "))))
     }
     /// The names of its knobs and parts.
-    pub fn boxes(&self) -> impl Iterator<Item = &str> {
+    pub fn nodes(&self) -> impl Iterator<Item = &str> {
         self.knobs.iter().map(|k| k.name.as_str()).chain(self.parts.iter().map(|p| p.name.as_str()))
     }
     pub fn free_name(&self, wanted: &str) -> String {
         let mut base: String = wanted.trim().chars().map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '_' }).collect();
         if !base.starts_with(|c: char| c.is_ascii_alphabetic()) { base.insert(0, 'x') }
-        let taken = |n: &str| KNOWN.contains(&n) || n == "pi" || self.boxes().any(|b| b == n);
+        let taken = |n: &str| KNOWN.contains(&n) || n == "pi" || self.nodes().any(|b| b == n);
         if !taken(&base) { return base }
         (2..).map(|i| format!("{base}{i}")).find(|n| !taken(n)).unwrap_or(base)
     }
@@ -88,12 +88,12 @@ impl Patch {
         if let Some(r) = &self.right { add(r, OUT, "right") }
         out
     }
-    /// Does the box give a left and a right side?
+    /// Does the node give a left and a right side?
     fn sides(&self, name: &str) -> bool {
         self.parts.iter().any(|p| p.name == name && p.kind.stereo()) || (name == "input" && !self.parts.iter().any(|p| p.name == name))
     }
     pub fn connect(&mut self, from: &str, to: &str, socket: &str, how: Join) -> Result<()> {
-        if !self.boxes().any(|b| b == from || b == owner(from)) && !KNOWN.contains(&from) { return fail(format!("There is nothing named \"{from}\"")) }
+        if !self.nodes().any(|b| b == from || b == owner(from)) && !KNOWN.contains(&from) { return fail(format!("There is nothing named \"{from}\"")) }
         let join = |old: Option<Formula>, name: &str| match (how, old) {
             // Nothing is there yet to be added to.
             (Join::Add, Some(f)) if f != Formula::Number(0.0) => f.with('+', name),
@@ -110,7 +110,7 @@ impl Patch {
         let old = self.formula(to, socket);
         self.set_formula(to, socket, join(old, from))
     }
-    /// Takes one wire away. `from` may be a whole box.
+    /// Takes one wire away. `from` may be a whole node.
     pub fn cut(&mut self, from: &str, to: &str, socket: &str) -> Result<()> {
         let Some(mut f) = self.formula(to, socket) else { return fail(format!("{to} has no input \"{socket}\"")) };
         if !f.names().iter().any(|n| of(from)(n)) { return fail(format!("{from} is not connected there")) }
@@ -119,9 +119,9 @@ impl Patch {
         if to == OUT && self.right.as_ref() == Some(&self.out) { self.right = None }
         Ok(())
     }
-    /// Takes a box away, and everything that came from it.
+    /// Takes a node away, and everything that came from it.
     pub fn remove(&mut self, name: &str) -> Result<()> {
-        if !self.boxes().any(|b| b == name) { self.spot(name)?; }
+        if !self.nodes().any(|b| b == name) { self.spot(name)?; }
         self.knobs.retain(|k| k.name != name);
         self.parts.retain(|p| p.name != name);
         self.places.remove(name);
@@ -136,7 +136,7 @@ impl Patch {
     }
     pub fn rename(&mut self, old: &str, new: &str) -> Result<()> {
         if old == new { return Ok(()) }
-        if self.boxes().any(|b| b == new) || KNOWN.contains(&new) || new == "pi" { return fail(format!("The name \"{new}\" is taken")) }
+        if self.nodes().any(|b| b == new) || KNOWN.contains(&new) || new == "pi" { return fail(format!("The name \"{new}\" is taken")) }
         if let Some(k) = self.knobs.iter_mut().find(|k| k.name == old) { k.name = new.to_owned() } else { let i = self.spot(old)?; self.parts[i].name = new.to_owned() }
         for p in &mut self.parts { p.kind.each(|_, f| f.rename(old, new)) }
         self.out.rename(old, new);
@@ -144,7 +144,7 @@ impl Patch {
         if let Some(at) = self.places.remove(old) { self.places.insert(new.to_owned(), at); }
         Ok(())
     }
-    /// Some of its boxes by themselves, to be put in elsewhere with [`Patch::insert`].
+    /// Some of its nodes by themselves, to be put in elsewhere with [`Patch::insert`].
     pub fn piece(&self, which: &[String]) -> Patch {
         let mut p = Patch { name: self.name.clone(), ..Default::default() };
         p.knobs = self.knobs.iter().filter(|k| which.contains(&k.name)).cloned().collect();
@@ -152,8 +152,8 @@ impl Patch {
         p.places = self.places.iter().filter(|x| which.contains(x.0)).map(|(n, at)| (n.clone(), *at)).collect();
         p
     }
-    /// Puts copies of boxes in, with the wires between them. Names that are taken change; gives back old and new ones.
-    /// Wires from other boxes are kept only if the boxes come from here (`home`): elsewhere the same name means something else.
+    /// Puts copies of nodes in, with the wires between them. Names that are taken change; gives back old and new ones.
+    /// Wires from other nodes are kept only if the nodes come from here (`home`): elsewhere the same name means something else.
     pub fn insert(&mut self, piece: &Patch, by: [f32; 2], home: bool, effect: bool) -> BTreeMap<String, String> {
         let mut names = BTreeMap::new();
         let known = Self::known(effect);
@@ -168,7 +168,7 @@ impl Patch {
             self.parts.push(Part { name: new.clone(), ..p.clone() });
             names.insert(p.name.clone(), new);
         }
-        let here: Vec<String> = self.boxes().map(str::to_owned).collect();
+        let here: Vec<String> = self.nodes().map(str::to_owned).collect();
         let first_name = |n: &str| n.split('.').next().unwrap_or(n).to_owned();
         for p in &mut self.parts[first..] {
             let empty: HashMap<String, f32> = p.kind.sockets().into_iter().map(|s| (s.name.into_owned(), s.empty)).collect();
@@ -182,22 +182,22 @@ impl Patch {
         for (old, new) in &names { if let Some(at) = piece.places.get(old) { self.places.insert(new.clone(), [at[0] + by[0], at[1] + by[1]]); } }
         names
     }
-    /// Adds a box: a kind from [`SORTS`], or the name of an extension. Gives back what it is called.
+    /// Adds a node: a kind from [`SORTS`], or the name of an extension. Gives back what it is called.
     pub fn add(&mut self, kind: &str, name: Option<&str>) -> Result<String> {
         let name = match name { Some(n) => n.to_owned(), None => self.free_name(kind) };
         if kind == "knob" {
             self.knobs.push(Knob { name: name.clone(), value: 0.5, low: 0.0, high: 1.0 });
             return Ok(name);
         }
-        let kind = match (PartKind::new(kind), extension::find_box(kind)) {
+        let kind = match (PartKind::new(kind), extension::find_node(kind)) {
             (Some(k), _) => k,
             (None, Some(e)) => PartKind::Extension { extension: kind.to_owned(), inputs: e.about.inputs.iter().map(|i| (i.name.clone(), if ["hz", "velocity", "gate", "input"].contains(&i.name.as_str()) { Formula::from(i.name.as_str()) } else { Formula::Number(i.value) })).collect() },
-            _ => return fail(format!("There is no box \"{kind}\". There are {}, and extensions: {}", SORTS.iter().map(|s| s.key).filter(|k| *k != "extension").collect::<Vec<_>>().join(", "), extension::all().iter().map(|e| e.about.name.clone()).collect::<Vec<_>>().join(", "))),
+            _ => return fail(format!("There is no node \"{kind}\". There are {}, and extensions: {}", SORTS.iter().map(|s| s.key).filter(|k| *k != "extension").collect::<Vec<_>>().join(", "), extension::all().iter().map(|e| e.about.name.clone()).collect::<Vec<_>>().join(", "))),
         };
         self.parts.push(Part { name: name.clone(), kind });
         Ok(name)
     }
-    /// Changes one thing of a box, by the name it has in files: an input, or a setting such as `shape`.
+    /// Changes one thing of a node, by the name it has in files: an input, or a setting such as `shape`.
     pub fn set(&mut self, name: &str, what: &str, to: &Value) -> Result<()> {
         if let Some(k) = self.knobs.iter_mut().find(|k| k.name == name) {
             let Some(x) = to.as_f64().map(|x| x as f32) else { return fail(format!("{what} of a knob needs a number")) };
@@ -228,13 +228,13 @@ impl Patch {
         Ok(())
     }
 
-    /// Places for all boxes, by name. `size` tells how large each is drawn. Boxes with a place of their own keep it.
+    /// Places for all nodes, by name. `size` tells how large each is drawn. Nodes with a place of their own keep it.
     pub fn arrange(&self, size: impl Fn(&str) -> [f32; 2]) -> BTreeMap<String, [f32; 2]> {
         const GAP: [f32; 2] = [64.0, 22.0];
         const HIGHEST: f32 = 760.0;
-        // Each box stands to the right of all it needs.
+        // Each node stands to the right of all it needs.
         let wires: Vec<(String, String)> = self.wires().into_iter().map(|w| (owner(&w.from).to_owned(), w.to)).collect();
-        let names: Vec<&str> = std::iter::once(SOURCE).chain(self.boxes()).chain([OUT]).collect();
+        let names: Vec<&str> = std::iter::once(SOURCE).chain(self.nodes()).chain([OUT]).collect();
         let mut column: HashMap<&str, usize> = names.iter().map(|n| (*n, usize::from(*n != SOURCE && !self.knobs.iter().any(|k| k.name == *n)))).collect();
         for _ in 0..names.len() {
             let mut still = true;
@@ -315,8 +315,8 @@ impl Patch {
 }
 
 impl crate::Synth {
-    /// The same sound as boxes, to go on from.
-    pub fn boxes(&self, name: &str) -> Patch {
+    /// The same sound as nodes, to go on from.
+    pub fn nodes(&self, name: &str) -> Patch {
         let part = |name: &str, kind| Part { name: name.into(), kind };
         let text = |t: String| Formula::Text(t);
         let knob = |name: &str, value: f32, low, high: f32| Knob { name: name.into(), value: value.clamp(low, high), low, high };
@@ -351,16 +351,16 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn the_synth_can_become_boxes() {
+    fn the_synth_can_become_nodes() {
         for s in [crate::Synth::default(), crate::Synth { blend: 0.5, noise: 0.2, second_pitch: 7.0, ..Default::default() }] {
-            let p = s.boxes("Lead");
+            let p = s.nodes("Lead");
             p.program(false).unwrap();
             assert!(p.wires().iter().any(|w| w.from == "loudness" && w.to == OUT));
         }
     }
 
     #[test]
-    fn boxes_can_be_copied_within_a_patch_and_into_others() {
+    fn nodes_can_be_copied_within_a_patch_and_into_others() {
         let mut p = Patch::default();
         for (kind, name) in [("knob", "depth"), ("wave", "sway"), ("wave", "sway2"), ("filter", "soft")] { p.add(kind, Some(name)).unwrap(); }
         p.set_formula("sway2", "hz", "hz * 2 + sway * depth".into()).unwrap();
@@ -372,7 +372,7 @@ mod tests {
         assert_eq!((names["sway"].as_str(), names["sway2"].as_str()), ("sway3", "sway22"));
         assert_eq!(p.formula("sway22", "hz").unwrap().text(), "hz * 2 + sway3 * depth");
         p.program(false).unwrap();
-        // Elsewhere a box of the same name is another one.
+        // Elsewhere a node of the same name is another one.
         let mut q = Patch::default();
         q.add("knob", Some("depth")).unwrap();
         q.insert(&piece, [0.0; 2], false, false);
@@ -385,7 +385,7 @@ mod tests {
         e.program(true).unwrap();
     }
     #[test]
-    fn a_patch_can_be_built_box_by_box() {
+    fn a_patch_can_be_built_node_by_node() {
         let mut p = Patch::default();
         let stack = p.add("stack", Some("saws")).unwrap();
         let env = p.add("envelope", None).unwrap();

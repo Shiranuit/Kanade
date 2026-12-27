@@ -1,4 +1,4 @@
-//! The sound editor: a patch as boxes and wires. Each box shows what comes out of it, and every change is heard at once.
+//! The sound editor: a patch as nodes and wires. Each node shows what comes out of it, and every change is heard at once.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
@@ -35,17 +35,17 @@ pub struct Nodes {
     pub chosen: BTreeSet<String>,
     /// A wire that is being drawn: where it comes from, and the socket it was taken from.
     wire: Option<(String, Option<(String, String)>)>,
-    /// Boxes on their way to another place.
+    /// Nodes on their way to another place.
     moving: Option<Vec2>,
-    /// A frame drawn to choose boxes: where it began, and what was chosen before.
+    /// A frame drawn to choose nodes: where it began, and what was chosen before.
     frame: Option<(Pos2, BTreeSet<String>)>,
     /// Where the mouse is on the canvas.
     mouse: Option<Pos2>,
-    /// Boxes that were copied, as in the clipboard.
+    /// Nodes that were copied, as in the clipboard.
     pub copied: Option<String>,
-    /// The list of boxes to add: where on the canvas, what it is to be connected with, and what is searched.
+    /// The list of nodes to add: where on the canvas, what it is to be connected with, and what is searched.
     adding: Option<(Pos2, Option<String>, String, bool)>,
-    /// What is typed: box, socket (or a name for the box), text.
+    /// What is typed: node, socket (or a name for the node), text.
     typing: Option<(String, Option<String>, String, bool)>,
     /// A wire was dropped where something is connected already.
     asking: Option<(String, String, String, Pos2)>,
@@ -66,7 +66,7 @@ impl Default for Nodes {
     }
 }
 
-/// Pictures of what the boxes give while nothing plays, worked out aside.
+/// Pictures of what the nodes give while nothing plays, worked out aside.
 #[derive(Default)]
 struct Still {
     of: Option<(Patch, bool)>,
@@ -89,11 +89,11 @@ impl Still {
             });
             self.coming = Some(coming);
         }
-        self.scope.clone().filter(|s| s.boxes() == x.parts.len() + 1)
+        self.scope.clone().filter(|s| s.nodes() == x.parts.len() + 1)
     }
 }
 
-/// A value of a box that nothing can be connected to.
+/// A value of a node that nothing can be connected to.
 enum What {
     Choice(Vec<&'static str>, String),
     /// One of the recorded instruments that are here.
@@ -160,7 +160,7 @@ fn write_short(v: f32) -> String {
     if t.contains('.') { t.trim_end_matches('0').trim_end_matches('.').to_owned() } else { t }
 }
 
-/// A socket of a box, with what is there now.
+/// A socket of a node, with what is there now.
 struct Socket {
     name: String,
     title: String,
@@ -169,7 +169,7 @@ struct Socket {
     now: Formula,
 }
 
-struct Boxed {
+struct Node {
     name: String,
     title: String,
     kind: String,
@@ -189,13 +189,13 @@ fn sizes(outs: usize, sockets: usize, settings: usize, screen: bool, knob: bool)
     vec2(if screen { 194.0 } else { 118.0 }, HEAD + if screen { SCREEN } else { 0.0 } + ROW * (sockets + settings).max(if screen { 0 } else { outs }) as f32 + FOOT)
 }
 
-fn boxes(x: &Patch, effect: bool) -> Vec<Boxed> {
+fn nodes(x: &Patch, effect: bool) -> Vec<Node> {
     let mut out = vec![];
     let row = |i: usize| HEAD + 4.0 + ROW * (i as f32 + 0.5);
     let known = Patch::known(effect);
-    out.push(Boxed { name: SOURCE.into(), title: if effect { "The sound that comes in" } else { "The note" }.into(), kind: String::new(), color: Color32::from_rgb(200, 198, 194), sockets: vec![], settings: vec![], outs: known.iter().enumerate().map(|(i, k)| ((*k).to_owned(), row(i))).collect(), screen: None, knob: None, rect: Rect::from_min_size(Pos2::ZERO, sizes(known.len(), 0, 0, false, false)) });
+    out.push(Node { name: SOURCE.into(), title: if effect { "The sound that comes in" } else { "The note" }.into(), kind: String::new(), color: Color32::from_rgb(200, 198, 194), sockets: vec![], settings: vec![], outs: known.iter().enumerate().map(|(i, k)| ((*k).to_owned(), row(i))).collect(), screen: None, knob: None, rect: Rect::from_min_size(Pos2::ZERO, sizes(known.len(), 0, 0, false, false)) });
     for k in &x.knobs {
-        out.push(Boxed { name: k.name.clone(), title: k.name.clone(), kind: "knob".into(), color: group_color("knob"), sockets: vec![], settings: vec![], outs: vec![(k.name.clone(), HEAD / 2.0)], screen: None, knob: Some(k.clone()), rect: Rect::from_min_size(Pos2::ZERO, sizes(1, 0, 0, false, true)) });
+        out.push(Node { name: k.name.clone(), title: k.name.clone(), kind: "knob".into(), color: group_color("knob"), sockets: vec![], settings: vec![], outs: vec![(k.name.clone(), HEAD / 2.0)], screen: None, knob: Some(k.clone()), rect: Rect::from_min_size(Pos2::ZERO, sizes(1, 0, 0, false, true)) });
     }
     for (i, p) in x.parts.iter().enumerate() {
         let sockets: Vec<Socket> = p.kind.sockets().into_iter().map(|s| {
@@ -211,7 +211,7 @@ fn boxes(x: &Patch, effect: bool) -> Vec<Boxed> {
         if p.kind.stereo() { outs.extend([(format!("{}.left", p.name), HEAD + 12.0), (format!("{}.right", p.name), HEAD + 32.0)]) }
         let kind = if let PartKind::Extension { extension, .. } = &p.kind { extension.clone() } else { title(p.kind.key()).to_owned() };
         let size = sizes(outs.len(), sockets.len(), settings.len(), true, false);
-        out.push(Boxed { name: p.name.clone(), title: p.name.clone(), kind, color: group_color(p.kind.key()), sockets, settings, outs, screen: Some(i), knob: None, rect: Rect::from_min_size(Pos2::ZERO, size) });
+        out.push(Node { name: p.name.clone(), title: p.name.clone(), kind, color: group_color(p.kind.key()), sockets, settings, outs, screen: Some(i), knob: None, rect: Rect::from_min_size(Pos2::ZERO, size) });
     }
     let socket = |name: &str, title: &str, f: &Formula| Socket { name: name.into(), title: title.into(), about: "What is heard".into(), range: Range::new(-1.0, 1.0, 0.0, write_short), now: f.clone() };
     let mut sockets = vec![socket("left", if x.right.is_some() { "Left" } else { "Both sides" }, &x.out)];
@@ -224,7 +224,7 @@ fn boxes(x: &Patch, effect: bool) -> Vec<Boxed> {
         if x.room.is_some() { set.extend([Setting { field: "room_seconds", title: "It rings", what: What::Number(r.seconds, Range::log(0.1, 12.0, 1.0, write_seconds)) }, part("room_soft", "How soft", r.soft, 0.45)]) }
     }
     let size = sizes(0, sockets.len(), set.len(), true, false);
-    out.push(Boxed { name: OUT.into(), title: "What you hear".into(), kind: String::new(), color: Color32::from_rgb(200, 198, 194), sockets, settings: set, outs: vec![], screen: Some(x.parts.len()), knob: None, rect: Rect::from_min_size(Pos2::ZERO, size) });
+    out.push(Node { name: OUT.into(), title: "What you hear".into(), kind: String::new(), color: Color32::from_rgb(200, 198, 194), sockets, settings: set, outs: vec![], screen: Some(x.parts.len()), knob: None, rect: Rect::from_min_size(Pos2::ZERO, size) });
     let size: HashMap<String, [f32; 2]> = out.iter().map(|b| (b.name.clone(), b.rect.size().into())).collect();
     let places = x.arrange(|n| size.get(n).copied().unwrap_or([194.0, 100.0]));
     for b in &mut out { if let Some(p) = places.get(&b.name) { b.rect = Rect::from_min_size(pos2(p[0], p[1]), b.rect.size()) } }
@@ -239,17 +239,17 @@ pub fn patch_of(p: &kanade_core::Project, owner: Id) -> Option<(Patch, bool)> {
 fn patch_mut(p: &mut kanade_core::Project, owner: Id, f: impl FnOnce(&mut Patch, bool) -> Result<()>) -> Result<()> {
     if p.track(owner).is_err() {
         let e = p.effect_mut(owner)?;
-        let EffectKind::Patch(x) = Arc::make_mut(&mut e.kind) else { return fail("This effect is not made of boxes") };
+        let EffectKind::Patch(x) = Arc::make_mut(&mut e.kind) else { return fail("This effect is not made of nodes") };
         return f(x, true);
     }
-    let Instrument::Patch(x) = p.sound_mut(owner)? else { return fail("This sound is not made of boxes") };
+    let Instrument::Patch(x) = p.sound_mut(owner)? else { return fail("This sound is not made of nodes") };
     f(x, false)
 }
 
 /// Changes the patch as one step, or as part of a movement. What does not fit together is said and not done.
 fn change(app: &mut App, s: &Shown, owner: Id, label: &str, gesture: Option<&str>, f: impl FnOnce(&mut Patch) -> Result<()>) -> bool {
     let run = |p: &mut kanade_core::Project| patch_mut(p, owner, |x, effect| { f(x)?; x.program(effect).map(|_| ()) });
-    match gesture { Some(g) => app.drag(s, &format!("boxes {owner} {g}"), label, run), None => app.edit(s, label, run) }.is_some()
+    match gesture { Some(g) => app.drag(s, &format!("nodes {owner} {g}"), label, run), None => app.edit(s, label, run) }.is_some()
 }
 
 /// A first sound to begin with.
@@ -281,7 +281,7 @@ pub fn new_effect() -> EffectKind {
     EffectKind::Patch(p)
 }
 
-/// Shows the boxes of a track's sound, or of an effect.
+/// Shows the nodes of a track's sound, or of an effect.
 pub fn open(app: &mut App, s: &Shown, owner: Id) {
     let effect = s.p.track(owner).is_err();
     if !effect { app.choose(s, owner) }
@@ -306,8 +306,8 @@ pub fn keys(app: &mut App, s: &Shown) {
     app.ctx.input_mut(|i| i.events.retain(|e| { match e { Event::Copy => copy = true, Event::Cut => cut = true, Event::Paste(t) => paste = Some(t.clone()), _ => return true } false }));
     let Some((_, owner)) = app.nodes.owner else { return };
     let Some((x, _)) = patch_of(&s.p, owner) else { return };
-    if all { app.nodes.chosen = x.boxes().map(str::to_owned).collect() }
-    let chosen: Vec<String> = app.nodes.chosen.iter().filter(|c| x.boxes().any(|b| b == **c)).cloned().collect();
+    if all { app.nodes.chosen = x.nodes().map(str::to_owned).collect() }
+    let chosen: Vec<String> = app.nodes.chosen.iter().filter(|c| x.nodes().any(|b| b == **c)).cloned().collect();
     if let Some(t) = paste { return put(app, s, owner, &t) }
     if chosen.is_empty() { return }
     if copy || cut { take(app, s, owner, &chosen) }
@@ -316,29 +316,29 @@ pub fn keys(app: &mut App, s: &Shown) {
 
 fn remove(app: &mut App, s: &Shown, owner: Id, which: &[String]) {
     app.nodes.chosen.clear();
-    let label = if let [n] = which { format!("Remove {n}") } else { "Remove boxes".into() };
+    let label = if let [n] = which { format!("Remove {n}") } else { "Remove nodes".into() };
     change(app, s, owner, &label, None, |x| which.iter().try_for_each(|c| x.remove(c)));
 }
 
-/// Where these boxes stand, also those that found their place by themselves.
+/// Where these nodes stand, also those that found their place by themselves.
 fn placed(x: &mut Patch, effect: bool) {
-    for b in boxes(x, effect) { x.places.entry(b.name).or_insert(b.rect.min.into()); }
+    for b in nodes(x, effect) { x.places.entry(b.name).or_insert(b.rect.min.into()); }
 }
-/// Boxes as text in the clipboard, for this sound or another one.
+/// Nodes as text in the clipboard, for this sound or another one.
 fn take(app: &mut App, s: &Shown, owner: Id, which: &[String]) {
     let Some((mut x, effect)) = patch_of(&s.p, owner) else { return };
     placed(&mut x, effect);
-    let text = json!({ "kanade_boxes": x.piece(which), "from": format!("{}/{owner}", s.id) }).to_string();
+    let text = json!({ "kanade_nodes": x.piece(which), "from": format!("{}/{owner}", s.id) }).to_string();
     app.ctx.copy_text(text.clone());
     app.nodes.copied = Some(text);
 }
 /// Puts them where the mouse is, or beside where they were.
 fn put(app: &mut App, s: &Shown, owner: Id, text: &str) {
-    let found = serde_json::from_str::<Value>(text).ok().and_then(|v| Some((serde_json::from_value::<Patch>(v.get("kanade_boxes")?.clone()).ok()?, v["from"] == format!("{}/{owner}", s.id))));
-    let Some((piece, home)) = found.filter(|f| f.0.boxes().next().is_some()) else { return app.toast("There are no boxes in the clipboard. Choose some and press Ctrl+C", true) };
+    let found = serde_json::from_str::<Value>(text).ok().and_then(|v| Some((serde_json::from_value::<Patch>(v.get("kanade_nodes")?.clone()).ok()?, v["from"] == format!("{}/{owner}", s.id))));
+    let Some((piece, home)) = found.filter(|f| f.0.nodes().next().is_some()) else { return app.toast("There are no nodes in the clipboard. Choose some and press Ctrl+C", true) };
     let mouse = app.nodes.mouse;
     let mut names = BTreeMap::new();
-    if change(app, s, owner, "Paste boxes", None, |x| {
+    if change(app, s, owner, "Paste nodes", None, |x| {
         let effect = s.p.track(owner).is_err();
         placed(x, effect);
         let corner = piece.places.values().fold([f32::INFINITY; 2], |a, b| [a[0].min(b[0]), a[1].min(b[1])]);
@@ -350,10 +350,10 @@ fn put(app: &mut App, s: &Shown, owner: Id, text: &str) {
     }) { app.nodes.chosen = names.into_values().collect() }
 }
 
-/// Copies boxes. What connects them with each other connects the copies too.
+/// Copies nodes. What connects them with each other connects the copies too.
 fn double(app: &mut App, s: &Shown, owner: Id, which: &[String]) {
     let mut names = BTreeMap::new();
-    if change(app, s, owner, "Copy boxes", None, |x| {
+    if change(app, s, owner, "Copy nodes", None, |x| {
         let effect = s.p.track(owner).is_err();
         placed(x, effect);
         names = x.insert(&x.piece(which), [30.0, 30.0], true, effect);
@@ -395,13 +395,13 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
     let name = label(&p, &c.name, pos2(bar.left() + 30.0, y), Align2::LEFT_CENTER, 14.0, true, t.text, 160.0);
     let mut at = name.right() + 14.0;
     chips(app, ui, &mut at, y, c);
-    if button(ui, Rect::from_min_size(pos2(at, y - 12.0), vec2(74.0, 24.0)), "new effect", "+ Effect", Kind::Ghost, 11.5).on_hover_text("A new effect for this track, made of boxes").clicked() {
-        let made = app.edit(s, "Add an effect made of boxes", |p| p.add_effect(track, new_effect(), None));
+    if button(ui, Rect::from_min_size(pos2(at, y - 12.0), vec2(74.0, 24.0)), "new effect", "+ Effect", Kind::Ghost, 11.5).on_hover_text("A new effect for this track, made of nodes").clicked() {
+        let made = app.edit(s, "Add an effect made of nodes", |p| p.add_effect(track, new_effect(), None));
         if made.is_some() { app.nodes.effect = made }
     }
 
     let Some((x, effect)) = patch_of(&s.p, owner) else { return beginning_here(app, ui, rect, c, s) };
-    let list = boxes(&x, effect);
+    let list = nodes(&x, effect);
     let strip = if effect { 26.0 } else { 44.0 };
     let canvas = Rect::from_min_max(pos2(rect.left(), bar.bottom()), pos2(rect.right(), rect.bottom() - strip));
 
@@ -412,16 +412,16 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
         let r = button(ui, Rect::from_min_size(pos2(right, y - 12.0), vec2(w - 5.0, 24.0)), id, text, kind, 12.0).on_hover_text(about);
         r.clicked()
     };
-    let add = tool(74.0, "add", "+ Box", Kind::Accent, "Adds a box. A double click on the canvas does the same");
-    let tidy = tool(78.0, "tidy", "Arrange", Kind::Plain, "Gives every box a place by itself");
-    let fit = tool(70.0, "fit", "Show all", Kind::Plain, "Shows all boxes");
+    let add = tool(74.0, "add", "+ Node", Kind::Accent, "Adds a node. A double click on the canvas does the same");
+    let tidy = tool(78.0, "tidy", "Arrange", Kind::Plain, "Gives every node a place by itself");
+    let fit = tool(70.0, "fit", "Show all", Kind::Plain, "Shows all nodes");
     let text = tool(70.0, "text", "As text", Kind::Plain, "The same sound as text, to read, copy or change");
     let keep = tool(60.0, "keep", "Keep...", Kind::Plain, "Keeps this sound in your own collection, for other songs");
     let twice = !effect && rect.width() > 900.0 && tool(82.0, "twice", "Duplicate", Kind::Plain, "A second track with the same sound, to change without touching this one");
     if twice { crate::timeline::copy_track(app, s, track, false); }
     if text { crate::scripts::write(app, owner, &x) }
     if keep { app.browser.keep_sound(&x, effect) }
-    if tidy { change(app, s, owner, "Arrange the boxes", None, |x| { x.places.clear(); Ok(()) }); app.nodes.fitted = false }
+    if tidy { change(app, s, owner, "Arrange the nodes", None, |x| { x.places.clear(); Ok(()) }); app.nodes.fitted = false }
     if fit { app.nodes.fitted = false }
     if add { app.nodes.adding = Some((canvas.center() - vec2(110.0, 160.0), None, String::new(), true)) }
 
@@ -436,13 +436,13 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
     let foot = Rect::from_min_max(pos2(rect.left(), canvas.bottom()), rect.max);
     p.rect_filled(foot, 0.0, t.panel);
     p.hline(foot.x_range(), foot.top(), Stroke::new(1.0, t.line));
-    if effect { label(&p, "Play the song to hear the effect. Each box shows what comes out of it", foot.left_center() + vec2(14.0, 0.0), Align2::LEFT_CENTER, 11.5, false, t.dim, foot.width() - 20.0); } else { piano(app, ui, foot, s, track, col(c.color)) }
+    if effect { label(&p, "Play the song to hear the effect. Each node shows what comes out of it", foot.left_center() + vec2(14.0, 0.0), Align2::LEFT_CENTER, 11.5, false, t.dim, foot.width() - 20.0); } else { piano(app, ui, foot, s, track, col(c.color)) }
 }
 
-/// What can be done with the boxes that are chosen, and with those that were copied.
+/// What can be done with the nodes that are chosen, and with those that were copied.
 fn chosen_bar(app: &mut App, ui: &mut Ui, canvas: Rect, s: &Shown, owner: Id, x: &Patch) {
     let t = th();
-    let chosen: Vec<String> = app.nodes.chosen.iter().filter(|c| x.boxes().any(|b| b == **c)).cloned().collect();
+    let chosen: Vec<String> = app.nodes.chosen.iter().filter(|c| x.nodes().any(|b| b == **c)).cloned().collect();
     let many = chosen.len() > 1 && app.nodes.frame.is_none();
     let paste = app.nodes.copied.is_some();
     if !many && !paste {
@@ -455,7 +455,7 @@ fn chosen_bar(app: &mut App, ui: &mut Ui, canvas: Rect, s: &Shown, owner: Id, x:
     let r = Rect::from_min_size(canvas.min + vec2(12.0, 10.0), vec2(list.iter().map(|x| x.2 + 4.0).sum::<f32>() + head + 8.0, 32.0));
     ui.interact(r, ui.scope_id().with("chosen"), Sense::click_and_drag());
     plate(ui.painter(), r, 8.0, lift(t.raised, 6), t.raised, Some(t.line));
-    if many { label(ui.painter(), &format!("{} boxes", chosen.len()), r.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, 12.0, true, t.text, head); }
+    if many { label(ui.painter(), &format!("{} nodes", chosen.len()), r.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, 12.0, true, t.text, head); }
     let mut at = r.left() + head + 6.0;
     for (name, about, w) in list {
         if button(ui, Rect::from_min_size(pos2(at, r.center().y - 12.0), vec2(*w, 24.0)), ("chosen", *name), name, Kind::Plain, 11.5).on_hover_text(*about).clicked() {
@@ -474,11 +474,11 @@ fn beginning_here(app: &mut App, ui: &mut Ui, rect: Rect, c: &Track, s: &Shown) 
     let t = th();
     let p = ui.painter().clone();
     let at = rect.center() - vec2(0.0, 30.0);
-    label(&p, "Build a sound from boxes and wires", at, Align2::CENTER_CENTER, 17.0, true, t.text, rect.width() - 30.0);
+    label(&p, "Build a sound from nodes and wires", at, Align2::CENTER_CENTER, 17.0, true, t.text, rect.width() - 30.0);
     label(&p, "Tones, strings, pipes, bells and recordings, filters and movements: put together the way you like, and heard at once", at + vec2(0.0, 24.0), Align2::CENTER_CENTER, 12.5, false, t.dim, rect.width() - 30.0);
     let mut all: Vec<(&str, &str, u8)> = vec![];
     if let Some(i) = c.instrument() {
-        if let Instrument::Synth(_) = **i { all.push(("Turn this synth into boxes", "It sounds the same, and shows how it is made", 0)) }
+        if let Instrument::Synth(_) = **i { all.push(("Turn this synth into nodes", "It sounds the same, and shows how it is made", 0)) }
         all.push(("New sound for this track", "Takes the place of its instrument. The notes stay", 1));
     }
     all.push(("New track with a new sound", "", 2));
@@ -489,10 +489,10 @@ fn beginning_here(app: &mut App, ui: &mut Ui, rect: Rect, c: &Track, s: &Shown) 
         if button(ui, r, what, text, if x < at.x - (w * 1.4) || what == 0 { Kind::Accent } else { Kind::Plain }, 12.5).on_hover_text(about).clicked() {
             match what {
                 2 => { crate::sound::add(app, s, "New sound", new_sound()); app.view(s).tab = Some(crate::app::Tab::Nodes) }
-                _ => { app.edit(s, if what == 0 { "Turn the synth into boxes" } else { "A new sound from boxes" }, |p| {
+                _ => { app.edit(s, if what == 0 { "Turn the synth into nodes" } else { "A new sound from nodes" }, |p| {
                     let name = p.track(c.id)?.name.clone();
                     let i = p.sound_mut(c.id)?;
-                    *i = match i { Instrument::Synth(x) if what == 0 => Instrument::Patch(x.boxes(&name)), _ => new_sound() };
+                    *i = match i { Instrument::Synth(x) if what == 0 => Instrument::Patch(x.nodes(&name)), _ => new_sound() };
                     Ok(())
                 }); }
             }
@@ -501,12 +501,12 @@ fn beginning_here(app: &mut App, ui: &mut Ui, rect: Rect, c: &Track, s: &Shown) 
     }
 }
 
-/// Keys to try the sound. With "Hold" they go on, so that both hands are free for the boxes.
+/// Keys to try the sound. With "Hold" they go on, so that both hands are free for the nodes.
 fn piano(app: &mut App, ui: &mut Ui, r: Rect, s: &Shown, track: Id, color: Color32) {
     let t = th();
     let p = ui.painter().clone();
     let hold = Rect::from_min_size(r.min + vec2(10.0, 11.0), vec2(64.0, 24.0));
-    if switch(ui, hold, "hold", "Hold", app.nodes.hold, t.accent).on_hover_text("Keys go on sounding until they are pressed again, while you change the boxes").clicked() {
+    if switch(ui, hold, "hold", "Hold", app.nodes.hold, t.accent).on_hover_text("Keys go on sounding until they are pressed again, while you change the nodes").clicked() {
         app.nodes.hold = !app.nodes.hold;
         if !app.nodes.hold { quiet(app) }
     }
@@ -544,10 +544,10 @@ fn piano(app: &mut App, ui: &mut Ui, r: Rect, s: &Shown, track: Id, color: Color
     }
 }
 
-fn rows_from(b: &Boxed) -> f32 {
+fn rows_from(b: &Node) -> f32 {
     b.rect.top() + HEAD + if b.screen.is_some() { SCREEN } else { 4.0 }
 }
-fn socket_at(b: &Boxed, name: &str) -> Option<Pos2> {
+fn socket_at(b: &Node, name: &str) -> Option<Pos2> {
     let i = b.sockets.iter().position(|s| s.name == name)?;
     Some(pos2(b.rect.left(), rows_from(b) + (b.settings.len() + i) as f32 * ROW + ROW / 2.0))
 }
@@ -565,7 +565,7 @@ fn near(points: [Pos2; 4], q: Pos2) -> f32 {
     }).fold(f32::INFINITY, f32::min)
 }
 
-/// What a box gives, drawn small.
+/// What a node gives, drawn small.
 fn screen(p: &Painter, r: Rect, x: &Trace, color: Color32, live: bool) {
     let t = th();
     flat(p, r, 4.0, t.well);
@@ -605,7 +605,7 @@ fn screen(p: &Painter, r: Rect, x: &Trace, color: Color32, live: bool) {
 }
 
 #[expect(clippy::too_many_arguments)]
-fn draw(app: &mut App, ui: &mut Ui, canvas: Rect, s: &Shown, owner_: Id, x: &Patch, effect: bool, mut list: Vec<Boxed>) {
+fn draw(app: &mut App, ui: &mut Ui, canvas: Rect, s: &Shown, owner_: Id, x: &Patch, effect: bool, mut list: Vec<Node>) {
     let t = th();
     let p = ui.painter().clone();
     p.rect_filled(canvas, 0.0, t.bg);
@@ -625,7 +625,7 @@ fn draw(app: &mut App, ui: &mut Ui, canvas: Rect, s: &Shown, owner_: Id, x: &Pat
             app.nodes.zoom = (old * 1.12f32.powf(turn.clamp(-3.0, 3.0))).clamp(0.25, 2.0);
             app.nodes.corner += (q - canvas.min) * (1.0 / old - 1.0 / app.nodes.zoom);
         }
-        if ui.input(|i| i.pointer.any_pressed()) { app.focus = Focus::Boxes }
+        if ui.input(|i| i.pointer.any_pressed()) { app.focus = Focus::Nodes }
     }
     let z = app.nodes.zoom;
     if back.dragged_by(PointerButton::Secondary) || ui.input(|i| i.pointer.middle_down()) && mouse.is_some() { app.nodes.corner -= ui.input(|i| i.pointer.delta()) / z }
@@ -644,11 +644,11 @@ fn draw(app: &mut App, ui: &mut Ui, canvas: Rect, s: &Shown, owner_: Id, x: &Pat
 
     if let Some(d) = app.nodes.moving { for b in list.iter_mut().filter(|b| app.nodes.chosen.contains(&b.name)) { b.rect = b.rect.translate(d) } }
     for b in &mut list { b.rect = Rect::from_min_max(to(b.rect.min), to(b.rect.max)) }
-    // From here on everything is where it is drawn; what lies inside a box is still in its own measure.
-    let out_at = |b: &Boxed, n: &str| b.outs.iter().find(|o| o.0 == n).or(b.outs.first()).map(|o| pos2(b.rect.right(), b.rect.top() + o.1 * z));
-    let rows = |b: &Boxed| b.rect.top() + (HEAD + if b.screen.is_some() { SCREEN } else { 4.0 }) * z;
-    let row = |b: &Boxed, i: usize| Rect::from_min_size(pos2(b.rect.left(), rows(b) + i as f32 * ROW * z), vec2(b.rect.width(), ROW * z));
-    let socket_at = |b: &Boxed, n: &str| b.sockets.iter().position(|s| s.name == n).map(|i| row(b, b.settings.len() + i).left_center());
+    // From here on everything is where it is drawn; what lies inside a node is still in its own measure.
+    let out_at = |b: &Node, n: &str| b.outs.iter().find(|o| o.0 == n).or(b.outs.first()).map(|o| pos2(b.rect.right(), b.rect.top() + o.1 * z));
+    let rows = |b: &Node| b.rect.top() + (HEAD + if b.screen.is_some() { SCREEN } else { 4.0 }) * z;
+    let row = |b: &Node, i: usize| Rect::from_min_size(pos2(b.rect.left(), rows(b) + i as f32 * ROW * z), vec2(b.rect.width(), ROW * z));
+    let socket_at = |b: &Node, n: &str| b.sockets.iter().position(|s| s.name == n).map(|i| row(b, b.settings.len() + i).left_center());
 
     // --- wires
     let wires = x.wires();
@@ -688,7 +688,7 @@ fn draw(app: &mut App, ui: &mut Ui, canvas: Rect, s: &Shown, owner_: Id, x: &Pat
     }
 
     // --- what they give
-    let live = s.status.scopes.iter().find(|x| x.0 == owner_).map(|x| x.1.clone()).filter(|l| l.boxes() == x.parts.len() + 1);
+    let live = s.status.scopes.iter().find(|x| x.0 == owner_).map(|x| x.1.clone()).filter(|l| l.nodes() == x.parts.len() + 1);
     if let Some(l) = &live {
         l.want();
         if l.count() != app.nodes.count.0 { app.nodes.count = (l.count(), Instant::now()) }
@@ -698,7 +698,7 @@ fn draw(app: &mut App, ui: &mut Ui, canvas: Rect, s: &Shown, owner_: Id, x: &Pat
     let scope = if playing { live } else { still };
     if playing { ui.ctx().request_repaint() }
 
-    // --- boxes, the chosen ones on top
+    // --- nodes, the chosen ones on top
     let mut order: Vec<usize> = (0..list.len()).collect();
     order.sort_by_key(|i| app.nodes.chosen.contains(&list[*i].name));
     let mut dropped: Option<(String, String)> = None;
@@ -709,7 +709,7 @@ fn draw(app: &mut App, ui: &mut Ui, canvas: Rect, s: &Shown, owner_: Id, x: &Pat
     for i in order {
         let b = &list[i];
         if !b.rect.expand(14.0).intersects(canvas) { continue }
-        let id = ui.scope_id().with(("box", &b.name));
+        let id = ui.scope_id().with(("node", &b.name));
         let on = app.nodes.chosen.contains(&b.name);
         let r = ui.interact(b.rect, id, Sense::click_and_drag());
         shadow(&p, b.rect, 8.0 * z, (12.0 * z) as u8, 3, 90);
@@ -728,8 +728,8 @@ fn draw(app: &mut App, ui: &mut Ui, canvas: Rect, s: &Shown, owner_: Id, x: &Pat
         }
         if r.dragged_by(PointerButton::Primary) { *app.nodes.moving.get_or_insert(Vec2::ZERO) += r.drag_delta() / z }
         if r.drag_stopped() && let Some(d) = app.nodes.moving.take() {
-            let (places, chosen) = (boxes(x, effect), app.nodes.chosen.clone());
-            change(app, s, owner_, "Move boxes", None, |x| {
+            let (places, chosen) = (nodes(x, effect), app.nodes.chosen.clone());
+            change(app, s, owner_, "Move nodes", None, |x| {
                 // All get a place now, so that nothing else moves.
                 for b in places { let by = if chosen.contains(&b.name) { d } else { Vec2::ZERO }; x.places.insert(b.name, [(b.rect.left() + by.x).round(), (b.rect.top() + by.y).round()]); }
                 Ok(())
@@ -741,7 +741,7 @@ fn draw(app: &mut App, ui: &mut Ui, canvas: Rect, s: &Shown, owner_: Id, x: &Pat
                 if ui.button("Rename...").clicked() { app.nodes.typing = Some((b.name.clone(), None, b.name.clone(), true)); ui.close() }
                 // Those that are chosen, if this is one of them.
                 let all: Vec<String> = if on { app.nodes.chosen.iter().filter(|n| !own(n)).cloned().collect() } else { vec![b.name.clone()] };
-                let what = |t: &str| if all.len() > 1 { format!("{t} {} boxes", all.len()) } else { t.to_owned() };
+                let what = |t: &str| if all.len() > 1 { format!("{t} {} nodes", all.len()) } else { t.to_owned() };
                 if ui.add(Button::new(what("Copy")).shortcut_text("Ctrl+C")).clicked() { take(app, s, owner_, &all); ui.close() }
                 if ui.add(Button::new(what("Duplicate")).shortcut_text("Ctrl+D")).clicked() { double(app, s, owner_, &all); ui.close() }
                 if ui.add(Button::new(what("Remove")).shortcut_text("Del")).clicked() { remove(app, s, owner_, &all); ui.close() }
@@ -831,10 +831,10 @@ fn draw(app: &mut App, ui: &mut Ui, canvas: Rect, s: &Shown, owner_: Id, x: &Pat
                 (Some(to), was) => {
                     if let Some((b, k)) = &was { let (b, k, f) = (b.clone(), k.clone(), from_.clone()); change(app, s, owner_, "Move a wire", None, |x| x.cut(&f, &b, &k)); }
                     let there = x.formula(&to.0, &to.1).is_some_and(|f| !f.names().is_empty());
-                    if there { app.nodes.asking = Some((from_, to.0, to.1, q)) } else { change(app, s, owner_, "Connect boxes", None, |x| x.connect(&from_, &to.0, &to.1, Join::Instead)); }
+                    if there { app.nodes.asking = Some((from_, to.0, to.1, q)) } else { change(app, s, owner_, "Connect nodes", None, |x| x.connect(&from_, &to.0, &to.1, Join::Instead)); }
                 }
                 (None, Some((b, k))) => { change(app, s, owner_, "Take a wire away", None, |x| x.cut(&from_, &b, &k)); }
-                // Dropped where nothing is: a new box is meant.
+                // Dropped where nothing is: a new node is meant.
                 (None, None) => if back.contains_pointer() { app.nodes.adding = Some((q, Some(from_), String::new(), true)) },
             }
         }
@@ -856,7 +856,7 @@ fn draw(app: &mut App, ui: &mut Ui, canvas: Rect, s: &Shown, owner_: Id, x: &Pat
 fn value(ui: &Ui, r: Rect, id: Id_, v: &mut f32, range: &Range, color: Color32, z: f32, about: Option<&str>) -> (Response, bool) {
     let t = th();
     let mut q = ui.interact(r, id, Sense::click_and_drag()).on_hover_cursor(CursorIcon::ResizeHorizontal);
-    if let Some(a) = about { q = q.on_hover_text(format!("{a}\nDrag it sideways, click to type a number or a calculation, or connect a box")) }
+    if let Some(a) = about { q = q.on_hover_text(format!("{a}\nDrag it sideways, click to type a number or a calculation, or connect a node")) }
     let p = ui.painter();
     let key = id.with("place");
     if q.drag_started() { ui.data_mut(|d| d.insert_temp(key, range.place(*v))); }
@@ -879,7 +879,7 @@ fn value(ui: &Ui, r: Rect, id: Id_, v: &mut f32, range: &Range, color: Color32, 
 type Id_ = eframe::egui::Id;
 
 #[expect(clippy::too_many_arguments)]
-fn setting(app: &mut App, ui: &mut Ui, r: Rect, id: Id_, b: &Boxed, set: &Setting, z: f32, s: &Shown, owner_: Id) {
+fn setting(app: &mut App, ui: &mut Ui, r: Rect, id: Id_, b: &Node, set: &Setting, z: f32, s: &Shown, owner_: Id) {
     let t = th();
     let p = ui.painter().clone();
     let w = label(&p, set.title, r.left_center() + vec2(2.0 * z, 0.0), Align2::LEFT_CENTER, 11.0 * z, false, t.dim, r.width() * 0.6).width();
@@ -919,7 +919,7 @@ fn setting(app: &mut App, ui: &mut Ui, r: Rect, id: Id_, b: &Boxed, set: &Settin
             let q = ui.interact(v, id, Sense::click());
             let name = f.as_ref().filter(|f| !f.as_os_str().is_empty()).map(|f| f.file_stem().unwrap_or_default().to_string_lossy().into_owned());
             plain(name.as_deref().unwrap_or("choose..."), q.hovered());
-            let q = q.on_hover_text("Click to choose a file, or drag one from the browser onto this box");
+            let q = q.on_hover_text("Click to choose a file, or drag one from the browser onto this node");
             if q.clicked() {
                 let (n, song) = (b.name.clone(), s.id);
                 app.work("Choosing", || FileDialog::new().add_filter("Sound", &kanade_studio::mapping::ENDINGS).pick_file().ok_or(kanade_core::Error(String::new())), move |app, f| {
@@ -930,10 +930,10 @@ fn setting(app: &mut App, ui: &mut Ui, r: Rect, id: Id_, b: &Boxed, set: &Settin
     }
 }
 
-/// Adds a box where it was asked for, connected if a wire led there.
+/// Adds a node where it was asked for, connected if a wire led there.
 #[expect(clippy::too_many_arguments)]
 fn add(app: &mut App, s: &Shown, owner_: Id, x: &Patch, effect: bool, kind: &str, at: Pos2, from: Option<String>, file: Option<Value>) {
-    let places = boxes(x, effect);
+    let places = nodes(x, effect);
     let mut name = String::new();
     if change(app, s, owner_, &format!("Add {}", title(kind).to_lowercase()), None, |x| {
         name = x.add(kind, None)?;
@@ -955,7 +955,7 @@ fn adding(app: &mut App, ui: &mut Ui, canvas: Rect, s: &Shown, owner_: Id, x: &P
     let place = pos2(at.x.min(canvas.right() - 236.0).max(canvas.left() + 4.0), at.y.min(canvas.bottom() - 330.0).max(canvas.top() + 4.0));
     let r = Area::new(ui.scope_id().with("adding")).order(Order::Foreground).fixed_pos(place).show(ui.ctx(), |ui| Frame::popup(ui.style()).show(ui, |ui| {
         ui.set_width(220.0);
-        let f = ui.add(TextEdit::singleline(&mut find).hint_text("Search boxes").desired_width(f32::INFINITY));
+        let f = ui.add(TextEdit::singleline(&mut find).hint_text("Search nodes").desired_width(f32::INFINITY));
         if fresh { f.request_focus() }
         let enter = ui.input(|i| i.key_pressed(Key::Enter));
         if ui.input(|i| i.key_pressed(Key::Escape)) { open = false }
@@ -996,7 +996,7 @@ fn asking(app: &mut App, ui: &mut Ui, s: &Shown, owner_: Id) {
         ui.set_width(230.0);
         ui.label(RichText::new("Something is connected here already").size(11.5).color(th().dim));
         for (text, about, how) in [("Mix both", "Both are heard: they are added", Join::Add), ("Let it control the other", "They are multiplied, for example a tone with its envelope", Join::Multiply), ("Take its place", "What was there is no longer connected", Join::Instead)] {
-            if ui.add_sized([ui.available_width(), 25.0], Button::new(text)).on_hover_text(about).clicked() { change(app, s, owner_, "Connect boxes", None, |x| x.connect(&from, &to, &socket, how)); done = true }
+            if ui.add_sized([ui.available_width(), 25.0], Button::new(text)).on_hover_text(about).clicked() { change(app, s, owner_, "Connect nodes", None, |x| x.connect(&from, &to, &socket, how)); done = true }
         }
     }));
     if done || ui.input(|i| i.key_pressed(Key::Escape) || i.pointer.any_pressed()) && !r.response.contains_pointer() { app.nodes.asking = None }
@@ -1005,7 +1005,7 @@ fn asking(app: &mut App, ui: &mut Ui, s: &Shown, owner_: Id) {
 fn typing(app: &mut App, ui: &mut Ui, canvas: Rect, s: &Shown, owner_: Id, x: &Patch, effect: bool) {
     let Some((name, socket, mut text, fresh)) = app.nodes.typing.clone() else { return };
     let t = th();
-    let Some(b) = boxes(x, effect).into_iter().find(|b| b.name == name) else { app.nodes.typing = None; return };
+    let Some(b) = nodes(x, effect).into_iter().find(|b| b.name == name) else { app.nodes.typing = None; return };
     let at = match &socket { Some(k) => socket_at(&b, k).unwrap_or(b.rect.min), None => b.rect.min + vec2(0.0, 8.0) };
     let at = canvas.min + (at.to_vec2() - app.nodes.corner) * app.nodes.zoom;
     let (mut done, mut keep) = (false, false);
@@ -1014,7 +1014,7 @@ fn typing(app: &mut App, ui: &mut Ui, canvas: Rect, s: &Shown, owner_: Id, x: &P
         let f = ui.add(TextEdit::singleline(&mut text).desired_width(f32::INFINITY));
         if fresh { f.request_focus() }
         if socket.is_some() {
-            let names: Vec<&str> = Patch::known(effect).iter().copied().chain(x.boxes()).collect();
+            let names: Vec<&str> = Patch::known(effect).iter().copied().chain(x.nodes()).collect();
             ui.add(Label::new(RichText::new(format!("A number, or a calculation with {}\nFunctions: sin cos tanh abs sqrt floor fract db up note min max clamp mix", names.join(", "))).size(11.0).color(t.dim)).wrap());
         }
         if ui.input(|i| i.key_pressed(Key::Enter)) { (done, keep) = (true, true) }
@@ -1027,16 +1027,16 @@ fn typing(app: &mut App, ui: &mut Ui, canvas: Rect, s: &Shown, owner_: Id, x: &P
     if !keep { return }
     match socket {
         Some(k) => { let f = Formula::read(&text); if x.formula(&name, &k).as_ref() != Some(&f) && !text.trim().is_empty() { change(app, s, owner_, &format!("Change {name}"), None, |x| x.set_formula(&name, &k, f)); } }
-        None => { let n = text.trim().replace(' ', "_"); if n != name && !n.is_empty() && change(app, s, owner_, "Rename a box", None, |x| x.rename(&name, &n)) { app.nodes.chosen = [n].into() } }
+        None => { let n = text.trim().replace(' ', "_"); if n != name && !n.is_empty() && change(app, s, owner_, "Rename a node", None, |x| x.rename(&name, &n)) { app.nodes.chosen = [n].into() } }
     }
 }
 
-/// Where something is drawn: a box, what it gives (`None`), or one of its sockets.
+/// Where something is drawn: a node, what it gives (`None`), or one of its sockets.
 #[cfg(test)]
 pub fn spot(app: &App, s: &Shown, name: &str, socket: Option<&str>) -> Pos2 {
     let owner_ = app.nodes.owner.unwrap().1;
     let (x, effect) = patch_of(&s.p, owner_).unwrap();
-    let b = boxes(&x, effect).into_iter().find(|b| b.name == owner(name)).unwrap();
+    let b = nodes(&x, effect).into_iter().find(|b| b.name == owner(name)).unwrap();
     let at = match socket {
         Some("") => b.rect.min + vec2(40.0, HEAD * 0.5),
         Some(k) => socket_at(&b, k).unwrap(),

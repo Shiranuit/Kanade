@@ -38,8 +38,8 @@ pub enum Tab {
 pub enum Focus {
     Timeline,
     Roll,
-    /// The boxes of a sound.
-    Boxes,
+    /// The nodes of a sound.
+    Nodes,
 }
 
 /// How one song is being looked at.
@@ -693,7 +693,7 @@ impl App {
         match self.focus {
             Focus::Timeline => timeline::keys(self, s),
             Focus::Roll => roll::keys(self, s),
-            Focus::Boxes => crate::nodes::keys(self, s),
+            Focus::Nodes => crate::nodes::keys(self, s),
         }
     }
 

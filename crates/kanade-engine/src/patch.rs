@@ -20,7 +20,7 @@ use crate::tables::{Waves, waves};
 use crate::packs::{self, Pack};
 use crate::unit::{Context, Event, Queue, Spec, Unit};
 
-/// How much of a softer moment within a note is played as less strength, which boxes turn into tone.
+/// How much of a softer moment within a note is played as less strength, which nodes turn into tone.
 const DARKER: f32 = 0.2;
 /// Samples worked out at once.
 pub(crate) const PIECE: usize = 32;
@@ -260,7 +260,7 @@ impl Echo {
     }
 }
 
-/// What a box gives that has come to rest: its input stands still, and nothing moves in it any more.
+/// What a node gives that has come to rest: its input stands still, and nothing moves in it any more.
 #[inline(always)]
 fn rested(state: &State, input: f32) -> Option<f32> {
     match state {
@@ -269,7 +269,7 @@ fn rested(state: &State, input: f32) -> Option<f32> {
     }
 }
 
-/// What one box gives for one voice. True when that is one and the same number throughout.
+/// What one node gives for one voice. True when that is one and the same number throughout.
 #[inline(always)]
 fn alone(state: &mut State, kind: &PartKind, fixed: &Fixed, input: [&Row; extension::INPUTS], still: [bool; extension::INPUTS], after: &mut [Row], n: usize, rate: f32) -> bool {
     let [a, b, c, d, e, f, ..] = input;
@@ -501,7 +501,7 @@ impl PatchUnit {
                 PartKind::Table { table, file, .. } => waves(table, file.as_ref()).map(Fixed::Waves),
                 PartKind::Played { set, .. } => packs::load(set, rate as u32, 3).map(Fixed::Pack),
                 PartKind::Stack { voices, .. } => Ok(Fixed::Stack(Box::new(spread(*voices as usize)))),
-                PartKind::Extension { extension: name, .. } => match extension::find_box(name) {
+                PartKind::Extension { extension: name, .. } => match extension::find_node(name) {
                     Some(e) => Runner::new(&e, rate, 32).map(|r| { runners.push(r); Fixed::Runner(runners.len() - 1) }),
                     None => kanade_core::fail(format!("{} needs the extension \"{name}\", which is not installed", patch.name)),
                 },
@@ -669,7 +669,7 @@ impl PatchUnit {
     }
 
     /// Works out some voices for up to a piece: each step for all of them, then the next one. That is quicker than one voice
-    /// after the other, as many boxes can be worked out for eight at once. The effects' only voice hears `l` and `r`.
+    /// after the other, as many nodes can be worked out for eight at once. The effects' only voice hears `l` and `r`.
     #[inline(always)]
     fn piece(&mut self, who: &[usize], l: &mut [f32], r: &mut [f32], from: usize, context: &Context) {
         let (n, rate, size) = (l.len(), self.rate, self.program.registers);
@@ -696,7 +696,7 @@ impl PatchUnit {
                 }
                 rows[1] = [voice.pitch as f32 + voice.bend.semitones(); PIECE];
                 // A softer moment is not only quieter but also darker, as when it is played more softly. Only a small part goes
-                // this way: how much louder strength makes a sound, if at all, is up to its boxes.
+                // this way: how much louder strength makes a sound, if at all, is up to its nodes.
                 let (from, to) = if soft == 1.0 && voice.bend.gain == 1.0 { (1.0, 1.0) } else { (soft.powf(DARKER), voice.bend.gain.powf(DARKER)) };
                 if from == to { rows[2] = [voice.velocity * from; PIECE] } else {
                     for i in 0..n { rows[2][i] = voice.velocity * (from + (to - from) * (i + 1) as f32 / n as f32) }
@@ -969,7 +969,7 @@ fn read(s: &Sample, at: f64) -> [f32; 2] {
     [one(&s.left), one(&s.right)]
 }
 
-/// What the boxes of a patch give while a note is held for a while: how each looks, unheard.
+/// What the nodes of a patch give while a note is held for a while: how each looks, unheard.
 /// For an effect, a short row of tones goes through it.
 pub fn look(patch: &Patch, effect: bool, key: u8, held: f32, sample: impl FnMut(&std::path::Path) -> Result<Arc<Sample>>) -> Result<Arc<Scope>> {
     const RATE: f32 = 48000.0;
@@ -1001,7 +1001,7 @@ pub fn look(patch: &Patch, effect: bool, key: u8, held: f32, sample: impl FnMut(
 mod tests {
     use super::*;
 
-    /// Boxes that read what they wrote before, at every pitch, for so long that their memory begins again several times.
+    /// Nodes that read what they wrote before, at every pitch, for so long that their memory begins again several times.
     #[test]
     fn every_pitch_can_be_played() {
         for part in [

@@ -1,4 +1,4 @@
-//! Shows what the boxes of a patch give, while it plays. The audio thread only writes when somebody looks.
+//! Shows what the nodes of a patch give, while it plays. The audio thread only writes when somebody looks.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, AtomicU32, AtomicUsize, Ordering::Relaxed};
@@ -8,7 +8,7 @@ pub const CLOSE: usize = 2048;
 pub const FAR: usize = 256;
 pub const STEP: usize = 512;
 
-/// What one box gives.
+/// What one node gives.
 #[derive(Debug, Clone, Default)]
 pub struct Trace {
     /// The latest samples, oldest first.
@@ -18,7 +18,7 @@ pub struct Trace {
 }
 
 pub struct Scope {
-    boxes: usize,
+    nodes: usize,
     always: bool,
     /// Pieces of sound that are still to be written down.
     left: AtomicI32,
@@ -29,16 +29,16 @@ pub struct Scope {
 
 impl std::fmt::Debug for Scope {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        write!(f, "Scope of {}", self.boxes)
+        write!(f, "Scope of {}", self.nodes)
     }
 }
 
 impl Scope {
-    pub fn boxes(&self) -> usize {
-        self.boxes
+    pub fn nodes(&self) -> usize {
+        self.nodes
     }
-    pub fn new(boxes: usize, always: bool) -> Arc<Self> {
-        Arc::new(Self { boxes, always, left: AtomicI32::new(0), count: AtomicUsize::new(0), close: (0..boxes * CLOSE).map(|_| AtomicU32::new(0)).collect(), far: (0..boxes * FAR).map(|_| Default::default()).collect() })
+    pub fn new(nodes: usize, always: bool) -> Arc<Self> {
+        Arc::new(Self { nodes, always, left: AtomicI32::new(0), count: AtomicUsize::new(0), close: (0..nodes * CLOSE).map(|_| AtomicU32::new(0)).collect(), far: (0..nodes * FAR).map(|_| Default::default()).collect() })
     }
     /// For where nobody looks.
     pub fn none() -> Arc<Self> {
@@ -49,14 +49,14 @@ impl Scope {
         self.left.store(3000, Relaxed);
     }
     pub(crate) fn wanted(&self) -> bool {
-        self.boxes > 0 && (self.always || self.left.load(Relaxed) > 0)
+        self.nodes > 0 && (self.always || self.left.load(Relaxed) > 0)
     }
     /// How many samples were written so far. It stands still while nothing sounds.
     pub fn count(&self) -> usize {
         self.count.load(Relaxed)
     }
     pub(crate) fn write(&self, b: usize, x: &[f32], other: Option<&[f32]>) {
-        if b >= self.boxes { return }
+        if b >= self.nodes { return }
         let at = self.count.load(Relaxed);
         let (mut low, mut high) = (f32::INFINITY, f32::NEG_INFINITY);
         for (i, v) in x.iter().enumerate() {
@@ -76,7 +76,7 @@ impl Scope {
         self.left.fetch_sub(1, Relaxed);
     }
     pub fn read(&self, b: usize) -> Trace {
-        if b >= self.boxes { return Trace::default() }
+        if b >= self.nodes { return Trace::default() }
         let at = self.count();
         let close = (0..CLOSE.min(at)).rev().map(|i| f32::from_bits(self.close[b * CLOSE + (at - 1 - i) % CLOSE].load(Relaxed))).collect();
         let whole = at.div_ceil(STEP);

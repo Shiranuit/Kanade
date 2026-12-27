@@ -39,7 +39,7 @@ Chord rows: `chords`, such as Am F C G, with a `style`; `compose` suggests some 
 Drum text: `X..x o...`, one character per step: X accent, x normal, o soft, `.` nothing.
 
 GOOD HABITS
-Read the song with song_read before changing it. Check harmony with `harmony`, see a melody as a line with `tune_look`, and find faults with `check`. Try every new sound with `sound_try`: it says whether it is in tune and what a listener would notice, such as a wobble; with `beside`, a recording of the real instrument, also what would bring it closer. Set how loud and how near tracks are with `balance` instead of guessing faders, see with `covered` which track hides which, and with `sections_listen` how sections differ. Look closer with `listen`: it measures loudness and tone balance and returns a picture of the sound. Every change is one undoable step. Before larger changes keep a `version`; offer several ideas for a part as `alternatives`. For many similar changes or calculated notes and curves write a `script`; for a sound of your own begin with a ready-made one (sounds_find without a path, by mood or use) and change its boxes with patch_change, looking with patch_look at what each gives. `compare` measures the song beside a piece the user likes; `origins` keeps the makers and licences of its sounds. `models` adds trained networks, such as one that writes down a hummed tune. Real instruments need varied strength, breathing space and small timing differences (pattern_shape `perform`, for every part once its notes are right). Give each instrument its own register, and place it near or far with level, EQ and a send to a shared reverb. The user can leave comments on parts of the song: song_read lists the open ones, comments_read shows the notes they are about. Do what they ask, answer with comment_write what you changed, and leave closing them to the user. You can also leave comments yourself, to ask or to point something out. Save with song_save; unsaved work is only kept as a recovery copy.
+Read the song with song_read before changing it. Check harmony with `harmony`, see a melody as a line with `tune_look`, and find faults with `check`. Try every new sound with `sound_try`: it says whether it is in tune and what a listener would notice, such as a wobble; with `beside`, a recording of the real instrument, also what would bring it closer. Set how loud and how near tracks are with `balance` instead of guessing faders, see with `covered` which track hides which, and with `sections_listen` how sections differ. Look closer with `listen`: it measures loudness and tone balance and returns a picture of the sound. Every change is one undoable step. Before larger changes keep a `version`; offer several ideas for a part as `alternatives`. For many similar changes or calculated notes and curves write a `script`; for a sound of your own begin with a ready-made one (sounds_find without a path, by mood or use) and change its nodes with patch_change, looking with patch_look at what each gives. `compare` measures the song beside a piece the user likes; `origins` keeps the makers and licences of its sounds. `models` adds trained networks, such as one that writes down a hummed tune. Real instruments need varied strength, breathing space and small timing differences (pattern_shape `perform`, for every part once its notes are right). Give each instrument its own register, and place it near or far with level, EQ and a send to a shared reverb. The user can leave comments on parts of the song: song_read lists the open ones, comments_read shows the notes they are about. Do what they ask, answer with comment_write what you changed, and leave closing them to the user. You can also leave comments yourself, to ask or to point something out. Save with song_save; unsaved work is only kept as a recovery copy.
 Long work, such as an export: give any tool `background`: true and it answers at once with a job number for `jobs`, so other work can go on.
 Plugins may take a while to load. If one waits for the user, open its window with plugin_window and tell the user.";
 
@@ -1290,7 +1290,7 @@ pub enum Panel {
     PianoRoll,
     Mixer,
     Sound,
-    /// The boxes and wires a sound is made of. Give `track`, and `effect` for an effect on it.
+    /// The nodes and wires a sound is made of. Give `track`, and `effect` for an effect on it.
     SoundEditor,
     Helper,
     Playlist,
@@ -1393,7 +1393,7 @@ pub struct SoundTry {
     /// Only a part of the file, in seconds.
     pub from: Option<f64>,
     pub to: Option<f64>,
-    /// A recording of one note of the real instrument, to put beside: says what differs and which box would change it, with a picture of each (the track first). Only measured, nothing is taken over. `from` and `to` then choose a part of it.
+    /// A recording of one note of the real instrument, to put beside: says what differs and which node would change it, with a picture of each (the track first). Only measured, nothing is taken over. `from` and `to` then choose a part of it.
     pub beside: Option<PathBuf>,
     /// Also the numbers: how strong each overtone is, how much it moves and falls, and the noise between them.
     #[serde(default)]
@@ -1572,7 +1572,7 @@ pub struct PatchLook {
 pub enum Begin {
     /// With nothing, in place of the track's instrument.
     Empty,
-    /// With the track's built-in synth, turned into boxes that sound the same.
+    /// With the track's built-in synth, turned into nodes that sound the same.
     Synth,
 }
 
@@ -1581,21 +1581,21 @@ pub enum Begin {
 pub enum Do {
     /// Give `kind`, and maybe `name`, `values`, `at`.
     Add,
-    /// Give `box` and `values`.
+    /// Give `node` and `values`.
     Set,
-    /// From what a box gives to a socket: `from`, `box`, `socket`, and `how` if something is there already.
+    /// From what a node gives to a socket: `from`, `node`, `socket`, and `how` if something is there already.
     Connect,
-    /// Takes the wire away again. Give `from`, `box`, `socket`.
+    /// Takes the wire away again. Give `from`, `node`, `socket`.
     Cut,
-    /// Copies of `boxes`, or of all, with the wires between them. From this sound, or give `track`, `effect` or `ready`.
+    /// Copies of `nodes`, or of all, with the wires between them. From this sound, or give `track`, `effect` or `ready`.
     Copy,
-    /// Give `box`.
+    /// Give `node`.
     Remove,
-    /// Give `box` and `name`.
+    /// Give `node` and `name`.
     Rename,
-    /// Give `box` and `at`.
+    /// Give `node` and `at`.
     Move,
-    /// Gives every box a tidy place.
+    /// Gives every node a tidy place.
     Arrange,
     /// About the whole sound: `name`, or in `values` name, about, tags, voices (notes that sound at once), room {amount 0-1, seconds, soft 0-1}: a place that all notes share, null for none. A dry instrument sounds electronic.
     Describe,
@@ -1613,42 +1613,43 @@ pub enum How {
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct Step {
     pub r#do: Do,
-    /// The box that is meant. "out" is what is heard, with the sockets left and right (or left alone, for both).
-    pub r#box: Option<String>,
+    /// The node that is meant. "out" is what is heard, with the sockets left and right (or left alone, for both).
+    #[serde(alias = "box")]
+    pub node: Option<String>,
     /// What to add: a part such as wave or filter (see track_add), knob, or the name of an extension.
     pub kind: Option<String>,
     pub name: Option<String>,
     /// Inputs and settings by name: numbers, formulas, or words such as "saw". For a knob: value, low, high.
     pub values: Option<Map<String, Value>>,
-    /// What is connected: the name of a box or knob, `pad.left`, or hz, velocity, input...
+    /// What is connected: the name of a node or knob, `pad.left`, or hz, velocity, input...
     pub from: Option<String>,
     pub socket: Option<String>,
     pub how: Option<How>,
-    /// Place in the editor. Boxes find one by themselves.
+    /// Place in the editor. Nodes find one by themselves.
     pub at: Option<[f32; 2]>,
-    /// For copy: the names of boxes and knobs.
-    #[serde(default)]
-    pub boxes: Vec<String>,
-    /// For copy: another track, whose boxes are meant...
+    /// For copy: the names of nodes and knobs.
+    #[serde(default, alias = "boxes")]
+    pub nodes: Vec<String>,
+    /// For copy: another track, whose nodes are meant...
     pub track: Option<Which>,
-    /// ...or the number of an effect made of boxes...
+    /// ...or the number of an effect made of nodes...
     pub effect: Option<Id>,
     /// ...or the name of a ready-made sound or effect.
     pub ready: Option<String>,
 }
 
 impl Step {
-    /// The other sound that boxes are copied from.
+    /// The other sound that nodes are copied from.
     fn other(&self, s: &Studio, p: &Project) -> Result<Option<kanade_core::Patch>> {
         if !matches!(self.r#do, Do::Copy) { return Ok(None) }
         if let Some(n) = &self.ready { return s.ready_named(n, false).or_else(|e| s.ready_named(n, true).map_err(|_| e)).map(|r| Some(r.patch)) }
         if self.track.is_none() && self.effect.is_none() { return Ok(None) }
-        Ok(Some(crate::ready::patch_of(p, boxes_of(p, self.track.as_ref(), self.effect)?)?.0.clone()))
+        Ok(Some(crate::ready::patch_of(p, nodes_of(p, self.track.as_ref(), self.effect)?)?.0.clone()))
     }
     fn run(self, x: &mut kanade_core::Patch, other: Option<kanade_core::Patch>, effect: bool) -> Result<Option<String>> {
         use kanade_core::graph::{Join, OUT};
         let need = |v: Option<String>, what: &str| v.ok_or_else(|| Error(format!("Give `{what}`")));
-        let it = self.r#box.map(|b| if b == "out" && !x.boxes().any(|n| n == "out") { OUT.to_owned() } else { b });
+        let it = self.node.map(|b| if b == "out" && !x.nodes().any(|n| n == "out") { OUT.to_owned() } else { b });
         let values = |x: &mut kanade_core::Patch, to: &str, v: Option<Map<String, Value>>| v.unwrap_or_default().iter().try_for_each(|(k, v)| x.set(to, k, v));
         let mut said = None;
         match self.r#do {
@@ -1662,22 +1663,22 @@ impl Step {
                 if let Some(at) = self.at { x.places.insert(n.clone(), at); }
                 if self.name.as_deref() != Some(&n) { said = Some(format!("Added {n}")) }
             }
-            Do::Set => { let n = need(it, "box")?; if self.values.is_none() { return fail("Give `values`") } values(x, &n, self.values)? }
-            Do::Connect => x.connect(&need(self.from, "from")?, &need(it, "box")?, &need(self.socket, "socket")?, match self.how.unwrap_or_default() { How::Instead => Join::Instead, How::Add => Join::Add, How::Multiply => Join::Multiply })?,
+            Do::Set => { let n = need(it, "node")?; if self.values.is_none() { return fail("Give `values`") } values(x, &n, self.values)? }
+            Do::Connect => x.connect(&need(self.from, "from")?, &need(it, "node")?, &need(self.socket, "socket")?, match self.how.unwrap_or_default() { How::Instead => Join::Instead, How::Add => Join::Add, How::Multiply => Join::Multiply })?,
             Do::Copy => {
                 let from = other.as_ref().unwrap_or(x);
-                let which: Vec<String> = if self.boxes.is_empty() { from.boxes().map(str::to_owned).collect() } else { self.boxes };
-                if let Some(n) = which.iter().find(|n| !from.boxes().any(|b| b == **n)) { return fail(format!("{} has no box \"{n}\". It has: {}", from.name, from.boxes().collect::<Vec<_>>().join(", "))) }
+                let which: Vec<String> = if self.nodes.is_empty() { from.nodes().map(str::to_owned).collect() } else { self.nodes };
+                if let Some(n) = which.iter().find(|n| !from.nodes().any(|b| b == **n)) { return fail(format!("{} has no node \"{n}\". It has: {}", from.name, from.nodes().collect::<Vec<_>>().join(", "))) }
                 let mut piece = from.piece(&which);
                 // They find places that are free by themselves.
                 piece.places.clear();
                 let names = x.insert(&piece, [0.0; 2], other.is_none(), effect);
                 said = Some(format!("Copied {}", names.iter().map(|(a, b)| if a == b { a.clone() } else { format!("{a} as {b}") }).collect::<Vec<_>>().join(", ")));
             }
-            Do::Cut => x.cut(&need(self.from, "from")?, &need(it, "box")?, &need(self.socket, "socket")?)?,
-            Do::Remove => x.remove(&need(it, "box")?)?,
-            Do::Rename => x.rename(&need(it, "box")?, &need(self.name, "name")?)?,
-            Do::Move => { let n = need(it, "box")?; if n != OUT && !x.boxes().any(|b| b == n) { return fail(format!("There is no box \"{n}\"")) } let Some(at) = self.at.filter(|a| a.iter().all(|v| v.is_finite())) else { return fail("Give `at`") }; x.places.insert(n, at); }
+            Do::Cut => x.cut(&need(self.from, "from")?, &need(it, "node")?, &need(self.socket, "socket")?)?,
+            Do::Remove => x.remove(&need(it, "node")?)?,
+            Do::Rename => x.rename(&need(it, "node")?, &need(self.name, "name")?)?,
+            Do::Move => { let n = need(it, "node")?; if n != OUT && !x.nodes().any(|b| b == n) { return fail(format!("There is no node \"{n}\"")) } let Some(at) = self.at.filter(|a| a.iter().all(|v| v.is_finite())) else { return fail("Give `at`") }; x.places.insert(n, at); }
             Do::Arrange => x.places.clear(),
             Do::Describe => {
                 if let Some(n) = self.name { x.name = n }
@@ -1703,7 +1704,7 @@ pub struct PatchChange {
     pub song: SongId,
     /// Track whose instrument is changed...
     pub track: Option<Which>,
-    /// ...or the number of an effect made of boxes.
+    /// ...or the number of an effect made of nodes.
     pub effect: Option<Id>,
     /// Begin anew first.
     pub begin: Option<Begin>,
@@ -1716,7 +1717,7 @@ pub struct SoundKeep {
     pub song: Option<SongId>,
     /// Track whose instrument is kept...
     pub track: Option<Which>,
-    /// ...or the number of an effect made of boxes.
+    /// ...or the number of an effect made of nodes.
     pub effect: Option<Id>,
     /// Its own name unless given.
     pub name: Option<String>,
@@ -1919,8 +1920,8 @@ impl Server {
                     let Some(known) = schema["properties"].as_object() else { return Ok(()) };
                     m.iter().try_for_each(|(k, v)| match known.get(k) {
                         Some(s) => look(all, s, v),
-                        // The older name of `tracks` when exporting.
-                        None if k == "stems" => Ok(()),
+                        // Older names: of tracks when exporting, and of nodes.
+                        None if [("stems", "tracks"), ("box", "node"), ("boxes", "nodes")].iter().any(|(old, new)| k == old && known.contains_key(*new)) => Ok(()),
                         None => fail(format!("There is no \"{k}\" here. There are: {}", known.keys().cloned().collect::<Vec<_>>().join(", "))),
                     })
                 }
@@ -3954,14 +3955,14 @@ impl Server {
         .await
     }
 
-    #[tool(description = "Look at how a sound or effect is made: its boxes, what is connected with what, and what each box gives while a note is held. Shows where a sound gets lost, too loud or never used", annotations(read_only_hint = true))]
+    #[tool(description = "Look at how a sound or effect is made: its nodes, what is connected with what, and what each node gives while a note is held. Shows where a sound gets lost, too loud or never used", annotations(read_only_hint = true))]
     async fn patch_look(&self, Parameters(a): Parameters<PatchLook>, call: Call) -> Out {
         self.run(call, move |s, _| {
             finite(&[a.seconds])?;
             let ready;
             let (x, effect) = match (&a.ready, a.song) {
                 (Some(n), _) => { ready = s.ready_named(n, false).or_else(|e| s.ready_named(n, true).map_err(|_| e))?; (ready.patch.clone(), ready.effect) }
-                (None, Some(song)) => { let p = s.song(song)?.project(); let (x, e) = crate::ready::patch_of(&p, boxes_of(&p, a.track.as_ref(), a.effect)?)?; (x.clone(), e) }
+                (None, Some(song)) => { let p = s.song(song)?.project(); let (x, e) = crate::ready::patch_of(&p, nodes_of(&p, a.track.as_ref(), a.effect)?)?; (x.clone(), e) }
                 _ => return fail("Give `song` with `track` or `effect`, or `ready`"),
             };
             let key = a.note.as_deref().map(theory::parse_note).transpose()?.unwrap_or(60);
@@ -3970,20 +3971,20 @@ impl Server {
         .await
     }
 
-    #[tool(description = "Build or change a sound or effect box by box, while it plays: add boxes, set values, connect and cut wires. All steps together are one undoable step, and nothing is changed when one fails. For a new sound, first track_add with kind ready or patch, or `begin`")]
+    #[tool(description = "Build or change a sound or effect node by node, while it plays: add nodes, set values, connect and cut wires. All steps together are one undoable step, and nothing is changed when one fails. For a new sound, first track_add with kind ready or patch, or `begin`")]
     async fn patch_change(&self, Parameters(a): Parameters<PatchChange>, call: Call) -> Out {
         self.run(call, move |s, by| {
             let p = s.song(a.song)?.project();
-            let owner = boxes_of(&p, a.track.as_ref(), a.effect)?;
+            let owner = nodes_of(&p, a.track.as_ref(), a.effect)?;
             let others = a.steps.iter().map(|x| x.other(s, &p)).collect::<Result<Vec<_>>>()?;
-            let done = s.edit(a.song, by, "Change boxes", |p| {
+            let done = s.edit(a.song, by, "Change nodes", |p| {
                 if let Some(b) = a.begin {
                     if a.effect.is_some() { return fail("`begin` is for the sound of a track") }
                     let name = p.track(owner)?.name.clone();
                     let i = p.sound_mut(owner)?;
                     *i = Instrument::Patch(match (b, &*i) {
                         (Begin::Empty, _) => kanade_core::Patch { name, ..Default::default() },
-                        (Begin::Synth, Instrument::Synth(x)) => x.boxes(&name),
+                        (Begin::Synth, Instrument::Synth(x)) => x.nodes(&name),
                         (Begin::Synth, _) => return fail(format!("{name} is not played by the built-in synth")),
                     });
                 }
@@ -4002,7 +4003,7 @@ impl Server {
         .await
     }
 
-    #[tool(description = "Keep a sound or effect made of boxes for all songs, under a name that sounds_find and track_add know. Or remove one that was kept")]
+    #[tool(description = "Keep a sound or effect made of nodes for all songs, under a name that sounds_find and track_add know. Or remove one that was kept")]
     async fn sound_keep(&self, Parameters(a): Parameters<SoundKeep>, call: Call) -> Out {
         self.run(call, move |s, _| {
             if a.remove {
@@ -4012,7 +4013,7 @@ impl Server {
             }
             let Some(song) = a.song else { return fail("Give `song`, with `track` or `effect`") };
             let p = s.song(song)?.project();
-            let (x, effect) = crate::ready::patch_of(&p, boxes_of(&p, a.track.as_ref(), a.effect)?)?;
+            let (x, effect) = crate::ready::patch_of(&p, nodes_of(&p, a.track.as_ref(), a.effect)?)?;
             let mut x = x.clone();
             if let Some(n) = a.name { x.name = n }
             if let Some(n) = a.about { x.about = n }
@@ -4023,7 +4024,7 @@ impl Server {
         .await
     }
 
-    #[tool(description = "Extensions: small WebAssembly programs that bring sound maths, as a box for patches, or a panel, such as one that finds and downloads free sounds. Without anything, lists them. Open and use a panel with `panel`, `fields` and `press`; `allow` says what it may do outside of itself. `install` a .wasm or .wat file, or `text` in the WebAssembly text format; docs/extensions.md tells how panels are written. For sound a program exports memory, about() -> address of JSON text ending in 0 {name, about, inputs: [{name, about, value, low, high}], stereo}, inputs() -> address of 8 rows of 32 f32, outputs() -> address of 1 row (2 when stereo), run(voice, samples), and if it likes setup(rate f32, voices) and start(voice). The sound part can reach nothing but these numbers")]
+    #[tool(description = "Extensions: small WebAssembly programs that bring sound maths, as a node for patches, or a panel, such as one that finds and downloads free sounds. Without anything, lists them. Open and use a panel with `panel`, `fields` and `press`; `allow` says what it may do outside of itself. `install` a .wasm or .wat file, or `text` in the WebAssembly text format; docs/extensions.md tells how panels are written. For sound a program exports memory, about() -> address of JSON text ending in 0 {name, about, inputs: [{name, about, value, low, high}], stereo}, inputs() -> address of 8 rows of 32 f32, outputs() -> address of 1 row (2 when stereo), run(voice, samples), and if it likes setup(rate f32, voices) and start(voice). The sound part can reach nothing but these numbers")]
     async fn extensions(&self, Parameters(a): Parameters<Extensions>, call: Call) -> Out {
         self.run(call, move |s, by| {
             let mut t = String::new();
@@ -4196,8 +4197,8 @@ impl Server {
     }
 }
 
-/// The track or effect whose boxes are meant.
-fn boxes_of(p: &Project, on: Option<&Which>, effect: Option<Id>) -> Result<Id> {
+/// The track or effect whose nodes are meant.
+fn nodes_of(p: &Project, on: Option<&Which>, effect: Option<Id>) -> Result<Id> {
     match (on, effect) { (Some(w), None) => track(p, w), (None, Some(e)) => Ok(e), _ => fail("Give either `track` or `effect`") }
 }
 

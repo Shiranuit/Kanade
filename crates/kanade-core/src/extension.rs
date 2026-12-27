@@ -31,7 +31,7 @@ pub struct About {
     pub settings: bool,
     /// What it would like to do outside of itself.
     pub wants: Wants,
-    /// It works on sound, as a box. Found out, not said.
+    /// It works on sound, as a node. Found out, not said.
     #[serde(skip)]
     pub sound: bool,
 }
@@ -158,7 +158,7 @@ pub fn find(name: &str) -> Option<Arc<Extension>> {
     ALL.read().ok()?.get(name).cloned()
 }
 /// One that works on sound.
-pub fn find_box(name: &str) -> Option<Arc<Extension>> {
+pub fn find_node(name: &str) -> Option<Arc<Extension>> {
     find(name).filter(|e| e.about.sound)
 }
 pub fn all() -> Vec<Arc<Extension>> {

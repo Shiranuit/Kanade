@@ -1,6 +1,6 @@
 //! Time each sound and effect that comes with Kanade needs, and whether it still sounds as before a change:
-//! `boxes keep folder` writes all of them down, `boxes same folder` compares with that. Without either it only takes the time.
-//! `boxes parts` takes it for each kind of box by itself.
+//! `nodes keep folder` writes all of them down, `nodes same folder` compares with that. Without either it only takes the time.
+//! `nodes parts` takes it for each kind of node by itself.
 use kanade_core::{Band, EffectKind, Patch, Shape, extension};
 use kanade_engine::patch::PatchUnit;
 use kanade_engine::scope::Scope;
@@ -86,7 +86,7 @@ fn best(mut make: impl FnMut() -> Box<dyn Unit>) -> f64 {
     }).fold(f64::MAX, f64::min)
 }
 
-/// Every kind of box, with values that move where they do in most instruments.
+/// Every kind of node, with values that move where they do in most instruments.
 const PARTS: [(&str, &str); 22] = [
     ("nothing", r#""part": "value", "value": "hz""#),
     ("sine", r#""part": "wave", "shape": "sine", "hz": "hz""#),

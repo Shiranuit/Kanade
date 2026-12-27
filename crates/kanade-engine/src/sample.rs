@@ -264,7 +264,7 @@ impl Library {
     pub fn new(rate: u32) -> Self {
         Self { rate, cores: std::thread::available_parallelism().map_or(1, |n| n.get() / 2).clamp(1, 4), loading: Arc::default(), samples: HashMap::new(), reversed: HashMap::new(), fonts: HashMap::new(), packs: HashMap::new() }
     }
-    /// Holds a recorded instrument, so that it is there at once when it is wanted again. One that is not here is told by the box that plays it.
+    /// Holds a recorded instrument, so that it is there at once when it is wanted again. One that is not here is told by the node that plays it.
     pub fn hold(&mut self, name: &str) {
         if self.packs.contains_key(name) { return }
         if let Ok(p) = crate::packs::load(name, self.rate, self.cores) { self.packs.insert(name.to_owned(), p); }

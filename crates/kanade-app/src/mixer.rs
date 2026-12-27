@@ -308,7 +308,7 @@ fn effect(app: &mut App, ui: &mut Ui, r: Rect, e: &Effect, m: &Owner, c: Color32
         let cell = Rect::from_min_size(body.min + vec2((i % across) as f32 * 78.0, (i / across) as f32 * 88.0), vec2(74.0, 84.0));
         changed |= named_knob(ui, ("fx", e.id, i), cell, name, value, &range, c).changed();
     }
-    if let EffectKind::Patch(_) = &*e.kind && button(ui, Rect::from_min_size(pos2(foot.right() - 150.0, foot.top() + 2.0), vec2(78.0, 22.0)), "patch", "Boxes...", Kind::Ghost, 11.5).on_hover_text("See and change how it is made").clicked() { crate::nodes::open(app, s, e.id) }
+    if let EffectKind::Patch(_) = &*e.kind && button(ui, Rect::from_min_size(pos2(foot.right() - 150.0, foot.top() + 2.0), vec2(78.0, 22.0)), "patch", "Nodes...", Kind::Ghost, 11.5).on_hover_text("See and change how it is made").clicked() { crate::nodes::open(app, s, e.id) }
     if let EffectKind::Delay { ping_pong, .. } = &mut kind {
         ui.scope_builder(UiBuilder::new().max_rect(Rect::from_min_size(body.min + vec2(244.0, 28.0), vec2(150.0, 26.0))), |ui| changed |= ui.checkbox(ping_pong, "Left and right").changed());
     }

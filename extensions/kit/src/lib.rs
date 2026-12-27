@@ -1,4 +1,4 @@
-//! Write extensions for Kanade: new sound maths, as a box for its sound editor, or a panel with abilities of its own (see
+//! Write extensions for Kanade: new sound maths, as a node for its sound editor, or a panel with abilities of its own (see
 //! [`desk`]), or both with `extension!(Sound, Panel)`.
 //!
 //! Say what it is with [`About`], work out sound in [`Extension::run`], and close with [`extension!`]:
@@ -55,7 +55,7 @@ macro_rules! says {
     };
 }
 
-/// Makes a type usable from Kanade as a box, and a second one as its panel.
+/// Makes a type usable from Kanade as a node, and a second one as its panel.
 #[macro_export]
 macro_rules! extension {
     ($t:ty, $p:ty) => { $crate::extension!($t); $crate::on_desk!($p); };
@@ -92,7 +92,7 @@ macro_rules! extension {
     };
 }
 
-/// Makes a type usable from Kanade as a panel, without a box.
+/// Makes a type usable from Kanade as a panel, without a node.
 #[macro_export]
 macro_rules! panel {
     ($p:ty) => { $crate::says!(<$p as $crate::Panel>::ABOUT); $crate::on_desk!($p); };

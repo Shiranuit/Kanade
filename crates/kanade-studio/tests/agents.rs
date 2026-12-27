@@ -326,11 +326,11 @@ fn scenes_change_the_layers() {
 }
 
 #[test]
-fn an_agent_builds_sounds_from_boxes() {
-    let (channel, dir, studio) = setup("boxes");
+fn an_agent_builds_sounds_from_nodes() {
+    let (channel, dir, studio) = setup("nodes");
     serve::start(studio.clone(), channel.clone()).unwrap();
     let mut a = Agent::new(&channel, "Tester");
-    let song = compose(&mut a, "Boxes", &dir);
+    let song = compose(&mut a, "Nodes", &dir);
     let found = a.ok("sounds_find", json!({"search": "calm"}));
     assert!(found.contains("KEYS") || found.contains("PADS"), "{found}");
     let name = studio.ready().iter().find(|r| !r.effect && !r.patch.knobs.is_empty()).unwrap().patch.clone();
@@ -338,7 +338,7 @@ fn an_agent_builds_sounds_from_boxes() {
     assert!(made.contains("Knobs:"), "{made}");
     assert!(a.no("track_add", json!({"song": song, "name": "None", "kind": "ready", "ready": "No such sound"})).contains("no ready-made"));
 
-    // From nothing to a sound, with what each box gives.
+    // From nothing to a sound, with what each node gives.
     let t = a.ok("patch_change", json!({"song": song, "track": "Ready", "begin": "empty", "steps": [
         {"do": "describe", "name": "Bell", "values": {"about": "A small bell", "tags": ["calm"], "voices": 6}},
         {"do": "add", "kind": "noise"},
@@ -346,21 +346,21 @@ fn an_agent_builds_sounds_from_boxes() {
         {"do": "add", "kind": "metal", "name": "bell", "values": {"shape": "bell", "input": "noise * tick", "ring": 2}},
         {"do": "add", "kind": "knob", "name": "bright", "values": {"value": 1500, "low": 200, "high": 9000}},
         {"do": "add", "kind": "filter", "values": {"hz": "bright"}},
-        {"do": "connect", "from": "bell", "box": "filter", "socket": "input"},
-        {"do": "connect", "from": "filter", "box": "out", "socket": "left"},
-        {"do": "connect", "from": "velocity", "box": "out", "socket": "left", "how": "multiply"}]}));
+        {"do": "connect", "from": "bell", "node": "filter", "socket": "input"},
+        {"do": "connect", "from": "filter", "node": "out", "socket": "left"},
+        {"do": "connect", "from": "velocity", "node": "out", "socket": "left", "how": "multiply"}]}));
     assert!(t.contains("bright: knob, 1500 (200 to 9000)") && t.contains("out: filter * velocity sounds") && !t.contains("NOT") && !t.contains("NOTHING"), "{t}");
     // What does not fit changes nothing at all.
-    let wrong = a.no("patch_change", json!({"song": song, "track": "Ready", "steps": [{"do": "remove", "box": "bright"}, {"do": "connect", "from": "nowhere", "box": "filter", "socket": "hz"}]}));
+    let wrong = a.no("patch_change", json!({"song": song, "track": "Ready", "steps": [{"do": "remove", "node": "bright"}, {"do": "connect", "from": "nowhere", "node": "filter", "socket": "hz"}]}));
     assert!(wrong.contains("Step 2") && wrong.contains("nowhere"), "{wrong}");
-    let ring = a.no("patch_change", json!({"song": song, "track": "Ready", "steps": [{"do": "set", "box": "bell", "values": {"rings": 2}}]}));
+    let ring = a.no("patch_change", json!({"song": song, "track": "Ready", "steps": [{"do": "set", "node": "bell", "values": {"rings": 2}}]}));
     assert!(ring.contains("rings"), "{ring}");
     let look = a.ok("patch_look", json!({"song": song, "track": "Ready"}));
     assert!(t.ends_with(&look) && look.contains("resonance = 0.2,"), "{look}");
-    // Boxes from another sound come along with their wires; a copied track leaves the first one as it was.
+    // Nodes from another sound come along with their wires; a copied track leaves the first one as it was.
     let t = a.ok("track_change", json!({"song": song, "track": "Ready", "copy": true, "rename": "Mine"}));
     assert!(t.contains("Mine"), "{t}");
-    let t = a.ok("patch_change", json!({"song": song, "track": "Mine", "steps": [{"do": "copy", "ready": "Nylon guitar", "boxes": ["string", "wood"]}, {"do": "copy", "track": "Ready", "boxes": ["bell"]}]}));
+    let t = a.ok("patch_change", json!({"song": song, "track": "Mine", "steps": [{"do": "copy", "ready": "Nylon guitar", "nodes": ["string", "wood"]}, {"do": "copy", "track": "Ready", "nodes": ["bell"]}]}));
     assert!(t.contains("Copied string, wood") && t.contains("bell as bell2"), "{t}");
     assert_eq!(a.ok("patch_look", json!({"song": song, "track": "Ready"})), look);
     a.ok("track_change", json!({"song": song, "track": "Mine", "remove": true}));
@@ -370,7 +370,7 @@ fn an_agent_builds_sounds_from_boxes() {
     // The place it is played in.
     let t = a.ok("patch_change", json!({"song": song, "track": "Ready", "steps": [{"do": "describe", "values": {"room": {"amount": 0.3, "seconds": 1.2}}}]}));
     assert!(t.contains("room {amount = 0.3, seconds = 1.2"), "{t}");
-    assert!(!a.ok("patch_change", json!({"song": song, "track": "Ready", "steps": [{"do": "set", "box": "out", "values": {"room": 0}}]})).contains("room {"));
+    assert!(!a.ok("patch_change", json!({"song": song, "track": "Ready", "steps": [{"do": "set", "node": "out", "values": {"room": 0}}]})).contains("room {"));
 
     // Kept, found and used again, and taken away.
     a.ok("sound_keep", json!({"song": song, "track": "Ready", "name": "Tea bell"}));
@@ -384,9 +384,10 @@ fn an_agent_builds_sounds_from_boxes() {
     assert!(a.ok("extensions", json!({"text": twice})).contains("by 0 to 4, 2 unless given"));
     let e = a.ok("effect_add", json!({"song": song, "track": "Again", "effect": "patch", "patch": {"name": "Louder", "parts": [{"name": "twice", "part": "extension", "extension": "twice", "inputs": {"input": "input"}}], "out": "twice"}}));
     let e: u64 = e.split(['[', ']']).nth(1).unwrap().parse().unwrap();
+    // Nodes were once called boxes. What was written then still works.
     let t = a.ok("patch_change", json!({"song": song, "effect": e, "steps": [{"do": "set", "box": "twice", "values": {"by": 3}}]}));
     assert!(t.contains("twice: twice {by = 3") && t.contains("sounds"), "{t}");
-    let path = dir.join("boxes.kanade");
+    let path = dir.join("nodes.kanade");
     a.ok("song_save", json!({"song": song, "path": path}));
     assert!(a.no("extensions", json!({"remove": "twice"})).contains("used in"));
     a.ok("song_close", json!({"song": song}));

@@ -34,7 +34,7 @@ pub struct Status {
     /// Which level display belongs to which track, and which unit to which effect.
     pub meters: Vec<(Id, usize)>,
     pub units: Vec<(Id, usize)>,
-    /// What the boxes of each patch give, by track or effect.
+    /// What the nodes of each patch give, by track or effect.
     pub scopes: Vec<(Id, Arc<kanade_engine::scope::Scope>)>,
     /// Tracks whose kept sound is played now, so their instruments and effects need nothing.
     pub resting: Vec<Id>,

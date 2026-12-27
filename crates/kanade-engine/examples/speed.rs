@@ -1,7 +1,7 @@
 //! How much Kanade can play live, at 48 kHz: ever more tracks on ever more cores, asked for a piece of sound every 10 ms
 //! as a sound card does. With `speed song.kanade 1 4` a song instead, from beginning to end and as fast as it can.
 //! `speed 32 1 4` plays
-//! 32 tracks on one core, and then on 4; with `live` at the end through the sound card (muted when KANADE_SILENT is set). `boxes` tells it for each sound by itself.
+//! 32 tracks on one core, and then on 4; with `live` at the end through the sound card (muted when KANADE_SILENT is set). `nodes` tells it for each sound by itself.
 use kanade_core::{*, extension};
 use kanade_engine::*;
 use std::time::{Duration, Instant};

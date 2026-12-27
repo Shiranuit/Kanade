@@ -122,7 +122,7 @@ pub fn show(app: &mut App, ui: &mut Ui, r: Rect, s: Option<&Shown>) {
             let gift = Gift::New("Synth".into(), Instrument::Synth(Synth::default()));
             offer(app, ui, 0, "Kanade synth", t.accent, gift, s);
         }
-        if hit("New sound boxes editor") && line(ui, 0, "New sound from boxes...", Some(t.accent), None, false).on_hover_text("Opens the sound editor with a small sound to begin with, on a track of its own").clicked() {
+        if hit("New sound nodes editor") && line(ui, 0, "New sound from nodes...", Some(t.accent), None, false).on_hover_text("Opens the sound editor with a small sound to begin with, on a track of its own").clicked() {
             sound::add(app, s, "New sound", crate::nodes::new_sound());
             app.view(s).tab = Some(crate::app::Tab::Nodes);
         }

@@ -447,7 +447,7 @@ fn patch(app: &mut App, ui: &mut Ui, r: Rect, c: &Track, now: &kanade_core::Patc
     if changed { app.drag(s, &format!("sound {}", c.id), &format!("Change the sound of {}", c.name), |p| { *p.sound_mut(c.id)? = Instrument::Patch(x); Ok(()) }); }
     let g = group(ui, b.with_min_x(b.left() + 5.0), "MADE OF");
     ui.scope_builder(UiBuilder::new().max_rect(g), |ui| {
-        if ui.button("Open the sound editor").on_hover_text("Shows its boxes and wires (F4)").clicked() { crate::nodes::open(app, s, c.id) }
+        if ui.button("Open the sound editor").on_hover_text("Shows its nodes and wires (F4)").clicked() { crate::nodes::open(app, s, c.id) }
         ScrollArea::vertical().auto_shrink(false).show(ui, |ui| for q in &now.parts {
             let v = serde_json::to_value(&q.kind).unwrap_or_default();
             ui.horizontal_wrapped(|ui| {

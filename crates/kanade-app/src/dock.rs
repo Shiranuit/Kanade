@@ -35,7 +35,7 @@ impl Tab {
             Self::Roll => "Write the notes of a track (F5)",
             Self::Mixer => "How loud everything is, and effects such as reverb (F6)",
             Self::Sound => "What the chosen track sounds like (F7)",
-            Self::Nodes => "Build a sound or an effect from boxes and wires (F4)",
+            Self::Nodes => "Build a sound or an effect from nodes and wires (F4)",
             Self::Layers => "Groups of tracks, heard and exported as one (F8)",
             Self::Browser => "Instruments, effects and sounds to drag into the song",
             Self::Scripts => "Small programs that work on the song: many changes at once, rhythms, curves, sounds of your own",

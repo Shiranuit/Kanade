@@ -121,7 +121,7 @@ fn a_note_sounds_on_while_its_patch_is_changed() {
     let after = run(&mut *u, 0.5);
     assert!(jump(&[&before[20000..], &after[..]].concat()) < plain * 1.2);
     assert!(loud(&after[12000..]) < loud(&before[12000..]) * 0.6 && loud(&after[12000..]) > 0.001, "the filter closed");
-    // Another box: the rest goes on where it was.
+    // Another node: the rest goes on where it was.
     u.configure(&mut Spec::Rebuilt(Box::new(unit(&made(150.0, json!([{"name": "more", "part": "wave", "shape": "sine", "hz": "hz * 2"}]))))));
     let more = run(&mut *u, 0.5);
     assert!(jump(&[&after[20000..], &more[..]].concat()) < plain * 1.5);
@@ -138,7 +138,7 @@ fn a_note_sounds_on_while_its_patch_is_changed() {
 }
 
 #[test]
-fn boxes_can_be_looked_at() {
+fn nodes_can_be_looked_at() {
     let p = pluck(json!({"name": "it", "part": "string", "input": "hiss * hit", "hz": "hz"}));
     let s = look(&p, false, 60, 1.0, |_| Ok(recording())).unwrap();
     let (hit, it) = (s.read(0), s.read(2));

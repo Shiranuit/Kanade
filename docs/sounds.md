@@ -22,7 +22,7 @@ Assistants use the tool `instruments`. They can ask for a download, but only you
 ## Without buying anything
 
 - **Ready-made sounds**: calculated ones, such as synths, pads, drums and magic, which come with Kanade, and real instruments, which need [free recordings](#real-instruments). Click one to hear it. Search by name, mood or use: `calm`, `battle`, `japanese`, `loop`.
-- **[The sound editor](sound-editor.md)**: change any of them, or build your own from boxes and wires.
+- **[The sound editor](sound-editor.md)**: change any of them, or build your own from nodes and wires.
 - **Kanade synth**: ready at once, with a panel that explains itself.
 - **SoundFonts** (`.sf2`): one file with many instruments. Free ones are easy to find.
 - **Folders of recordings.** Give Kanade a folder with one file per note, and it becomes an instrument. The notes are read from the file names, such as `Koto_D4.wav`. Marks for strength are understood too: `pp`, `mf`, `ff`, or `v1`, `v2`.

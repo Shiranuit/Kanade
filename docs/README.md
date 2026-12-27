@@ -6,7 +6,7 @@
 - [Your first song](first-song.md): from an empty window to a sound file
 - [The window](window.md): tracks, notes, sections, scenes, mixing, shortcuts
 - [Sounds and plugins](sounds.md): ready-made sounds, recordings, SoundFonts, VST3, VST2, FL Studio
-- [The sound editor](sound-editor.md): instruments and effects from boxes and wires
+- [The sound editor](sound-editor.md): instruments and effects from nodes and wires
 - [Export](export.md): formats, loops, layers, files for game engines
 
 **With assistants and code**

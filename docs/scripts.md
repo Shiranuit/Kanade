@@ -39,7 +39,7 @@ A failing tool ends the script, unless you catch it with `pcall`. A script may c
 
 ## Sounds of your own
 
-A **patch** is an instrument or an effect made of small parts that feed each other. The [sound editor](sound-editor.md) shows it as boxes and wires. This one is a bell:
+A **patch** is an instrument or an effect made of small parts that feed each other. The [sound editor](sound-editor.md) shows it as nodes and wires. This one is a bell:
 
 ```lua
 kanade.track_add{ name = "Bell", kind = "patch", patch = {

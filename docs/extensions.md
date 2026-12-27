@@ -1,14 +1,14 @@
 # Extensions
 
-An extension is a small [WebAssembly](https://webassembly.org) program that adds to Kanade. It can bring a box for the [sound editor](sound-editor.md), a panel in the window, a page in the settings, or all of these. Three come with Kanade:
+An extension is a small [WebAssembly](https://webassembly.org) program that adds to Kanade. It can bring a node for the [sound editor](sound-editor.md), a panel in the window, a page in the settings, or all of these. Three come with Kanade:
 
 | | |
 |---|---|
 | Sound finder | finds free sounds and whole sampled instruments, lets you hear them, and adds them to the browser with their makers and licences |
 | Free instruments | fetches the newest versions of free, open-source instruments and effects |
-| `fold` | a box that folds waves, for metallic overtones |
+| `fold` | a node that folds waves, for metallic overtones |
 
-**Install** more under *Settings > Extensions*, or let an assistant do it. Panels are in the *View* menu. Songs carry the boxes they use, so they sound the same on another computer.
+**Install** more under *Settings > Extensions*, or let an assistant do it. Panels are in the *View* menu. Songs carry the nodes they use, so they sound the same on another computer.
 
 ## What they may do
 
@@ -28,7 +28,7 @@ What you allow counts for this very program. If it is replaced by another one, e
 
 One that calculates for too long, or fails, is stopped. The song and the window go on.
 
-## Write a box in Rust
+## Write a node in Rust
 
 The folder [`extensions`](../extensions) has a kit and examples to copy. This is all of one that makes a sound louder:
 
@@ -59,7 +59,7 @@ rustup target add wasm32-unknown-unknown
 cargo build --release --target wasm32-unknown-unknown
 ```
 
-Each note has its own `Louder`, so it can remember things between calls. A box can have up to 8 inputs. Those called `input`, `hz`, `velocity` and `gate` are connected by themselves when the box is added.
+Each note has its own `Louder`, so it can remember things between calls. A node can have up to 8 inputs. Those called `input`, `hz`, `velocity` and `gate` are connected by themselves when the node is added.
 
 ## Write a panel in Rust
 
@@ -99,7 +99,7 @@ impl Panel for Dice {
 panel!(Dice);
 ```
 
-One program can be a box and a panel: `extension!(MyBox, MyPanel)`. One with settings but without a panel says `"settings": true` instead of `"panel": true`.
+One program can be a node and a panel: `extension!(MyNode, MyPanel)`. One with settings but without a panel says `"settings": true` instead of `"panel": true`.
 
 **The parts.** All that hold something have an `id`, under which `Event` gives what is in them.
 
@@ -124,7 +124,7 @@ An assistant sees a panel as text and can fill it in and press its buttons, with
 
 ## Write one in anything else
 
-Any language that builds WebAssembly without system functions will do. A box exports:
+Any language that builds WebAssembly without system functions will do. A node exports:
 
 | | |
 |---|---|
@@ -151,7 +151,7 @@ It can import these from `kanade`, and nothing else:
 | `take(at: i32)` | copies that answer to where you want it |
 | `send(at: i32, bytes: i32)` | hands over data for the next question, such as what a file should hold |
 
-Written by hand, in the WebAssembly text format, a whole box looks like this:
+Written by hand, in the WebAssembly text format, a whole node looks like this:
 
 ```wat
 ;; An extension written by hand: makes its input as loud as `by` says.
@@ -167,4 +167,4 @@ Written by hand, in the WebAssembly text format, a whole box looks like this:
             (br_if $l (i32.lt_s (local.get $i) (i32.mul (local.get $n) (i32.const 4)))))))
 ```
 
-Kanade takes this text as it is. An assistant can write a new box that way in the middle of a song, with the tool `extensions`.
+Kanade takes this text as it is. An assistant can write a new node that way in the middle of a song, with the tool `extensions`.

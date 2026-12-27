@@ -223,7 +223,7 @@ fn every_ready_made_sound_is_good_to_use() {
             let p = &r.patch;
             if p.about.is_empty() || p.tags.is_empty() { w.push(format!("{}: says nothing about itself", p.name)) }
             let wires = p.wires();
-            for b in p.boxes() { if !wires.iter().any(|x| kanade_core::graph::owner(&x.from) == b) { w.push(format!("{}: {b} is not used", p.name)) } }
+            for b in p.nodes() { if !wires.iter().any(|x| kanade_core::graph::owner(&x.from) == b) { w.push(format!("{}: {b} is not used", p.name)) } }
             if let Err(e) = p.program(r.effect) { w.push(format!("{}: {e}", p.name)) } else { println!("{}", if r.effect { effect(r, &mut w) } else { instrument(r, &mut w) }) }
             wrong.lock().unwrap().extend(w);
         } });

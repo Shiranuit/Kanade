@@ -94,7 +94,7 @@ pub struct View {
     pub panel: Option<tools::Panel>,
     pub track: Option<kanade_core::Id>,
     pub pattern: Option<kanade_core::Id>,
-    /// An effect made of boxes, for the sound editor.
+    /// An effect made of nodes, for the sound editor.
     pub effect: Option<kanade_core::Id>,
     pub comment: Option<kanade_core::Id>,
     /// A ready-made sound to be heard.

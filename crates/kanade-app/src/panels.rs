@@ -274,7 +274,7 @@ pub fn overview(app: &mut App, ui: &mut Ui, no_installs: &mut bool) {
             ui.label(RichText::new(e.about.title()).family(bold()));
             ui.add(Label::new(&e.about.about).wrap());
             let from = if kanade_studio::ready::comes_with_kanade(&e) { "Comes with Kanade" } else if e.file.is_some() { "Installed" } else { "Came with a song" };
-            let brings: Vec<&str> = [(e.about.sound, "a box for the sound editor"), (e.about.panel, "a panel"), (e.about.settings, "settings")].iter().filter(|x| x.0).map(|x| x.1).collect();
+            let brings: Vec<&str> = [(e.about.sound, "a node for the sound editor"), (e.about.panel, "a panel"), (e.about.settings, "settings")].iter().filter(|x| x.0).map(|x| x.1).collect();
             ui.label(RichText::new(format!("{from}. Brings {}", brings.join(" and "))).color(t.faint).size(12.0));
             if e.about.panel && here(&e) && ui.button("Open its panel").clicked() { open(app, &e.about.name) }
         });

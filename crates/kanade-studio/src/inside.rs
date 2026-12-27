@@ -15,7 +15,7 @@ pub const OVERTONES: usize = 24;
 /// Between them: noise, dB below the strongest overtone.
 const HOP: f32 = 0.02;
 
-/// The regions of the `tone` box.
+/// The regions of the `tone` node.
 pub const BANDS: [(&str, f32, f32); 5] = [("deep", 60.0, 230.0), ("warm", 230.0, 620.0), ("middle", 620.0, 1600.0), ("clear", 1600.0, 4000.0), ("air", 4000.0, 14000.0)];
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -156,7 +156,7 @@ pub fn differences(mine: &Inside, real: &Inside) -> Vec<(String, String)> {
         if let Some((a, b)) = both(&|o| o.level.max(-60.0), from, to) {
             let d = a - b;
             say(d.abs() / 5.0, format!("{name} are {:.0} dB {}", d.abs(), if d < 0.0 { "weaker: it sounds duller, as a reed or a whistle would" } else { "stronger: it sounds sharper or buzzing" }),
-                if d < 0.0 { "raise `bright`, open the filter, or lift `clear` and `air` in a tone box".into() } else { "lower `bright`, close the filter, or lower `middle` and `clear` in a tone box".into() });
+                if d < 0.0 { "raise `bright`, open the filter, or lift `clear` and `air` in a tone node".into() } else { "lower `bright`, close the filter, or lower `middle` and `clear` in a tone node".into() });
         }
     }
     if mine.overtones.len() >= 6 && real.overtones.len() >= 6 {
@@ -170,7 +170,7 @@ pub fn differences(mine: &Inside, real: &Inside) -> Vec<(String, String)> {
     if let Some((a, b)) = both(&|o| o.moves.min(12.0), 0, 12) && a.max(b) > 0.4 {
         let way = (a / b.max(0.1)).max(0.01).log2();
         say(way.abs() / 0.9, if way < 0.0 { format!("Its overtones move {:.1} dB, those of the recording {b:.1}: it stands still, which sounds electronic", a) } else { format!("Its overtones move {:.1} dB, those of the recording {b:.1}: it is restless", a) },
-            if way < 0.0 { "let a drift box move pitch, pressure and vibrato a little, and send the string through a wooden body".into() } else { "less drift, vibrato or detuning".into() });
+            if way < 0.0 { "let a drift node move pitch, pressure and vibrato a little, and send the string through a wooden body".into() } else { "less drift, vibrato or detuning".into() });
     }
     if let Some((a, b)) = both(&|o| o.noise.clamp(-80.0, 0.0), 0, 12) {
         let d = a - b;
@@ -199,7 +199,7 @@ pub fn differences(mine: &Inside, real: &Inside) -> Vec<(String, String)> {
     }
     let tone: Vec<(usize, f32)> = (0..5).map(|i| (i, (real.bands[i] - mine.bands[i]).clamp(-24.0, 24.0))).filter(|(i, d)| d.abs() >= 3.0 && real.bands[*i].max(mine.bands[*i]) > -35.0).collect();
     if let Some(most) = tone.iter().map(|t| t.1.abs()).max_by(f32::total_cmp) {
-        say(most / 5.0, "Its tone balance differs".into(), format!("in a tone box: {}", tone.iter().map(|(i, d)| format!("{} {d:+.0}", BANDS[*i].0)).collect::<Vec<_>>().join(", ")));
+        say(most / 5.0, "Its tone balance differs".into(), format!("in a tone node: {}", tone.iter().map(|(i, d)| format!("{} {d:+.0}", BANDS[*i].0)).collect::<Vec<_>>().join(", ")));
     }
     l.sort_by(|a, b| b.0.total_cmp(&a.0));
     l.into_iter().map(|(_, a, b)| (a, b)).collect()
