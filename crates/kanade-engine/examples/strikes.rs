@@ -24,7 +24,7 @@ fn main() {
     let draws: u32 = std::env::args().nth(1).and_then(|x| x.parse().ok()).unwrap_or(24);
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../library");
     let mut all = vec![];
-    for file in ["keys", "plucks", "strings", "winds", "voices", "bells", "pads", "leads", "basses", "drums"] {
+    for file in ["keys", "plucks", "strings", "winds", "bells", "pads", "leads", "basses", "drums"] {
         for p in serde_json::from_str::<Vec<Patch>>(&std::fs::read_to_string(root.join(format!("{file}.json"))).unwrap()).unwrap() {
             let l: Vec<f32> = (0..draws).map(|i| loud(&p, 1 + i * 7177)).collect();
             let middle = l.iter().sum::<f32>() / l.len() as f32;

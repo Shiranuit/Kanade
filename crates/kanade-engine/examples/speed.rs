@@ -73,7 +73,7 @@ fn main() -> Result<()> {
         return Ok(());
     }
     let mut sounds: Vec<Patch> = vec![];
-    for f in ["keys", "plucks", "strings", "winds", "voices", "bells", "pads", "leads", "basses", "drums"] { sounds.extend(serde_json::from_str::<Vec<Patch>>(&std::fs::read_to_string(root.join(format!("library/{f}.json")))?).map_err(|e| Error(e.to_string()))?) }
+    for f in ["keys", "plucks", "strings", "winds", "bells", "pads", "leads", "basses", "drums"] { sounds.extend(serde_json::from_str::<Vec<Patch>>(&std::fs::read_to_string(root.join(format!("library/{f}.json")))?).map_err(|e| Error(e.to_string()))?) }
     if let Some(tracks) = tracks {
         let p = many(&sounds, tracks)?;
         if std::env::args().any(|a| a == "live") {

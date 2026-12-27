@@ -1154,7 +1154,7 @@ impl App {
                     w if w.starts_with("settings") => (self.dialogs.settings, self.dialogs.group) = (true, w[8..].parse().unwrap_or(0)),
                     "sound" => v.tab = Some(Tab::Sound),
                     "nodes" => v.tab = Some(Tab::Nodes),
-                    "groups" => self.browser.open_groups(&["Bowed strings", "Winds", "Voices"]),
+                    "groups" => self.browser.open_groups(&["Bowed strings", "Winds", "Pads"]),
                     "real" => for s in kanade_studio::sources::all().iter().take(1) {
                         self.browser.open_groups(&[&s.title]);
                         for f in ["Brass", "Percussion"] { self.browser.show_recordings(&std::path::Path::new("collection").join(&s.title).join(f)) }

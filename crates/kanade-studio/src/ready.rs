@@ -43,7 +43,6 @@ static LIBRARY: LazyLock<Vec<Ready>> = LazyLock::new(|| {
         "Plucked strings", "plucks", false;
         "Bowed strings", "strings", false;
         "Winds", "winds", false;
-        "Voices", "voices", false;
         "Bells and metal", "bells", false;
         "Pads", "pads", false;
         "Leads", "leads", false;
@@ -135,7 +134,7 @@ pub fn taste(r: &Ready) -> Result<Project> {
         _ if kit => &[(0.0, 0.5, 36), (0.0, 0.5, 42), (0.5, 0.5, 42), (1.0, 0.5, 38), (1.0, 0.5, 42), (1.5, 0.5, 46), (2.0, 0.5, 36), (2.5, 0.5, 36), (3.0, 0.5, 38), (3.5, 0.5, 45), (4.0, 1.0, 49)],
         "Drums" => &[(0.0, 0.5, 48), (1.0, 0.5, 48), (1.5, 0.5, 48), (2.0, 0.5, 55), (3.0, 1.0, 43)],
         "Basses" => &[(0.0, 1.0, 38), (1.0, 0.5, 38), (1.5, 0.5, 45), (2.0, 2.0, 41)],
-        "Pads" | "Voices" => &[(0.0, 4.0, 50), (0.0, 4.0, 57), (0.0, 4.0, 65), (0.0, 4.0, 69)],
+        "Pads" => &[(0.0, 4.0, 50), (0.0, 4.0, 57), (0.0, 4.0, 65), (0.0, 4.0, 69)],
         "Game sounds" => &[(0.0, 2.0, 60)],
         _ if r.patch.name.starts_with("Low") => &[(0.0, 1.5, 38), (1.5, 0.5, 40), (2.0, 2.5, 45)],
         _ => &[(0.0, 1.0, 62), (1.0, 0.5, 65), (1.5, 0.5, 67), (2.0, 2.5, 69)],
@@ -143,7 +142,7 @@ pub fn taste(r: &Ready) -> Result<Project> {
     let source = match r.instrument() {
         Some(i) => i,
         None => {
-            let Some(plain) = LIBRARY.iter().find(|x| x.patch.name == "Koto").or_else(|| LIBRARY.iter().find(|x| !x.effect)).and_then(Ready::instrument) else { return fail("There is no sound to try it with") };
+            let Some(plain) = LIBRARY.iter().find(|x| x.patch.name == "Nylon guitar").or_else(|| LIBRARY.iter().find(|x| !x.effect)).and_then(Ready::instrument) else { return fail("There is no sound to try it with") };
             plain
         }
     };

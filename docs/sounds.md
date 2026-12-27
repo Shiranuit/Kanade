@@ -15,6 +15,8 @@ Each collection has a place of its own in the browser, sorted into strings, wind
 
 Both were made by Versilian Studios and are CC0: you may use them in anything, without naming anyone. Kanade reads the makers' own archive from GitHub while it arrives, tunes and trims what it needs, and keeps only the finished instruments, 210 MB of them for the orchestra. If the download breaks off, those that are finished stay, but the archive has to be read again from its beginning. If you have downloaded the zip yourself, choose it with *I have the zip...*.
 
+Kanade does not have every instrument. Where neither these collections nor a calculation comes close to the real one, such as a koto, a banjo or a singing voice, it offers none rather than a poor copy. For those, use a [plugin](#plugins-windows), a SoundFont or recordings of your own.
+
 Assistants use the tool `instruments`. They can ask for a download, but only you can agree to it. A song that uses an instrument that is not on your computer says so, and starts to sound as soon as it is there.
 
 ## Without buying anything

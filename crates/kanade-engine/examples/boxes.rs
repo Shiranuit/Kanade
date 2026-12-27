@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::time::Instant;
 
 const RATE: f32 = 48000.0;
-const FILES: [(&str, bool); 13] = [("keys", false), ("plucks", false), ("strings", false), ("winds", false), ("voices", false), ("bells", false), ("pads", false), ("leads", false), ("basses", false), ("drums", false), ("game", false), ("space", true), ("colour", true)];
+const FILES: [(&str, bool); 12] = [("keys", false), ("plucks", false), ("strings", false), ("winds", false), ("bells", false), ("pads", false), ("leads", false), ("basses", false), ("drums", false), ("game", false), ("space", true), ("colour", true)];
 
 fn unit(p: &Patch, effect: bool) -> PatchUnit {
     // Two seconds of a tone, for what needs a recording.

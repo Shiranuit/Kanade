@@ -88,6 +88,7 @@ For an instrument people know, begin with a recorded one: strings, winds, brass,
 (`Trumpet, short`, `Trumpet, muted`), so change the instrument with the music. `instruments` with `look` tells what is on the keys of percussion,
 and the box `played` puts them into sounds of your own. They are not part of Kanade: look with the tool `instruments` whether they are here. If not,
 `fetch` asks the user in the window, who decides. Do not go on with a silent track or a poor stand-in without telling them. Calculated boxes alone rarely pass for a violin, a flute or a voice.
+Some instruments, such as a koto or a banjo, are in neither place. Look for a plugin (`plugins_list`) or the user's own recordings, or choose another instrument and say so.
 
 For calculated sounds, spend effort in that order:
 

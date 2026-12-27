@@ -24,7 +24,7 @@ fn only_the_user_lets_instruments_be_fetched() {
     // A track can have it already, and says why nothing is heard.
     let s = song(&mut a, json!({"name": "Strings"}));
     assert!(a.ok("track_add", json!({"song": s, "name": "V", "kind": "ready", "ready": "Solo violin"})).contains("SILENT"));
-    assert!(!a.ok("track_add", json!({"song": s, "name": "K", "kind": "ready", "ready": "Koto"})).contains("SILENT"));
+    assert!(!a.ok("track_add", json!({"song": s, "name": "K", "kind": "ready", "ready": "Nylon guitar"})).contains("SILENT"));
     // An assistant can ask, and that is all.
     assert!(studio.wished.lock().unwrap().is_none());
     assert!(a.ok("instruments", json!({"fetch": "vsco-2-ce"})).contains("asks the user"));

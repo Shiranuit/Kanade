@@ -111,7 +111,9 @@ pub fn show(app: &mut App, ui: &mut Ui, r: Rect, s: &Shown) {
     let pattern = app.view(s).pattern.and_then(|q| s.p.pattern(q).ok()).cloned();
     let bar = s.p.beats_per_bar as f64;
     let notes: Vec<Note> = pattern.as_ref().map_or(vec![], |q| q.notes.clone());
-    let guessed = || theory::guess_keys(&if notes.is_empty() { kanade_core::midi::heard(&s.p) } else { notes.clone() }).first().map(|k| k.0);
+    // Drums tell no key, so the rest of the song has to.
+    let drums = channel.and_then(|t| s.p.track(t).ok()?.instrument()).is_some_and(|i| i.is_drums());
+    let guessed = || theory::guess_keys(&if notes.is_empty() || drums { kanade_core::midi::heard(&s.p) } else { notes.clone() }).first().map(|k| k.0);
     let key: Key = s.p.key.or_else(guessed).unwrap_or(Key { root: 0, scale: theory::Scale::Major });
     let flats = key.flats();
     let names = |c: &[Chord]| c.iter().map(|c| c.name(flats)).collect::<Vec<_>>().join("  ");
@@ -120,7 +122,7 @@ pub fn show(app: &mut App, ui: &mut Ui, r: Rect, s: &Shown) {
         ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
         if s.p.key.is_none() {
             ui.horizontal_wrapped(|ui| {
-                ui.label(RichText::new(if notes.is_empty() { "The song has no key yet." } else { "This sounds like" }).color(th().dim).size(12.0));
+                ui.label(RichText::new(if notes.is_empty() || drums { "The song has no key yet." } else { "This sounds like" }).color(th().dim).size(12.0));
                 if ui.button(format!("Use {}", key.name())).on_hover_text("A key is the family of notes that sound at home together").clicked() { app.edit(s, "Set the key", |p| { p.key = Some(key); Ok(()) }); }
             });
         }
