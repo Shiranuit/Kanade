@@ -82,7 +82,7 @@ pub fn show(app: &mut App, ui: &mut Ui, r: Rect, s: Option<&Shown>) {
     let p = ui.painter().clone();
     p.rect_filled(r, 0.0, t.panel);
     p.vline(r.right() - 0.5, r.y_range(), Stroke::new(1.0, lift(t.bg, -8)));
-    if app.browser.library.is_none() { app.browser.library = Some(Arc::new(if cfg!(test) { vec![] } else { kanade_plugins::library(&app.settings.plugin_folders) })) }
+    if app.browser.library.is_none() { app.browser.library = Some(Arc::new(if cfg!(test) { vec![] } else { app.studio.plugins() })) }
     for f in std::mem::take(&mut app.browser.wanted) {
         let g = f.clone();
         app.work("Reading sounds", move || mapping::font_sounds(std::fs::File::open(&g)?), move |app, list| { app.browser.fonts.insert(f, Some(Arc::new(list))); });
@@ -102,7 +102,7 @@ pub fn show(app: &mut App, ui: &mut Ui, r: Rect, s: Option<&Shown>) {
     let words: Vec<String> = search.to_lowercase().split_whitespace().map(str::to_owned).collect();
     if words.iter().any(|w| w.len() > 1) && app.browser.found.is_none() {
         app.browser.found = Some((search.clone(), vec![]));
-        let (folders, text) = (app.settings.folders.clone(), search.clone());
+        let (folders, text) = (app.studio.sound_folders(), search.clone());
         app.work("Searching", move || Ok(folders.iter().filter_map(|f| mapping::find(f, &text, 300).ok()).flatten().take(300).collect::<Vec<_>>()), move |app, list| {
             // Only the newest search counts.
             if app.browser.search == search { app.browser.found = Some((search, list)) }
@@ -164,7 +164,7 @@ pub fn show(app: &mut App, ui: &mut Ui, r: Rect, s: Option<&Shown>) {
         } else {
             let kept = app.studio.recordings.clone();
             if kept.is_dir() { folder(app, ui, &kept, 0, s, false) }
-            for f in app.settings.folders.clone() { folder(app, ui, &f, 0, s, true) }
+            for f in app.studio.sound_folders() { folder(app, ui, &f, 0, s, true) }
         }
         ui.add_space(6.0);
         if line(ui, 0, if s.status.recording.is_some() { "Stop recording" } else { "Record a sound" }, Some(BAD), None, false).on_hover_text("Records from the microphone, without the song. The sound can then become an instrument").clicked() { app.record(s, None) }
@@ -393,13 +393,15 @@ fn line_beside(ui: &mut Ui, depth: usize, text: &str, mark: Option<Color32>, ope
 
 fn folder(app: &mut App, ui: &mut Ui, f: &Path, depth: usize, s: &Shown, root: bool) {
     let open = app.browser.open.contains(f);
-    let x = line(ui, depth, &f.file_name().unwrap_or_default().to_string_lossy(), None, Some(open), false);
+    let fl = root && app.studio.fl_recordings() == Some(f);
+    let x = line(ui, depth, &if fl { "FL Studio".into() } else { f.file_name().unwrap_or_default().to_string_lossy() }, None, Some(open), false);
+    let x = if fl { x.on_hover_text("The recordings that come with your FL Studio. They stay where they are. Image-Line's terms apply to them") } else { x };
     if x.clicked() && !app.browser.open.remove(f) { app.browser.open.insert(f.to_owned()); }
     x.dnd_set_drag_payload(Gift::Folder(f.to_owned()));
     x.context_menu(|ui| {
         if ui.button("Make an instrument of these recordings").on_hover_text("Reads the notes from the file names").clicked() { sound::add_folder(app, s, f.to_owned()); ui.close(); }
         if ui.button("Read again").clicked() { app.browser.lists.retain(|k, _| !k.starts_with(f)); ui.close(); }
-        if root && ui.button("Take out of the list").clicked() { app.settings.folders.retain(|x| x != f); app.save_settings(); ui.close(); }
+        if root && ui.button("Take out of the list").clicked() { app.settings.folders.retain(|x| x != f); app.settings.fl_samples &= !fl; app.save_settings(); ui.close(); }
     });
     if open {
         for e in app.browser.inside(f) {

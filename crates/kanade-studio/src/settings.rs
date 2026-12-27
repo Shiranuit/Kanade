@@ -32,6 +32,9 @@ pub struct Settings {
     pub folders: Vec<PathBuf>,
     /// Further places to look for plugins.
     pub plugin_folders: Vec<PathBuf>,
+    /// Offer the instruments that run inside FL Studio, and show the recordings that come with it.
+    pub fl_instruments: bool,
+    pub fl_samples: bool,
     pub follow: bool,
     pub recent: Vec<PathBuf>,
     /// The collection that was open last.
@@ -67,7 +70,7 @@ pub struct Settings {
 
 impl Default for Settings {
     fn default() -> Self {
-        Self { theme: 0, folders: vec![], plugin_folders: vec![], follow: true, recent: vec![], collection: None, output: None, input: None, block: None, rate: 48000, cores: None, live_cores: None, memory: None, cache: When::Large, cache_plugins: false, cache_folder: None, kept: None, no_installs: false, offered: false, layout: None }
+        Self { theme: 0, folders: vec![], plugin_folders: vec![], fl_instruments: true, fl_samples: true, follow: true, recent: vec![], collection: None, output: None, input: None, block: None, rate: 48000, cores: None, live_cores: None, memory: None, cache: When::Large, cache_plugins: false, cache_folder: None, kept: None, no_installs: false, offered: false, layout: None }
     }
 }
 

@@ -440,7 +440,7 @@ impl App {
             let old = std::mem::replace(&mut self.settings, self.studio.settings.get());
             self.known = now;
             if old.theme != self.settings.theme { apply(&self.ctx, THEMES[self.settings.theme.min(THEMES.len() - 1)]) }
-            if old.plugin_folders != self.settings.plugin_folders { self.browser.look_again() }
+            if old.plugin_folders != self.settings.plugin_folders || old.fl_instruments != self.settings.fl_instruments { self.browser.look_again() }
         }
         let wish = self.studio.view.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(w) = wish {
@@ -828,7 +828,6 @@ impl App {
                 }, |app, f| app.toast(format!("Wrote {}", f.display()), false));
             }
             ui.separator();
-            if item(ui, "Settings...", "Ctrl+,") { self.dialogs.settings = true }
             if item(ui, "Close song", "Ctrl+W") { self.close(s.id, false) }
         });
         ui.menu_button("Edit", |ui| {
@@ -879,6 +878,7 @@ impl App {
             }
             if changed { self.save_settings() }
         });
+        if ui.button("Settings").on_hover_text("Sound, looks, folders, sound sources, assistants (Ctrl+,)").clicked() { self.dialogs.settings = true }
     }
 
     pub fn import_midi(&mut self, s: &Shown) {

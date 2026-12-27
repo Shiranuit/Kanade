@@ -51,6 +51,8 @@ pub struct Dialogs {
     leaving: bool,
     leave: bool,
     /// A collection of recordings the user is asked about, and why.
+    /// Where FL Studio is. Looked for when the page that tells it is opened.
+    pub fl_studio: Option<Option<std::path::PathBuf>>,
     pub offer: Option<(String, String)>,
 }
 
@@ -138,7 +140,7 @@ const GROUPS: [(&str, &str); 10] = [
     ("Kept sounds", "Tracks that nobody changes can be played from the disk instead of being calculated again and again. You hear no difference"),
     ("Look", "Colours and movement"),
     ("Folders", "Where Kanade finds sounds and plugins"),
-    ("Instruments", "Real instruments, recorded note by note. They are free, and none comes with Kanade: you choose what is downloaded"),
+    ("Sound sources", "Instruments and recordings that do not come with Kanade: free ones to download, and those of FL Studio if you have it"),
     ("Assistants", "Let an AI assistant work in Kanade with you"),
     ("Models", "Trained networks that others have made, as extra tools. They run on this computer only"),
     ("Keys", "The most useful keys and mouse moves"),
@@ -195,7 +197,7 @@ fn settings(app: &mut App, ui: &Ui) {
                         ui.checkbox(&mut x.follow, "Scroll along with the song while it plays");
                     }
                     4 => folders_page(app, ui, &mut x),
-                    INSTRUMENTS => instruments_page(app, ui),
+                    INSTRUMENTS => sources_page(app, ui, &mut x),
                     6 => assistants_page(app, ui),
                     MODELS => models_page(app, ui, &mut x),
                     8 => keys_page(ui),
@@ -207,7 +209,7 @@ fn settings(app: &mut App, ui: &Ui) {
     });
     if x != app.settings {
         if x.theme != theme { apply(ui.ctx(), THEMES[x.theme]) }
-        if x.plugin_folders != app.settings.plugin_folders { app.browser.look_again() }
+        if x.plugin_folders != app.settings.plugin_folders || x.fl_instruments != app.settings.fl_instruments { app.browser.look_again() }
         app.settings = x;
         app.save_settings();
     }
@@ -357,7 +359,7 @@ fn assistants_page(app: &mut App, ui: &mut Ui) {
     line(ui, "Other assistants", "For any program that speaks MCP: the command that connects it, and its argument", format!("\"{exe}\" mcp"));
 }
 
-fn instruments_page(app: &mut App, ui: &mut Ui) {
+fn sources_page(app: &mut App, ui: &mut Ui, x: &mut Prefs) {
     let busy = app.studio.is_fetching();
     for s in kanade_studio::sources::all() {
         let (here, all) = (s.here(), s.instruments.len());
@@ -374,7 +376,13 @@ fn instruments_page(app: &mut App, ui: &mut Ui) {
             });
         });
     }
-    setting(ui, "They lie in", "", |ui| { ui.add(Label::new(app.studio.instruments.display().to_string()).truncate().selectable(true)); });
+    let fl = app.dialogs.fl_studio.get_or_insert_with(kanade_plugins::fl::program).clone();
+    let about = match &fl { Some(p) => format!("By Image-Line. Found in {}. Nothing is copied, and its terms apply to what you use", p.display()), None => "By Image-Line. It is not installed on this computer".into() };
+    setting(ui, "FL Studio", &about, |ui| ui.add_enabled_ui(fl.is_some(), |ui| {
+        ui.checkbox(&mut x.fl_instruments, "Its instruments, such as Sytrus and FLEX").on_hover_text("In the browser, in the group FL Studio. They need FL Studio's own VST plugin");
+        ui.checkbox(&mut x.fl_samples, "Its recordings: drums, voices, noises").on_hover_text("In the browser under Your sounds");
+    }).inner);
+    setting(ui, "Downloaded instruments lie in", "", |ui| { ui.add(Label::new(app.studio.instruments.display().to_string()).truncate().selectable(true)); });
 }
 
 /// Has a collection fetched, or made from an archive the user chooses.
@@ -414,7 +422,7 @@ fn offer(app: &mut App, ui: &Ui) {
     if answer.is_none() && !closed { return }
     app.dialogs.offer = None;
     if !app.settings.offered { app.settings.offered = true; app.save_settings() }
-    match answer { Some(Some(own)) => get(app, &name, own), _ => app.toast("You find them later under Settings > Instruments", false) }
+    match answer { Some(Some(own)) => get(app, &name, own), _ => app.toast("You find them later under Settings > Sound sources", false) }
 }
 
 fn models_page(app: &mut App, ui: &mut Ui, x: &mut Prefs) {

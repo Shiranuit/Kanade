@@ -178,7 +178,7 @@ pub fn about(name: &str) -> Option<Arc<About>> {
 /// The instrument at this sample rate. While anyone holds it, others get the same one.
 pub fn load(name: &str, rate: u32, cores: usize) -> Result<Arc<Pack>> {
     static HELD: LazyLock<Mutex<HashMap<(PathBuf, u32), Weak<Pack>>>> = LazyLock::new(Mutex::default);
-    let Some(path) = find(name) else { return fail(format!("The instrument \"{name}\" is not here. Its recordings are free: fetch them under Settings > Instruments")) };
+    let Some(path) = find(name) else { return fail(format!("The instrument \"{name}\" is not here. Its recordings are free: fetch them under Settings > Sound sources")) };
     let key = (path.clone(), rate);
     let look = || HELD.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(p) = look().get(&key).and_then(Weak::upgrade) { return Ok(p) }

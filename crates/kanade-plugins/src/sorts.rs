@@ -44,8 +44,8 @@ impl Found {
 /// The group of instruments that run inside FL Studio.
 pub const FL_STUDIO: &str = "FL Studio";
 
-/// Installed plugins, also from folders of the user's own, by name.
-pub fn library(more: &[PathBuf]) -> Vec<Found> {
+/// Installed plugins, also from folders of the user's own, by name. With `inside_fl` also the instruments that run inside FL Studio.
+pub fn library(more: &[PathBuf], inside_fl: bool) -> Vec<Found> {
     let known = from_fl_studio();
     let mut out: Vec<Found> = everywhere(more)
         .into_iter()
@@ -56,7 +56,7 @@ pub fn library(more: &[PathBuf]) -> Vec<Found> {
             Found { name, path, instrument, group, given: Default::default(), sounds: Default::default() }
         })
         .collect();
-    if let Some(place) = fl::Place::find() {
+    if let Some(place) = fl::Place::find().filter(|_| inside_fl) {
         out.extend(place.instruments().into_iter().filter_map(|i| Some(Found { path: place.plugin.clone(), instrument: Some(true), group: FL_STUDIO, given: fl::preset(&i.start).ok()?, sounds: Arc::new(i.all()), name: i.name })));
     }
     out.sort_by_key(|x| x.name.to_lowercase());

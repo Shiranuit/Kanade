@@ -55,7 +55,11 @@ impl Agent {
 pub fn setup(name: &str) -> (String, PathBuf, std::sync::Arc<Studio>) {
     // No sound is played and no microphone opened.
     static SILENT: std::sync::Once = std::sync::Once::new();
-    SILENT.call_once(|| unsafe { std::env::set_var("KANADE_SILENT", "1") });
+    SILENT.call_once(|| unsafe {
+        std::env::set_var("KANADE_SILENT", "1");
+        // Whatever is installed here, tests see the same. One of them brings an FL Studio of its own.
+        if std::env::var_os("KANADE_FL").is_none() { std::env::set_var("KANADE_FL", "none") }
+    });
     let id = format!("kanade-test-{name}-{}", std::process::id());
     let dir = std::env::temp_dir().join(&id);
     // An earlier run may have had the same number.

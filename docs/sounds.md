@@ -4,7 +4,7 @@ The **Browser** holds everything that can make or change sound. Double-click an 
 
 ## Real instruments
 
-A violin, a flute or a piano sounds right only when it was recorded, note by note. Such recordings are large, so none comes with Kanade. It asks once, at the first start, whether it may download them, and you find them later under *Settings > Instruments*, or by clicking a faint sound in the browser.
+A violin, a flute or a piano sounds right only when it was recorded, note by note. Such recordings are large, so none comes with Kanade. It asks once, at the first start, whether it may download them, and you find them later under *Settings > Sound sources*, or by clicking a faint sound in the browser.
 
 | Collection | Instruments | Download |
 | --- | --- | --- |
@@ -40,9 +40,13 @@ Each plugin runs in a process of its own. If one crashes, your song plays on wit
 
 A 32-bit plugin cannot run in Kanade; it says so when you try.
 
-## FL Studio's instruments (Windows)
+## FL Studio (Windows)
 
-If FL Studio is installed together with its VST plugin, its instruments appear in the group **FL Studio**: Sytrus, Harmor, FLEX, FL Keys and others, with their ready-made sounds. Search for something like `sytrus pad` to see them.
+If you have FL Studio, Kanade uses what comes with it. Nothing is copied, and you can leave out either part under *Settings > Sound sources*.
+
+**Its recordings**, thousands of drums, voices and noises, are in the browser under *Your sounds*, in the folder **FL Studio**. Search finds them too. [Its terms](https://image-line.com/image-line-software-eula) apply to them: you may use them in music of your own that adds to them and changes them. A recording by itself, such as a single sound in a game, needs a separate licence from Image-Line, and you may not pass them on. A song's list of makers and licences reminds you when it uses some.
+
+**Its instruments** appear in the group **FL Studio** if its VST plugin is installed too: Sytrus, Harmor, FLEX, FL Keys and others, with their ready-made sounds. Search for something like `sytrus pad` to see them.
 
 This was tried with FL Studio 2024. The instruments only run inside FL Studio, so Kanade starts it unseen as a plugin and hands it the sound you chose. Three things to know:
 

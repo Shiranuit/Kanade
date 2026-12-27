@@ -52,13 +52,29 @@ fn texts(folder: &Path) -> Vec<PathBuf> {
 }
 
 impl Studio {
+    /// The recordings that come with FL Studio, unless the user does not want them.
+    pub fn fl_recordings(&self) -> Option<&'static Path> {
+        kanade_plugins::fl::recordings().filter(|_| self.settings.get().fl_samples)
+    }
+    /// Where the browser finds recordings: folders of the user's, and FL Studio's.
+    pub fn sound_folders(&self) -> Vec<PathBuf> {
+        let mut l = self.settings.get().folders;
+        if let Some(f) = self.fl_recordings() && !l.iter().any(|x| x == f) { l.push(f.to_owned()) }
+        l
+    }
+    /// Installed plugins, as the user wants them.
+    pub fn plugins(&self) -> Vec<kanade_plugins::Found> {
+        let x = self.settings.get();
+        kanade_plugins::library(&x.plugin_folders, x.fl_instruments)
+    }
+
     fn everywhere(&self) -> Vec<Everywhere> {
         std::fs::read(&self.origins).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
     }
 
     /// Looks for a licence beside a file and in the folders above, but not beyond the folder of sounds it lies in.
     fn licence_near(&self, folder: &Path) -> Option<(Origin, PathBuf)> {
-        let roots = self.settings.get().folders;
+        let roots = self.sound_folders();
         for (i, f) in folder.ancestors().take(12).enumerate() {
             // The top of a disk says nothing about a sound, and neither does the user's own folder.
             if f.parent().is_none_or(|p| p.parent().is_none() && i > 0) { return None }
@@ -81,6 +97,9 @@ impl Studio {
         if let Some(o) = p.origins.iter().find(|o| o.holds(&name)) { return (Some(Origin { of: vec![], ..o.clone() }), None) }
         if let Some(k) = known.iter().filter(|k| path.starts_with(&k.path)).max_by_key(|k| k.path.components().count()) { return (Some(k.origin.clone()), None) }
         if path.starts_with(&self.recordings) { return (Some(Origin { title: "Own recordings".into(), licence: "Recorded in Kanade".into(), ..Default::default() }), None) }
+        if kanade_plugins::fl::recordings().is_some_and(|f| path.starts_with(f)) {
+            return (Some(Origin { title: "FL Studio".into(), maker: "Image-Line".into(), licence: "Own terms".into(), link: "https://image-line.com/image-line-software-eula".into(), note: "For music of your own that adds to them and changes them. Single sounds, as in a game, need a licence from Image-Line, and none may be passed on as recordings".into(), ..Default::default() }), None);
+        }
         let folder = path.parent().unwrap_or(path).to_owned();
         let near = seen.entry(folder.clone()).or_insert_with(|| self.licence_near(&folder)).clone();
         let own = path.extension().is_some_and(|e| e.eq_ignore_ascii_case("sf2")).then(|| read_font(path)).flatten();

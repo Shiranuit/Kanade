@@ -161,7 +161,7 @@ fn plugin_named(s: &Studio, name: &str) -> Result<PluginRef> {
     if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("vst3") || e.eq_ignore_ascii_case("dll")) && path.exists() {
         return Ok(PluginRef::new(path.to_owned(), "", path.file_stem().unwrap_or_default().to_string_lossy()));
     }
-    let list = kanade_plugins::library(&s.settings.get().plugin_folders);
+    let list = s.plugins();
     let simple = |s: &str| s.to_lowercase().replace(' ', "");
     let called = |n: &str| list.iter().find(|p| simple(&p.name) == simple(n));
     // "Sytrus: Pads/Warm" is one of its ready-made sounds.
@@ -1253,6 +1253,10 @@ pub struct Preferences {
     /// Folders with sounds to show in the browser.
     pub add_sound_folder: Option<PathBuf>,
     pub remove_sound_folder: Option<PathBuf>,
+    /// Offer the instruments of FL Studio, if it is installed.
+    pub fl_instruments: Option<bool>,
+    /// Show the recordings that come with FL Studio in the browser.
+    pub fl_samples: Option<bool>,
     /// Further folders with VST3 or VST2 plugins.
     pub add_plugin_folder: Option<PathBuf>,
     pub remove_plugin_folder: Option<PathBuf>,
@@ -3269,7 +3273,7 @@ impl Server {
             let mut count = 0;
             let words: Vec<&str> = find.split_whitespace().collect();
             let (mut sounds, mut more) = (vec![], 0);
-            for x in kanade_plugins::library(&s.settings.get().plugin_folders) {
+            for x in s.plugins() {
                 if !words.is_empty() && a.instruments != Some(false) {
                     for n in x.sounds.iter().map(|n| format!("{}: {}", x.name, n.0)).filter(|n| { let n = n.to_lowercase(); words.iter().all(|w| n.contains(w)) }) {
                         if sounds.len() < 80 { sounds.push(n) } else { more += 1 }
@@ -3573,6 +3577,8 @@ impl Server {
                 if let Some(n) = a.kept_gb { x.kept = Some(n.max(1)) }
                 if let Some(t) = theme { x.theme = t }
                 if let Some(f) = a.follow { x.follow = f }
+                if let Some(f) = a.fl_instruments { x.fl_instruments = f }
+                if let Some(f) = a.fl_samples { x.fl_samples = f }
                 for (list, add, take) in [(&mut x.folders, a.add_sound_folder, a.remove_sound_folder), (&mut x.plugin_folders, a.add_plugin_folder, a.remove_plugin_folder)] {
                     if let Some(f) = add && !list.contains(&f) { list.push(f) }
                     if let Some(f) = take { list.retain(|x| *x != f) }
@@ -3580,8 +3586,9 @@ impl Server {
             });
             let x = s.settings.get();
             let all = |f: &[PathBuf]| if f.is_empty() { "none".into() } else { f.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join("; ") };
-            Ok(format!("output: {} (there are: {})\ninput: {} (there are: {})\nblock: {}\nsamples per second while listening: {}\nprocessor cores for exports: {} of {}, for listening: {}\nmemory: at most {} of {:.0} GB before heavy work waits, {:.1} in use\nkept sounds of unchanged tracks: {}{}, {:.1} of {} GB in {}\nsound folders: {}\nplugin folders besides the usual: {}\ntheme: {} (there are: {})\nfollow: {}\nassistants may install models: {}\nrecent songs: {}\nrecordings are kept in {}",
-                x.output.as_deref().unwrap_or("system"), outs.join(", "), x.input.as_deref().unwrap_or("system"), ins.join(", "), x.block.map_or("system".into(), |b| b.to_string()), if x.rate == 0 { "the sound card's own".into() } else { x.rate.to_string() }, x.cores(), crate::cores::all(), x.live_cores(), x.memory_gb(), crate::cores::memory(), crate::cores::memory_used(), match x.cache { crate::settings::When::Never => "never, only of frozen ones", crate::settings::When::Large => "for large songs", crate::settings::When::Always => "always" }, if x.cache_plugins { ", also with plugins" } else { "" }, s.kept.size() as f64 / 1e9, x.kept_gb(), s.kept.folder().display(), all(&x.folders), all(&x.plugin_folders), THEMES[x.theme.min(THEMES.len() - 1)], THEMES.join(", "), x.follow, !x.no_installs, all(&x.recent), s.recordings.display()).into())
+            Ok(format!("output: {} (there are: {})\ninput: {} (there are: {})\nblock: {}\nsamples per second while listening: {}\nprocessor cores for exports: {} of {}, for listening: {}\nmemory: at most {} of {:.0} GB before heavy work waits, {:.1} in use\nkept sounds of unchanged tracks: {}{}, {:.1} of {} GB in {}\nsound folders: {}\nFL Studio: {}\nplugin folders besides the usual: {}\ntheme: {} (there are: {})\nfollow: {}\nassistants may install models: {}\nrecent songs: {}\nrecordings are kept in {}",
+                x.output.as_deref().unwrap_or("system"), outs.join(", "), x.input.as_deref().unwrap_or("system"), ins.join(", "), x.block.map_or("system".into(), |b| b.to_string()), if x.rate == 0 { "the sound card's own".into() } else { x.rate.to_string() }, x.cores(), crate::cores::all(), x.live_cores(), x.memory_gb(), crate::cores::memory(), crate::cores::memory_used(), match x.cache { crate::settings::When::Never => "never, only of frozen ones", crate::settings::When::Large => "for large songs", crate::settings::When::Always => "always" }, if x.cache_plugins { ", also with plugins" } else { "" }, s.kept.size() as f64 / 1e9, x.kept_gb(), s.kept.folder().display(), all(&x.folders),
+                kanade_plugins::fl::program().map_or("not on this computer".into(), |p| format!("in {}, its instruments {}, its recordings {}", p.display(), if x.fl_instruments { "offered" } else { "left out" }, if x.fl_samples { "shown" } else { "left out" })), all(&x.plugin_folders), THEMES[x.theme.min(THEMES.len() - 1)], THEMES.join(", "), x.follow, !x.no_installs, all(&x.recent), s.recordings.display()).into())
         })
         .await
     }
@@ -3927,6 +3934,9 @@ impl Server {
                     if group != (&*r.group, &*r.family) { group = (&r.group, &r.family); let _ = write!(t, "\n\n{}{}{}{}", group.0.to_uppercase(), if group.1.is_empty() { "" } else { ": " }, group.1, if r.effect { " (effects)" } else { "" }); }
                     let _ = write!(t, "\n{}{}: {}{}", r.patch.name, if crate::sources::missing(&r.patch).is_empty() { "" } else { " (NOT HERE, see the tool instruments)" }, r.patch.about, if r.patch.tags.is_empty() { String::new() } else { format!(" [{}]", r.patch.tags.join(", ")) });
                 }
+                let folders = s.sound_folders();
+                if !folders.is_empty() { let _ = write!(t, "\n\nRecordings lie in these folders. Give one as `path` to search it:"); }
+                for f in folders { let _ = write!(t, "\n{}{}", f.display(), if s.fl_recordings() == Some(&f) { " (comes with FL Studio, whose terms apply)" } else { "" }); }
                 return Ok(t.into());
             };
             if path.is_file() {
@@ -4093,7 +4103,7 @@ impl Server {
             }
             match (&a.fetch, &a.file) {
                 (Some(n), Some(f)) => return Ok(format!("Here now: {}", s.fetch_source(n, Some(f), by)?.join(", ")).into()),
-                (Some(n), None) => { let x = s.ask_for(n)?; return Ok(format!("Kanade's window now asks the user whether {} ({}) may be fetched. Tell them. If no window is open, they can start Kanade and look under Settings > Instruments", x.title, x.large()).into()) }
+                (Some(n), None) => { let x = s.ask_for(n)?; return Ok(format!("Kanade's window now asks the user whether {} ({}) may be fetched. Tell them. If no window is open, they can start Kanade and look under Settings > Sound sources", x.title, x.large()).into()) }
                 (None, Some(_)) => return fail("Say with `fetch` which collection that file is"),
                 _ => {}
             }

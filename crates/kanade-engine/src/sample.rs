@@ -20,6 +20,18 @@ pub struct Sample {
     pub right: Arc<[f32]>,
 }
 
+/// Some WAV files, such as many that come with FL Studio, only wrap an Ogg file.
+fn ogg_inside(d: &[u8]) -> Option<&[u8]> {
+    let mut at = 12;
+    if d.get(..4)? != b"RIFF" { return None }
+    loop {
+        let long = u32::from_le_bytes(d.get(at + 4..at + 8)?.try_into().ok()?) as usize;
+        let body = d.get(at + 8..)?;
+        if d.get(at..at + 4)? == b"data" { return Some(&body[..long.min(body.len())]).filter(|b| b.starts_with(b"OggS")) }
+        at += 8 + long.next_multiple_of(2);
+    }
+}
+
 /// Some programs write more into the head of a WAV file than belongs there, and strict readers then refuse it. Takes that out,
 /// and says whether there was any.
 pub fn mend_wav(data: &mut Vec<u8>) -> bool {
@@ -66,6 +78,7 @@ impl Sample {
         Self::of(file, ending).or_else(|e| {
             if !ending.eq_ignore_ascii_case("wav") { return Err(e) }
             let mut data = std::fs::read(path)?;
+            if let Some(ogg) = ogg_inside(&data) { return Self::of(std::io::Cursor::new(ogg.to_vec()), "ogg") }
             if mend_wav(&mut data) { Self::of(std::io::Cursor::new(data), ending) } else { Err(e) }
         }).map_err(|e| bad(&e))
     }

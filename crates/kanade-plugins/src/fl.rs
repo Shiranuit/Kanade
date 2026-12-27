@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use kanade_core::{Error, PluginBlob, Result, fail};
 
@@ -59,14 +59,31 @@ const SILENT: [&str; 17] = [
     "MIDI Out", "ReWired", "FL Studio Mobile", "Fruity Slicer", "Wave Traveller", "DirectWave", "Slicex", "Fruity Granulizer", "Wasp", "Wasp XT",
 ];
 
+/// The folder of FL Studio, if it is installed. `KANADE_FL` names another one, or none, for tests.
+pub fn program() -> Option<PathBuf> {
+    if let Some(p) = std::env::var_os("KANADE_FL") { return Some(PathBuf::from(p)).filter(|p| p.is_dir()) }
+    #[cfg(windows)]
+    return kanade_vst2::scan::registry(kanade_vst2::scan::Hive::Machine, PATHS, "FL Studio")?.parent().map(Path::to_owned).filter(|p| p.is_dir());
+    #[cfg(not(windows))]
+    None
+}
+
+/// The recordings that come with FL Studio, in folders such as Drums and Vocals. Looked for once.
+pub fn recordings() -> Option<&'static Path> {
+    static HERE: LazyLock<Option<PathBuf>> = LazyLock::new(|| program().map(|p| p.join("Data/Patches/Packs")).filter(|p| p.is_dir()));
+    HERE.as_deref()
+}
+
+#[cfg(windows)]
+const PATHS: &str = "SOFTWARE\\Image-Line\\Shared\\Paths";
+
 impl Place {
     /// The FL Studio of this computer, if it is there together with its plugin.
     pub fn find() -> Option<Self> {
         #[cfg(windows)]
         {
             use kanade_vst2::scan::{Hive, registry, standard_folders};
-            const PATHS: &str = "SOFTWARE\\Image-Line\\Shared\\Paths";
-            let program = registry(Hive::Machine, PATHS, "FL Studio")?.parent()?.to_owned();
+            let program = program()?;
             let name = "FL Studio VSTi.dll";
             let plugin = standard_folders().into_iter().map(|f| f.join(name)).chain([program.join("System/Plugin/VSTi/x64").join(name)]).find(|p| p.is_file())?;
             let own = registry(Hive::User, PATHS, "Shared data").map(|p| p.join("FL Studio"));

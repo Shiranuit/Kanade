@@ -6,7 +6,7 @@ use kanade_plugins::{FL_STUDIO, Plugins, library};
 fn main() -> Result<()> {
     let n: Vec<usize> = std::env::args().skip(1).filter_map(|a| a.parse().ok()).collect();
     let (part, of) = (n.first().copied().unwrap_or(0), n.get(1).copied().unwrap_or(1));
-    for x in library(&[]).into_iter().filter(|x| x.group == FL_STUDIO).skip(part).step_by(of) {
+    for x in library(&[], true).into_iter().filter(|x| x.group == FL_STUDIO).skip(part).step_by(of) {
         let mut p = Project::default();
         let t = p.add_instrument(&x.name, Instrument::Plugin(x.plugin()));
         let q = p.add_pattern("P", 5.0);
