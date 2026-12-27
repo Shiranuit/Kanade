@@ -1,5 +1,5 @@
 //! Kanade's side: starts plugin processes and talks to them.
-// Plugins only run on Windows, so elsewhere much of this waits unused.
+// Plugins only run on Windows for now, so elsewhere much of this waits unused.
 #![cfg_attr(not(windows), allow(dead_code, unused_imports))]
 
 use std::collections::HashMap;
@@ -292,7 +292,7 @@ impl Host for Plugins {
 #[cfg(not(windows))]
 impl Host for Plugins {
     fn open(&mut self, _: Id, plugin: &PluginRef, _: u32, _: bool) -> Result<Box<dyn Unit>> {
-        fail(format!("{}: plugins only work on Windows", plugin.name))
+        fail(format!("{}: plugins only work on Windows for now", plugin.name))
     }
 }
 

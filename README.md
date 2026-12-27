@@ -40,10 +40,10 @@ Take the file for your system from the [releases](https://github.com/Shiranuit/K
 | Export to WAV, FLAC and OGG | ✓ | ✓ | ✓ |
 | Export to MP3 and M4A | ✓ | not yet | not yet |
 | Keys of extensions stay when Kanade closes | ✓ | not yet | not yet |
-| VST3 and VST2 plugins | ✓ | – | – |
+| VST3 and VST2 plugins | ✓ | planned | later |
 | FL Studio instruments | ✓ | – | – |
 
-Plugins stay a feature of Windows. A song that uses them opens on Linux and macOS too, but there their instruments are silent and their effects do nothing. Both systems are tested automatically, not yet by hand: [tell what goes wrong](https://github.com/Shiranuit/Kanade/issues).
+Plugins come to Linux next, and to macOS after that. Until then, a song that uses them opens there too, but their instruments are silent and their effects do nothing. Both systems are tested automatically, not yet by hand: [tell what goes wrong](https://github.com/Shiranuit/Kanade/issues).
 
 ### Build it yourself
 
