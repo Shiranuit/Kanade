@@ -513,6 +513,7 @@ fn keys_page(ui: &mut Ui) {
 
 fn rename(app: &mut App, ui: &Ui, s: &Shown) {
     let Some(mut r) = app.dialogs.rename.take() else { return };
+    let s = &match &r { Rename::Track(i, _) | Rename::Pattern(i, _) => app.on(s, *i), _ => s.clone() };
     let keeps = matches!(r, Rename::Theme(..) | Rename::Sound(..) | Rename::Keep(..));
     let (title, text) = match &mut r {
         Rename::Track(_, x) => ("Track", x),

@@ -923,7 +923,7 @@ fn setting(app: &mut App, ui: &mut Ui, r: Rect, id: Id_, b: &Node, set: &Setting
             if q.clicked() {
                 let (n, song) = (b.name.clone(), s.id);
                 app.work("Choosing", || FileDialog::new().add_filter("Sound", &kanade_studio::mapping::ENDINGS).pick_file().ok_or(kanade_core::Error(String::new())), move |app, f| {
-                    if let Some(s) = app.shown().filter(|s| s.id == song) { change(app, &s, owner_, "Choose a recording", None, |x| x.set(&n, "file", &json!(f))); }
+                    if let Some(s) = app.shown_with(Some(owner_)).filter(|s| s.id == song) { change(app, &s, owner_, "Choose a recording", None, |x| x.set(&n, "file", &json!(f))); }
                 });
             }
         }

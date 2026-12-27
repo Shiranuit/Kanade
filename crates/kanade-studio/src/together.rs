@@ -106,10 +106,12 @@ impl Studio {
     pub fn focus_words(&self) -> String {
         let Some(f) = lock(&self.together.focus).clone() else { return "Kanade has no window open, or no song in it, so nothing is chosen".into() };
         let Ok(song) = self.workspace.song(f.song) else { return "No song is shown".into() };
-        let p = song.project();
+        let (base, ideas) = (song.project(), self.table(f.song));
+        // They may look at something that is only on trial.
+        let p = ideas.song.clone().unwrap_or(base.clone());
         let flats = p.key.is_some_and(|k| k.flats());
         let bar = p.beats_per_bar as f64;
-        let of = |t: Id| p.track(t).map_or("?".into(), |x| format!("{} [{t}]", x.name));
+        let of = |t: Id| p.track(t).map_or("?".into(), |x| format!("{} [{t}]{}", x.name, if base.track(t).is_err() { ", which is only proposed" } else { "" }));
         let mut s = format!("Song {} \"{}\". The user worked last in: {}. They see: {}\n", f.song, p.name, f.at_work, f.seen.join(", "));
         if let Some(t) = f.track.filter(|t| p.track(*t).is_ok()) { let _ = writeln!(s, "Track: {}", of(t)); }
         if let Some(q) = f.pattern.and_then(|q| p.pattern(q).ok()) {
@@ -123,7 +125,6 @@ impl Studio {
         if !clips.is_empty() { let _ = writeln!(s, "CHOSEN CLIPS: {}{}", clips.join("; "), if f.clips.len() > clips.len() { format!(" and {} more", f.clips.len() - clips.len()) } else { String::new() }); }
         if let Some((a, b, on)) = &f.area { let _ = writeln!(s, "CHOSEN STRETCH: beats {} to {} (bars {} to {}) on {}", num(*a), num(*b), (a / bar + 1e-6) as u32 + 1, ((b / bar - 1e-6).max(0.0)) as u32 + 1, on.iter().map(|t| of(*t)).collect::<Vec<_>>().join(", ")); }
         if let Some(c) = f.comment.and_then(|c| p.comment(c).ok()) { let _ = write!(s, "Open comment:\n{}", text::comment(&p, c)); }
-        let ideas = self.table(f.song);
         if ideas.on > 0 { let _ = write!(s, "They hear and see the song with {} of the offered changes:\n{}", ideas.on, ideas.words()); }
         if let Some(l) = self.running(f.song) {
             let st = l.status();

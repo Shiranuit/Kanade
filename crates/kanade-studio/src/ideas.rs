@@ -4,7 +4,7 @@
 use std::fmt::Write;
 use std::sync::Arc;
 
-use kanade_core::{Author, Error, Id, Note, Part, Project, Result, SongId, clash, fail, note_changes};
+use kanade_core::{Author, Error, Id, Note, Part, Project, Result, Side, SongId, clash, fail, note_changes};
 
 use crate::drafts::Proposal;
 use crate::live::{Heard, TRIAL};
@@ -76,6 +76,8 @@ pub struct Table {
     pub song: Option<Arc<Project>>,
     /// Who has begun ideas that are not offered yet.
     pub busy: Vec<Author>,
+    /// What is on, and from which idea.
+    from: Vec<(SongId, Part)>,
 }
 
 /// Comments to send: on one idea, or on all of it.
@@ -125,7 +127,7 @@ impl Studio {
         let Ok(it) = self.workspace.song(song) else { return Table::default() };
         let all = self.proposals(song);
         let base = it.project();
-        let changed = self.reworked(song);
+        let (changed, by_hand) = self.reworked(song);
         let (ideas, rest): (Vec<Proposal>, Vec<Proposal>) = all.into_iter().partition(|p| p.ready && !p.changes.is_empty());
         let mut busy: Vec<Author> = vec![];
         for p in rest { if !busy.contains(&p.by) { busy.push(p.by) } }
@@ -165,10 +167,10 @@ impl Studio {
                 turned(&base, &i.song, *pattern).map_or(Lit::On, |(a, b)| Lit::Some(gone.len() + new.len(), a.len() + b.len()))
             };
             let offers: Vec<Offer> = ideas.iter().map(|i| Offer { lit: i.changes.iter().map(|c| lit(i, &c.part)).collect(), idea: i.clone() }).collect();
-            let moved = old != t.on;
+            let moved = old != t.on || by_hand;
             if moved { t.stamp += 1 }
             let off = offers.iter().flat_map(|o| &o.lit).filter(|l| **l == Lit::Off).count();
-            (Table { off, on: t.on.len(), before: t.before.len(), talk: t.talk.clone(), note: t.note.clone(), solo: t.solo.clone(), mute: t.mute.clone(), song: (!t.on.is_empty()).then(|| Arc::new(p)), offers, busy }, moved)
+            (Table { off, on: t.on.len(), before: t.before.len(), talk: t.talk.clone(), note: t.note.clone(), solo: t.solo.clone(), mute: t.mute.clone(), song: (!t.on.is_empty()).then(|| Arc::new(p)), from: t.on.iter().map(|o| (o.draft, o.part.clone())).collect(), offers, busy }, moved)
         });
         if moved { self.play_table(song, &table, base) }
         table
@@ -179,6 +181,11 @@ impl Studio {
             Some(p) => if let Ok(l) = self.live(song) { l.hear(Some(Heard { id: TRIAL, song: p.clone(), base: Some(base) })) },
             None => if let Some(l) = self.running(song) { l.hear(None) },
         }
+    }
+    /// The song with what is on trial, if anything is.
+    pub fn as_heard(&self, song: SongId) -> Result<Arc<Project>> {
+        let base = self.workspace.song(song)?.project();
+        Ok(self.table(song).song.unwrap_or(base))
     }
     /// Lets the song be heard as it is on trial, or as it is.
     pub(crate) fn hear_trial(&self, song: SongId) -> Result<()> {
@@ -253,8 +260,50 @@ impl Studio {
         self.hear_trial(song)
     }
 
+    /// The user changes something that is only proposed: the idea changes, and the song stays as it is. With a `gesture`,
+    /// a run of these is one step.
+    pub fn edit_idea<T>(&self, song: SongId, idea: SongId, gesture: Option<&str>, label: &str, change: impl FnOnce(&mut Project) -> Result<T>) -> Result<T> {
+        let it = self.workspace.song(idea)?;
+        let of = |t: Table| t.offers.into_iter().find(|o| o.idea.id == idea);
+        let old = of(self.table(song)).map_or(vec![], |o| o.parts());
+        let made = match gesture { Some(g) => it.lock().drag(Author::User, g, label, change), None => it.lock().edit(Author::User, label, change) }?;
+        // What this adds to the idea is meant to be heard too.
+        let new: Vec<Part> = of(self.table(song)).map_or(vec![], |o| o.idea.changes.iter().zip(&o.lit).filter(|(c, l)| **l == Lit::Off && !old.iter().any(|p| p.same_place(&c.part))).map(|(c, _)| c.part.clone()).collect());
+        if !new.is_empty() { self.switch(song, idea, &new, true)? }
+        Ok(made)
+    }
+    /// Takes back what the user did last to an idea, or does it again. What its assistant did stays.
+    pub fn undo_idea(&self, song: SongId, idea: SongId, back: bool) -> Option<String> {
+        let it = self.workspace.song(idea).ok()?;
+        self.table(song);
+        let label = {
+            let mut g = it.lock();
+            let (steps, at) = g.history();
+            let i = if back { Some(at).filter(|i| *i > 0) } else { Some(at + 1) }?;
+            if steps.get(i)?.author != Author::User { return None }
+            if back { g.undo() } else { g.redo() }
+        }?;
+        self.seen_now(idea);
+        self.trial(song, |t| t.stamp += 1);
+        let _ = self.hear_trial(song);
+        Some(label)
+    }
+    /// Brings what was set inside plugins that only play on trial into the ideas they come from.
+    pub fn collect_trial(&self, song: SongId) {
+        let Some(l) = self.running(song) else { return };
+        let list = l.set_on_trial();
+        if list.is_empty() { return }
+        let Ok(base) = self.workspace.song(song).map(|s| s.project()) else { return };
+        for (owner, name, state) in list {
+            let Some(idea) = self.table(song).home(&base, owner) else { continue };
+            let _ = self.edit_idea(song, idea, Some(&format!("plugin {owner}")), &format!("Change the sound of {name}"), |p| { kanade_core::file::set_plugin_state(p, owner, state); Ok(()) });
+        }
+    }
+
     /// The user is not convinced yet: sends comments, or asks for more ideas. Nothing is kept, and everything stays.
     pub fn send_comments(&self, song: SongId, comments: &Comments) -> Result<()> {
+        let _ = self.current(song);
+        self.collect_trial(song);
         let table = self.table(song);
         if table.offers.is_empty() { return fail("There is no idea to comment on") }
         let comments = spoken(comments);
@@ -262,6 +311,7 @@ impl Studio {
             let mine = comments.iter().filter(|c| c.0.is_none_or(|i| table.by(i) == Some(&by))).cloned().collect::<Vec<_>>();
             if mine.is_empty() && !comments.is_empty() { continue }
             let what = if mine.is_empty() { "would like more ideas".to_owned() } else { format!("is not convinced yet.{}", table.said(&mine)) };
+            let what = format!("{what}{}", self.by_hand(&table, &by));
             self.tell_agent(&by, song, format!("{what} Nothing is kept yet, and all your ideas are still there. Offer others beside them: `proposal` with `begin` and a new name, `from` one of them if it should begin there, then `ready` and `wait_for_user`. To answer in words, use `say`"), "");
             self.trial(song, |t| if !t.asked.contains(&by) { t.asked.push(by) });
         }
@@ -273,6 +323,8 @@ impl Studio {
     }
     /// The user has decided: what is on goes into the song, as one step. The rest is dismissed, and every assistant is told.
     pub fn keep_changes(&self, song: SongId, comments: &Comments) -> Result<()> {
+        let _ = self.current(song);
+        self.collect_trial(song);
         let table = self.table(song);
         if table.offers.is_empty() { return fail("There is nothing to decide on") }
         let on: Vec<On> = self.trial(song, |t| t.on.clone());
@@ -300,6 +352,7 @@ impl Studio {
             }
             let mine = comments.iter().filter(|c| c.0.is_none_or(|i| table.by(i) == Some(&by))).cloned().collect::<Vec<_>>();
             let mut t = if kept.is_empty() { "kept the song as it is. All your ideas are dismissed".to_owned() } else { format!("has decided. In the song now: {}. {}", kept.join("; "), if gone.is_empty() { "Nothing was dismissed".into() } else { format!("Dismissed: {}", gone.join("; ")) }) };
+            if !kept.is_empty() { t += self.by_hand(&table, &by).trim_end_matches('.') }
             let said = table.said(&mine);
             if !said.is_empty() { let _ = write!(t, ".{}", said.trim_end_matches('.')); }
             self.tell_agent(&by, song, t, "");
@@ -307,6 +360,12 @@ impl Studio {
         self.forget_trial(song);
         for o in &table.offers { self.end_draft(o.idea.id)? }
         self.hear(song, None)
+    }
+
+    /// Tells an assistant which of its ideas the user has changed.
+    fn by_hand(&self, t: &Table, by: &Author) -> String {
+        let l: Vec<String> = t.offers.iter().filter(|o| o.idea.by == *by && self.changed_by_hand(o.idea.id)).map(|o| quoted(&o.idea.name)).collect();
+        if l.is_empty() { String::new() } else { format!(" They changed {} by hand, so read it again before you go on.", l.join(", ")) }
     }
 
     /// An assistant answers in words, about one of its ideas or all of them.
@@ -344,6 +403,18 @@ fn notes_said(base: &Project, part: &Part) -> String {
 }
 
 impl Table {
+    /// The idea that something on trial comes from: a track, a pattern, an instrument or an effect that is not in the song,
+    /// or not like this.
+    pub fn home(&self, base: &Project, id: Id) -> Option<SongId> {
+        let kind = |p: &Project| p.effects().find(|e| e.id == id).map(|e| e.kind.clone());
+        let source = |p: &Project| p.track(id).ok().map(|t| t.source.clone());
+        let is = |p: &Project| p.pattern(id).is_ok() || kind(p) != kind(base) || source(p) != source(base);
+        let song = |d: SongId| self.offers.iter().find(|o| o.idea.id == d).map(|o| &*o.idea.song);
+        // An idea that began as a copy of another has the same things, but they need not come from it.
+        let brings = |part: &Part| part.each().any(|x| matches!(x, Part::Track(i) | Part::Pattern(i) | Part::Side(i, Side::Sound) | Part::Side(_, Side::Effect(i)) if *i == id));
+        let within = |(d, part): &&(SongId, Part)| song(*d).is_some_and(|p| part.each().any(|x| matches!(x, Part::Track(t) if p.track(*t).is_ok_and(|t| t.effects.iter().any(|e| e.id == id)))));
+        self.from.iter().find(|x| brings(&x.1)).or_else(|| self.from.iter().find(within)).or_else(|| self.from.iter().find(|x| song(x.0).is_some_and(is))).map(|x| x.0)
+    }
     pub fn authors(&self) -> Vec<Author> {
         let mut l: Vec<Author> = vec![];
         for o in &self.offers { if !l.contains(&o.idea.by) { l.push(o.idea.by.clone()) } }

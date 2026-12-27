@@ -76,6 +76,14 @@ enum Away {
     Some(Vec<Id>),
 }
 
+/// What becomes of plugins that play something other than the song.
+#[derive(Default)]
+struct Apart {
+    who: Mutex<Away>,
+    /// What was set inside those that only play on trial, with their names, until somebody takes it.
+    set: Mutex<Vec<(Id, String, Arc<kanade_core::PluginBlob>)>>,
+}
+
 impl Away {
     fn of(h: Option<&Heard>) -> Self {
         let Some(h) = h else { return Self::Nobody };
@@ -147,7 +155,7 @@ pub struct Live {
     pub plugins: Plugins,
     status: Arc<Mutex<Status>>,
     shared: Arc<Mutex<Option<Arc<Shared>>>>,
-    away: Arc<Mutex<Away>>,
+    away: Arc<Apart>,
     loading: Arc<Mutex<Arc<Loading>>>,
 }
 
@@ -209,7 +217,7 @@ impl Live {
     }
     /// Goes on with another version at the same place, or with the song itself.
     pub fn hear(&self, other: Option<Heard>) {
-        *lock(&self.away) = Away::of(other.as_ref());
+        *lock(&self.away.who) = Away::of(other.as_ref());
         self.tell(Message::Hear(other));
     }
     pub(crate) fn look_again(&self) {
@@ -245,12 +253,23 @@ impl Live {
     pub(crate) fn collect(&self, song: &Song, author: &Author) {
         collect(song, &self.plugins, author, &self.away);
     }
+    /// What was set inside plugins that only play on trial, with their names. Each is given once.
+    pub(crate) fn set_on_trial(&self) -> Vec<(Id, String, Arc<kanade_core::PluginBlob>)> {
+        std::mem::take(&mut *lock(&self.away.set))
+    }
 }
 
-fn collect(song: &Song, plugins: &Plugins, author: &Author, away: &Mutex<Away>) {
+fn collect(song: &Song, plugins: &Plugins, author: &Author, away: &Apart) {
     for (owner, remote) in plugins.all() {
-        if lock(away).has(owner) { continue }
+        let (gone, trial) = { let w = lock(&away.who); (w.has(owner), matches!(*w, Away::Some(_))) };
+        if gone && !trial { continue }
         if let Ok(Some(state)) = remote.changed_state() {
+            if gone {
+                let mut l = lock(&away.set);
+                l.retain(|x| x.0 != owner);
+                l.push((owner, remote.name.clone(), state));
+                continue;
+            }
             let mut session = song.lock();
             let label = format!("Change the sound of {}", remote.name);
             let _ = session.drag(author.clone(), &format!("plugin {owner}"), &label, |p| {
@@ -351,7 +370,7 @@ fn staging(p: &Project, run: Id, rate: u32) -> Option<Stage> {
     Some(Stage::new(p.scene_gains(first.scene).ok()?, changes, Some(samples(last, at))))
 }
 
-fn run(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status: &Mutex<Status>, shared: &Mutex<Option<Arc<Shared>>>, shelf: &Shelf, kept: &Kept, away: &Mutex<Away>, loading: &Mutex<Arc<Loading>>) {
+fn run(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status: &Mutex<Status>, shared: &Mutex<Option<Arc<Shared>>>, shelf: &Shelf, kept: &Kept, away: &Apart, loading: &Mutex<Arc<Loading>>) {
     let mut beat = 0.0;
     // It is still heard after the sound output was changed.
     let mut other: Option<Heard> = None;
@@ -391,7 +410,7 @@ fn run(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status: 
 }
 
 /// Follows the song until it is closed, or until `leave`. Then returns the place it stands at.
-fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status: &Mutex<Status>, mut player: Player, beat: f64, kept: &Kept, shelf: &Shelf, away: &Mutex<Away>, other: &mut Option<Heard>, leave: impl Fn() -> bool) -> Option<f64> {
+fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status: &Mutex<Status>, mut player: Player, beat: f64, kept: &Kept, shelf: &Shelf, away: &Apart, other: &mut Option<Heard>, leave: impl Fn() -> bool) -> Option<f64> {
     player.seek(song.lock().project(), beat);
     let mut take: Option<Take> = None;
     let (mut seen, mut waiting, mut looked) = (0, vec![], Instant::now());
@@ -415,7 +434,12 @@ fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status:
             Err(mpsc::RecvTimeoutError::Timeout) => None,
             Err(mpsc::RecvTimeoutError::Disconnected) => return None,
         };
-        let messages: Vec<Message> = first.into_iter().chain(inbox.try_iter()).collect();
+        let mut messages: Vec<Message> = first.into_iter().chain(inbox.try_iter()).collect();
+        // While something on trial is dragged, only the newest state of it matters.
+        let mut later = false;
+        messages.reverse();
+        messages.retain(|m| { let trial = matches!(m, Message::Hear(Some(h)) if h.id == TRIAL); let old = trial && later; later = trial; !old });
+        messages.reverse();
         let (revision, project) = {
             let s = song.lock();
             (s.revision(), s.project().clone())
@@ -431,7 +455,9 @@ fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status:
             player.builder.reopen(*owner);
             again = true;
         }
-        let owner = |id: Id| project.track(id).ok().or_else(|| project.tracks.iter().find(|t| t.effects.iter().any(|e| e.id == id))).or_else(|| project.clips.iter().find(|c| c.effects().iter().any(|e| e.id == id)).and_then(|c| project.track(c.track).ok())).map(|t| (t.id, t.frozen));
+        // What is on trial has tracks of its own.
+        let known = other.as_ref().filter(|h| h.base.is_some()).map_or(project.clone(), |h| h.song.clone());
+        let owner = |id: Id| known.track(id).ok().or_else(|| known.tracks.iter().find(|t| t.effects.iter().any(|e| e.id == id))).or_else(|| known.clips.iter().find(|c| c.effects().iter().any(|e| e.id == id)).and_then(|c| known.track(c.track).ok())).map(|t| (t.id, t.frozen));
         if let Some(Message::Wake(id) | Message::Key(id, ..)) = &next && let Some((t, _)) = owner(*id) {
             let quick = matches!(next, Some(Message::Key(..)));
             let old = awake.insert(t, (Instant::now() + Duration::from_secs(60), quick));
@@ -457,7 +483,7 @@ fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status:
         // A song on trial goes along with the song.
         if let Some(h) = &mut *other && let Some(b) = &h.base && !Arc::ptr_eq(b, &project) {
             *h = Heard { id: h.id, song: Arc::new(h.song.followed(b, &project)), base: Some(project.clone()) };
-            *lock(away) = Away::of(Some(h));
+            *lock(&away.who) = Away::of(Some(h));
             (made, again) = (None, true);
         }
         // What a pattern or an order is taken from.
@@ -486,7 +512,7 @@ fn play(song: &Song, inbox: &mpsc::Receiver<Message>, plugins: &Plugins, status:
             _ => {}
         }
         // Another version is over as soon as something else is heard.
-        if other.as_ref().is_some_and(|h| h.base.is_none()) && !only.is_some_and(|o| matches!(o.what, What::Other(_))) { *other = None; *lock(away) = Away::Nobody }
+        if other.as_ref().is_some_and(|h| h.base.is_none()) && !only.is_some_and(|o| matches!(o.what, What::Other(_))) { *other = None; *lock(&away.who) = Away::Nobody }
         // It comes back once a pattern, or another order, has been heard.
         if only.is_none() && !straight && !matches!(next, Some(Message::Record(..))) && let Some(h) = other.as_ref().filter(|h| h.base.is_some()) { only = Some(Alone { what: What::Other(h.id), back: 0.0 }) }
         let trial = |o: Option<Alone>| o.is_some_and(|o| o.what == What::Other(TRIAL));

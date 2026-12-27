@@ -30,7 +30,8 @@ Several assistants can work at once, on different songs or on the same one.
 
 - **Everything starts disabled**, so your song sounds as before. Enable a change, and it plays in your song, also while it is playing. You can mix changes of several ideas. If two cannot go together, such as two levels for one track, the first is disabled and the panel says so.
 - **You see what you hear.** In the song, new tracks and notes are outlined in green, what goes is struck out in red, and the head of each track says what is different. The line above the song tells how many changes are enabled. *Disable all* and *Enable them again* let you compare.
-- Hear a proposed track alone with its *S* button, like any other track. In the piano roll, enable an idea's notes, then click a single one to disable only that.
+- **Look at a proposed track** as at any other: click it, and the piano roll, the mixer and the sound panels show it. *S* lets you hear it alone, and *Play* in the piano roll repeats just its notes. What you change there changes the idea, not your song, and the assistant is told.
+- In the piano roll, enable an idea's notes, then click a single one to disable only that.
 - **Comment** on one idea, or on all of it.
 - **Not convinced yet?** *Send comments* keeps nothing and loses nothing. The assistant answers with more ideas beside the first ones, as often as you like.
 - **Decided?** *Keep changes* puts what is enabled into your song, as one step you can undo. The rest is dismissed, and the assistant is told what you kept and what you wrote.

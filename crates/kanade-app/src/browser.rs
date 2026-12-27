@@ -328,7 +328,8 @@ fn offer(app: &mut App, ui: &mut Ui, depth: usize, name: &str, mark: Color32, gi
 #[expect(clippy::too_many_arguments)]
 fn offer_with(app: &mut App, ui: &mut Ui, depth: usize, name: &str, mark: Color32, gift: Gift, s: &Shown, about: &str, own: bool, on_air: bool) -> bool {
     let strip = app.view(s).track;
-    let on = s.p.track(strip).map_or("Master", |m| m.name.as_str());
+    let there = app.on(s, strip);
+    let on = there.p.track(strip).map_or("Master", |m| m.name.as_str());
     let x = line(ui, depth, name, Some(mark), None, on_air);
     let x = if about.is_empty() { x } else { x.on_hover_text(about) };
     let x = x.on_hover_text(match &gift {
@@ -356,7 +357,7 @@ fn offer_with(app: &mut App, ui: &mut Ui, depth: usize, name: &str, mark: Color3
             }
     });
     match if add { Some(gift) } else { other } {
-        Some(Gift::Effect(n, k)) => mixer::add_effect(app, s, strip, &n, k),
+        Some(Gift::Effect(n, k)) => mixer::add_effect(app, &there, strip, &n, k),
         Some(Gift::New(n, i)) => sound::add(app, s, &n, i),
         _ => {}
     }

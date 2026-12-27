@@ -39,7 +39,9 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
 
     let mut inner = ui.new_child(UiBuilder::new().max_rect(strips).id_salt("strips"));
     inner.set_clip_rect(strips);
-    let whole = s.p.tracks.len() as f32 * 100.0 + 8.0 + 90.0;
+    // Tracks on trial stand after the others.
+    let coming = app.sketch(s).map_or(vec![], |k| k.song.tracks.iter().filter(|t| s.p.track(t.id).is_err()).cloned().collect::<Vec<_>>());
+    let whole = (s.p.tracks.len() + coming.len()) as f32 * 100.0 + 8.0 + 90.0;
     let v = app.view(s);
     if ui.rect_contains_pointer(strips) {
         let over_control = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| p.y > strips.top() + 26.0 && p.y < strips.bottom() - 24.0);
@@ -54,12 +56,28 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
         x += 100.0 + if i == 0 { 8.0 } else { 0.0 };
         if r.intersects(strips) { strip(app, &mut inner, r, m, s) }
     }
+    for m in &coming {
+        let r = Rect::from_min_size(pos2(x, strips.top()), vec2(94.0, strips.height()));
+        x += 100.0;
+        if !r.intersects(strips) { continue }
+        let there = app.on(s, m.id);
+        strip(app, &mut inner, r, m, &there);
+        crate::ideas::dashed(inner.painter(), r.shrink(1.0), alpha(GOOD, 190));
+    }
     if button(&inner, Rect::from_min_size(pos2(x, strips.top()), vec2(80.0, 30.0)), "add", "+ Shared", Kind::Ghost, 12.0).on_hover_text("A track that others can send sound to, for example one reverb for all of them").clicked() { sound::add_empty(app, s, "Shared", Source::Bus) }
     if button(&inner, Rect::from_min_size(pos2(x, strips.top() + 36.0), vec2(80.0, 30.0)), "weigh", "Balance...", Kind::Plain, 12.0).on_hover_text("Listens to every track on its own, then lets you say how loud and how near each should be beside the others").clicked() { crate::weigh::balance(app, s) }
-    let v = app.view(s);
-    let Ok(m) = s.p.track(v.track) else { return };
-    let owner = Owner { id: m.id, name: m.name.clone(), color: if m.id == MASTER { t.accent } else { col(m.color) }, effects: &m.effects, track: Some(m) };
-    effects(app, ui, panel, &owner, s);
+    let (track, now) = { let v = app.view(s); (v.track, v.effect) };
+    // Effects that are only proposed stand between the others, where they would be.
+    let mut all = s.p.track(track).map_or(vec![], |m| m.effects.clone());
+    let mut only = vec![];
+    if let Some(k) = app.sketch(s) && s.p.track(track).is_ok() && let Ok(x) = k.song.track(track) {
+        for (i, e) in x.effects.iter().enumerate().filter(|(_, e)| !s.p.effects().any(|o| o.id == e.id)) { all.insert(i.min(all.len()), e.clone()); only.push(e.id) }
+    }
+    let there = app.on(s, now.filter(|e| only.contains(e)).unwrap_or(track));
+    let Ok(m) = there.p.track(track) else { return };
+    let owner = Owner { id: m.id, name: m.name.clone(), color: if m.id == MASTER { t.accent } else { col(m.color) }, effects: if only.is_empty() { &m.effects } else { &all }, only: &only, track: Some(m) };
+    let panel = crate::ideas::above(ui, panel, &there);
+    effects(app, ui, panel, &owner, &there);
 }
 
 fn strip(app: &mut App, ui: &mut Ui, r: Rect, m: &Track, s: &Shown) {
@@ -106,7 +124,7 @@ fn strip(app: &mut App, ui: &mut Ui, r: Rect, m: &Track, s: &Shown) {
         app.mute(s, m.id);
     }
     if m.id != MASTER && switch(ui, Rect::from_min_size(pos2(r.center().x + 2.0, y), vec2(22.0, 17.0)), ("s", m.id), "S", m.solo, WARM).clicked() {
-        app.edit(s, "Solo a track", |p| { let x = p.track_mut(m.id)?; x.solo = !x.solo; Ok(()) });
+        app.solo(s, m.id);
     }
 }
 
@@ -133,6 +151,8 @@ pub struct Owner<'a> {
     pub name: String,
     pub color: Color32,
     pub effects: &'a [Effect],
+    /// Those that are only proposed.
+    pub only: &'a [Id],
     pub track: Option<&'a Track>,
 }
 
@@ -162,15 +182,19 @@ pub fn effects(app: &mut App, ui: &mut Ui, r: Rect, m: &Owner, s: &Shown) {
         let q = Rect::from_min_size(pos2(at, chips.top()), vec2(each - 5.0, 24.0));
         at += each;
         let b = button(ui, q, ("fx", e.id), e.kind.name(), if now == Some(e.id) { Kind::On } else { Kind::Plain }, 11.5);
+        if m.only.contains(&e.id) { crate::ideas::dashed(&p, q, GOOD) }
         if !e.enabled { p.hline(q.shrink(6.0).x_range(), q.center().y, Stroke::new(1.2, t.dim)) ; }
         if b.clicked() { *m.chosen(app.view(s)) = Some(e.id) }
-        b.context_menu(|ui| {
+        // Its place among those of the song itself.
+        let i = i - m.effects[..i].iter().filter(|x| m.only.contains(&x.id)).count();
+        let last = i + 1 + m.only.len() >= m.effects.len();
+        if !m.only.contains(&e.id) && (s.idea.is_none() || m.only.is_empty()) { b.context_menu(|ui| {
             if ui.button(if e.enabled { "Switch off" } else { "Switch on" }).clicked() { app.edit(s, "Switch an effect", |p| { let x = p.effect_mut(e.id)?; x.enabled = !x.enabled; Ok(()) }); ui.close(); }
-            for (text, to, ok) in [("Earlier", i.wrapping_sub(1), i > 0), ("Later", i + 1, i + 1 < m.effects.len())] {
+            for (text, to, ok) in [("Earlier", i.wrapping_sub(1), i > 0), ("Later", i + 1, !last)] {
                 if ok && ui.button(text).clicked() { app.edit(s, "Move an effect", |p| { p.chain_mut(m.id)?.swap(i, to); Ok(()) }); ui.close(); }
             }
             if ui.button("Remove").clicked() { remove(app, s, e.id); ui.close(); }
-        });
+        }); }
     }
     let plus = button(ui, Rect::from_min_size(pos2(at, chips.top()), vec2(26.0, 24.0)), "add fx", "+", Kind::Plain, 15.0).on_hover_text("Add an effect");
     let mut add = None;

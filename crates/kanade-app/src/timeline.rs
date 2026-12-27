@@ -12,7 +12,7 @@ use crate::dialogs::Rename;
 use crate::look::*;
 use crate::{comments, mixer, sound};
 
-const HEAD: f32 = 190.0;
+pub const HEAD: f32 = 190.0;
 const RULER: f32 = 50.0;
 
 #[derive(Default)]
@@ -149,7 +149,7 @@ pub fn copy_menu(app: &mut App, ui: &mut Ui, s: &Shown, k: &kanade_core::Track) 
 pub fn copy_track(app: &mut App, s: &Shown, id: Id, parts: bool) -> Option<Id> {
     let new = app.edit(s, "Copy a track", |p| p.copy_track(id, parts))?;
     // The new track is not in `s` yet.
-    let now = app.shown()?;
+    let now = app.shown_with(Some(new))?;
     app.choose(&now, new);
     Some(new)
 }
@@ -284,6 +284,10 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
         let y = y_of(i);
         p.rect_filled(Rect::from_min_max(pos2(lanes.left(), y), pos2(lanes.right(), y + row - 1.0)), 0.0, lift(t.bg, if k.id == track { 9 } else if i % 2 == 0 { 2 } else { 4 }));
     }
+    if let Some(i) = coming.iter().position(|k| k.id == track) {
+        let y = y_of(rows.len() + i);
+        p.rect_filled(Rect::from_min_max(pos2(lanes.left(), y), pos2(lanes.right(), y + row - 1.0)), 0.0, lift(t.bg, 9));
+    }
 
     // --- ruler
     let rp = ui.painter().with_clip_rect(ruler);
@@ -349,6 +353,9 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
     }
 
     if let Some(k) = &idea { propose(app, &p, s, k, &place, scale, &quiet) }
+    // Clips that are only proposed can be looked at, but not moved.
+    let offered: Vec<(Rect, &Clip)> = idea.iter().flat_map(|k| &k.clips).filter(|c| c.1 == crate::ideas::Mark::New).map(|c| (place(&c.0), &c.0)).collect();
+    let offer = |at: Pos2| offered.iter().rev().find(|h| h.0.contains(at)).map(|h| h.1);
 
     let r = ui.interact(lanes, ui.scope_id().with("lanes"), Sense::click_and_drag());
     let hit = |at: Pos2| hits.iter().rev().find(|h| h.0.contains(at)).map(|(r, c)| { let e = 7.0_f32.min(r.width() / 4.0); (c.id, if at.x > r.right() - e { 1 } else if at.x < r.left() + e { -1 } else { 0i8 }) });
@@ -452,6 +459,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
     if let (true, Some(at)) = (r.double_clicked(), here) {
         match hit(at) {
             Some((id, _)) => open_clip(app, s, id),
+            None if offer(at).is_some() => if let Some(c) = offer(at) { app.open_offered(s, c) },
             None => {
                 if let Some(track) = usize::try_from(row_at(at.y)).ok().and_then(|i| rows.get(i)) {
                     let start = (beat_at(at.x) / bar).floor() * bar;
@@ -461,9 +469,11 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
         }
     } else if let (true, Some(at)) = (r.clicked(), here) {
         app.view(s).area = None;
-        let on = hit(at).and_then(|h| s.p.clip(h.0).ok()).map(|c| c.track).or_else(|| usize::try_from(row_at(at.y)).ok().and_then(|i| rows.get(i)).map(|t| t.id));
-        if let Some(k) = on { app.choose(s, k) }
+        let on = hit(at).and_then(|h| s.p.clip(h.0).ok()).map(|c| c.track).or_else(|| usize::try_from(row_at(at.y)).ok().and_then(|i| rows.get(i).copied().or_else(|| coming.get(i - rows.len()))).map(|t| t.id));
+        let new = offer(at).filter(|_| hit(at).is_none());
+        if let Some(k) = new.map(|c| c.track).or(on) { app.choose(s, k) }
         let v = app.view(s);
+        if let Some(q) = new.and_then(|c| c.pattern()) && v.pattern != Some(q) { (v.pattern, v.roll.fitted) = (Some(q), false) }
         match hit(at) {
             Some((id, _)) => {
                 if !keep { v.clips.clear() }
@@ -483,8 +493,13 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
         if let Some(id) = h
             && !chosen.contains(&id) { app.view(s).clips = [id].into() }
         ui.data_mut(|d| d.insert_temp(spot, (h, beat_at(at.x), row_at(at.y))));
+        ui.data_mut(|d| d.insert_temp(spot.with("offered"), offer(at).filter(|_| h.is_none()).map(|c| c.id)));
     }
     r.context_menu(|ui| {
+        if let Some(c) = ui.data(|d| d.get_temp::<Option<Id>>(spot.with("offered"))).flatten().and_then(|i| offered.iter().find(|c| c.1.id == i)) {
+            if ui.button(if c.1.pattern().is_some() { "Open in the piano roll" } else { "Open the recording" }).clicked() { app.open_offered(s, c.1); ui.close(); }
+            return;
+        }
         let (clip, beat, row) = ui.data(|d| d.get_temp::<(Option<Id>, f64, i64)>(spot)).unwrap_or((None, 0.0, 0));
         menu(app, ui, s, clip, beat, usize::try_from(row).ok().and_then(|i| rows.get(i)).map(|t| t.id), snap(ui, beat, scale, bar));
     });
@@ -648,7 +663,7 @@ fn draw_heads(app: &mut App, ui: &mut Ui, heads: Rect, rect: Rect, s: &Shown, to
         let base = if small { pos2(r.right() - 56.0, r.center().y - 9.0) } else { pos2(r.left() + 16.0, r.top() + row * 0.52) };
         if switch(&ui, Rect::from_min_size(base, vec2(22.0, 18.0)), ("m", k.id), "M", mute, if mute != k.mute { WARM } else { t.accent }).on_hover_text(if mute != k.mute { "Muted on trial. Click to disable that change" } else { "Mute" }).clicked() { app.mute(s, k.id) }
         if switch(&ui, Rect::from_min_size(base + vec2(26.0, 0.0), vec2(22.0, 18.0)), ("s", k.id), "S", k.solo, WARM).on_hover_text("Hear this track alone").clicked() {
-            app.edit(s, "Solo a track", |p| { let x = p.track_mut(k.id)?; x.solo = !x.solo; Ok(()) });
+            app.solo(s, k.id);
         }
         if k.frozen { crate::layers::flake(&ui, if small { base - vec2(12.0, -9.0) } else { pos2(name.right() + 11.0, y) }, k.id, s) }
         if !small {
@@ -685,7 +700,10 @@ fn draw_heads(app: &mut App, ui: &mut Ui, heads: Rect, rect: Rect, s: &Shown, to
     for (i, k) in coming.iter().enumerate() {
         let r = Rect::from_min_size(pos2(heads.left(), heads.top() + (rows.len() + i) as f32 * row - top), vec2(HEAD, row - 1.0));
         if !r.intersects(heads) { continue }
-        p.rect_filled(r, 0.0, mix(GOOD, t.panel, 0.9));
+        let (c, here) = (col(k.color), k.id == chosen);
+        let whole = ui.interact(r, ui.scope_id().with(("head", k.id)), Sense::click());
+        p.rect_filled(r, 0.0, mix(GOOD, t.panel, if here { 0.76 } else if whole.hovered() { 0.84 } else { 0.9 }));
+        if here { p.rect_filled(Rect::from_min_size(r.min, vec2(6.0, r.height())), 0.0, c); }
         crate::ideas::dashed(&p, r.shrink(2.0), alpha(GOOD, 150));
         let small = row < 42.0;
         let y = if small { r.center().y } else { r.top() + row * 0.29 };
@@ -693,9 +711,28 @@ fn draw_heads(app: &mut App, ui: &mut Ui, heads: Rect, rect: Rect, s: &Shown, to
         if !small { crate::ideas::tags(&p, pos2(r.right() - 8.0, y), 90.0, &[("New track".into(), GOOD)]); }
         let base = if small { pos2(r.right() - 56.0, r.center().y - 9.0) } else { pos2(r.left() + 16.0, r.top() + row * 0.52) };
         for (n, (text, on, color, about)) in [("M", k.mute, t.accent, "Mute it while you try it"), ("S", k.solo, WARM, "Hear this track alone")].into_iter().enumerate() {
-            if switch(&ui, Rect::from_min_size(base + vec2(26.0 * n as f32, 0.0), vec2(22.0, 18.0)), (text, k.id), text, on, color).on_hover_text(about).clicked()
-                && let Err(e) = app.studio.trial_track(s.id, k.id, n == 1) { app.toast(e.0, true) }
+            if switch(&ui, Rect::from_min_size(base + vec2(26.0 * n as f32, 0.0), vec2(22.0, 18.0)), (text, k.id), text, on, color).on_hover_text(about).clicked() {
+                if n == 1 { app.solo(s, k.id) } else { app.mute(s, k.id) }
+            }
         }
+        let there = app.on(s, k.id);
+        if !small {
+            let mut db = k.gain_db;
+            let level = app.levels.get(&k.id).map_or(0.0, |l| l.now[0].max(l.now[1]));
+            if slider(&ui, ("level", k.id), Rect::from_min_max(base + vec2(54.0, 0.0), pos2(r.right() - 6.0, base.y + 18.0)), &mut db, level, c).changed() {
+                app.drag(&there, &format!("gain {}", k.id), &format!("Set the level of {}", k.name), |p| { p.set_level(k.id, db) });
+            }
+        }
+        if whole.clicked() || whole.secondary_clicked() { app.choose(s, k.id) }
+        if whole.double_clicked() { app.view(s).tab = Some(Tab::Sound) }
+        whole.context_menu(|ui| {
+            if k.instrument().is_some() && ui.button("Open in the piano roll").clicked() { app.view(s).tab = Some(Tab::Roll); ui.close(); }
+            if matches!(k.instrument().map(|i| &**i), Some(kanade_core::Instrument::Patch(_))) && ui.button("Open the sound editor").clicked() { crate::nodes::open(app, &there, k.id); ui.close(); }
+            if ui.button("Effects...").clicked() { app.view(s).tab = Some(Tab::Mixer); ui.close(); }
+            if k.instrument().is_some() { ui.menu_button("Change sound", |ui| sound::choices(app, ui, &there, Some(k.id))); }
+            if ui.button("Rename...").clicked() { app.dialogs.rename = Some(Rename::Track(k.id, k.name.clone())); ui.close(); }
+        });
+        whole.on_hover_text("Only proposed. Click to see its notes and its sound, double-click to change how it sounds");
     }
     let y = heads.top() + (rows.len() + coming.len()) as f32 * row - top;
     let plus = button(&ui, Rect::from_min_size(pos2(heads.left() + 10.0, y + 5.0), vec2(HEAD - 20.0, 24.0)), "add", "+ Track", Kind::Ghost, 12.0);

@@ -42,6 +42,24 @@ impl Hand {
         out.shapes.iter().for_each(|s| look(&s.shape, text, &mut at));
         at
     }
+    /// Every place that bears this text.
+    fn all(&mut self, text: &str) -> Vec<Pos2> {
+        fn look(s: &Shape, text: &str, out: &mut Vec<Pos2>) {
+            match s {
+                Shape::Text(t) if t.galley.text() == text => out.push(t.visual_bounding_rect().center()),
+                Shape::Vec(l) => l.iter().for_each(|s| look(s, text, out)),
+                _ => {}
+            }
+        }
+        self.time += 1.0;
+        let input = RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1440.0, 900.0))), time: Some(self.time), focused: true, ..Default::default() };
+        let app = &mut self.app;
+        let mut out = self.ctx.run_ui(input, |ui| app.frame(ui));
+        out.textures_delta.clear();
+        let mut at = vec![];
+        out.shapes.iter().for_each(|s| look(&s.shape, text, &mut at));
+        at
+    }
     /// Is this text there? What opens takes a few frames to appear.
     fn sees(&mut self, text: &str) -> bool {
         (0..4).any(|_| self.find(text).is_some())
@@ -209,6 +227,84 @@ fn an_extension_asks_first(h: &mut Hand) {
     h.choose("Done");
 }
 
+/// "Drone" is on, but only proposed: it opens like any other track, is heard alone, and changes to it go into its idea.
+fn a_proposed_track_opens(h: &mut Hand) {
+    let was = h.song();
+    let tried = |h: &mut Hand| { let s = h.shown(); h.app.table(&s).song.clone().unwrap() };
+    let id = tried(h).tracks.iter().find(|t| t.name == "Drone").unwrap().id;
+    let chosen = |h: &mut Hand| { let s = h.shown(); h.app.view(&s).track };
+    let before = chosen(h);
+    // Its head, in the song.
+    let name = h.find("Drone").unwrap();
+    assert!(h.app.places[&Page::Playlist].contains(name), "{name:?}");
+    h.rest();
+    h.click(name);
+    h.rest();
+    assert_eq!(chosen(h), id);
+    assert!(h.sees("Only proposed. What you change here changes the idea, and your song stays as it is until you keep it"));
+    // Alone, with the button S, and again with the others.
+    let button = |h: &mut Hand| { let all = h.all("S"); let y = name.y; all.into_iter().filter(|p| h.app.places[&Page::Playlist].contains(*p) && p.y > y).min_by(|a, b| a.y.total_cmp(&b.y)).unwrap() };
+    let at = button(h);
+    h.rest();
+    h.click(at);
+    h.rest();
+    assert!(tried(h).track(id).unwrap().solo && tried(h).tracks.iter().filter(|t| t.solo).count() == 1);
+    h.click(at);
+    h.rest();
+    assert!(!tried(h).track(id).unwrap().solo);
+    // It has no notes yet: some are written, in the idea and nowhere else.
+    h.choose("Write some");
+    h.rest();
+    let notes = |h: &mut Hand| { let p = tried(h); p.clips.iter().filter(|c| c.track == id).map(|c| p.pattern(c.pattern().unwrap()).unwrap().notes.len()).sum::<usize>() };
+    assert_eq!(notes(h), 0);
+    let at = h.on(Page::Roll, 300.0, 220.0);
+    h.click(at);
+    h.rest();
+    assert!(notes(h) == 1 && h.song() == was, "{} notes", notes(h));
+    let s = h.shown();
+    assert!(h.app.table(&s).on == 3 && h.app.table(&s).note.is_empty(), "it stays enabled");
+    // One step back, and forth.
+    h.key(egui::Key::Z, Modifiers::COMMAND);
+    h.rest();
+    assert!(notes(h) == 0 && h.song() == was);
+    h.key(egui::Key::Y, Modifiers::COMMAND);
+    h.rest();
+    assert_eq!(notes(h), 1);
+    // Every other part shows it too.
+    for (page, text) in [(Page::Sound, "Change sound"), (Page::Mixer, "Sends"), (Page::Nodes, "+ Effect")] {
+        let s = h.shown();
+        h.app.view(&s).tab = Some(page);
+        h.rest();
+        assert!(h.sees(text) && chosen(h) == id, "{page:?}");
+    }
+    // An effect is put on it: that belongs to the idea as well, and is heard.
+    let s = h.shown();
+    let there = h.app.on(&s, id);
+    crate::mixer::add_effect(&mut h.app, &there, id, "Reverb", kanade_core::EffectKind::preset("reverb").unwrap());
+    h.rest();
+    assert!(tried(h).track(id).unwrap().effects.len() == 1 && h.song() == was);
+    // While all is off the song is as it was; afterwards one is back where one was.
+    let s = h.shown();
+    h.app.turn_all(&s, false);
+    h.rest();
+    assert!(chosen(h) != id);
+    h.app.turn_all(&s, true);
+    h.rest();
+    assert_eq!(chosen(h), id);
+    // A click on its clip, from another track, brings its notes.
+    h.app.choose(&s, before);
+    h.app.view(&s).tab = Some(Page::Mixer);
+    h.rest();
+    let (left, scale) = { let v = h.app.view(&s); (v.left, v.scale) };
+    let at = pos2(h.app.places[&Page::Playlist].left() + crate::timeline::HEAD + ((1.0 - left) as f32) * scale, name.y + 6.0);
+    h.click(at);
+    h.click(at);
+    h.rest();
+    assert!(chosen(h) == id && h.app.places.contains_key(&Page::Roll) && h.song() == was);
+    h.app.choose(&s, before);
+    h.rest();
+}
+
 /// An assistant offers ideas: their changes are switched on and off in the song, talked about, and kept.
 fn ideas_are_offered(h: &mut Hand) {
     use kanade_core::{Author, Note};
@@ -260,6 +356,7 @@ fn ideas_are_offered(h: &mut Hand) {
     assert_eq!((tags, k.tracks.len(), k.tags.len()), (vec!["Muted", "+2 -1 notes"], 0, 1));
     switch(h, "New track Drone");
     assert!(on(h) == 3 && h.sees("New track"));
+    a_proposed_track_opens(h);
     // Without the track, neither its notes nor its silence make sense.
     switch(h, "Track Lead removed");
     assert!(on(h) == 2 && h.sees("Removed"));
@@ -281,7 +378,7 @@ fn ideas_are_offered(h: &mut Hand) {
     assert!(on(h) == 1 && !h.song().track(track).unwrap().mute);
     // Assistants know what is chosen and what is heard.
     let t = studio.focus_words();
-    assert!(t.contains("Lead") && t.contains("New track Drone (enabled)"), "{t}");
+    assert!(t.contains("Lead") && t.contains("New track Drone (1 note) (enabled)"), "{t}");
     h.rest();
     h.rest();
     // Not convinced: a comment goes out, and everything is as before.

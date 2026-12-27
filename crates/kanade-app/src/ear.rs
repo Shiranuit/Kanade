@@ -30,11 +30,12 @@ pub fn listen(app: &mut App, s: &Shown, track: Id) {
     (e.open, e.track) = (true, Some((s.id, track)));
     if e.busy { return }
     e.busy = true;
-    let (studio, id, trial) = (app.studio.clone(), s.id, Trial { effects: e.effects, ..Default::default() });
+    let song = s.id;
+    let (studio, id, trial) = (app.studio.clone(), s.place(), Trial { effects: e.effects, ..Default::default() });
     app.work("Listening to a sound", move || Ok(studio.try_sound(id, track, &trial)), move |app, r| {
         app.ear.busy = false;
         match r {
-            Ok(l) => app.ear.found = Some(((id, track), l)),
+            Ok(l) => app.ear.found = Some(((song, track), l)),
             Err(e) => app.toast(e.0, true),
         }
     });
@@ -43,7 +44,7 @@ pub fn listen(app: &mut App, s: &Shown, track: Id) {
 /// Plays the note of a recording on the instrument and shows what differs.
 pub fn compare(app: &mut App, s: &Shown, track: Id, file: std::path::PathBuf) {
     app.ear.busy = true;
-    let (studio, id, trial) = (app.studio.clone(), s.id, Trial { effects: app.ear.effects, ..Default::default() });
+    let (studio, id, trial) = (app.studio.clone(), s.place(), Trial { effects: app.ear.effects, ..Default::default() });
     let name = file.file_stem().unwrap_or_default().to_string_lossy().into_owned();
     app.work("Comparing with a recording", move || Ok(studio.beside_recording(id, track, &file, (None, None), &trial)), move |app, r| {
         app.ear.busy = false;
@@ -57,7 +58,7 @@ pub fn compare(app: &mut App, s: &Shown, track: Id, file: std::path::PathBuf) {
 /// Plays notes softly and hard, from low to high.
 pub fn react(app: &mut App, s: &Shown, track: Id) {
     app.ear.busy = true;
-    let (studio, id) = (app.studio.clone(), s.id);
+    let (studio, id) = (app.studio.clone(), s.place());
     app.work("Trying soft and hard notes", move || Ok(studio.reaction(id, track, &[])), move |app, r| {
         app.ear.busy = false;
         match r {
@@ -134,13 +135,13 @@ fn overtones(ui: &mut Ui, b: &Beside) {
 
 fn mend(app: &mut App, s: &Shown, track: Id, m: Mend) {
     app.ear.busy = true;
-    let (studio, id) = (app.studio.clone(), s.id);
+    let (studio, id) = (app.studio.clone(), s.place());
     app.work("Correcting recordings", move || Ok(studio.mend(id, track, m, &Author::User)), move |app, r| {
         app.ear.busy = false;
         match r {
             Ok(l) => {
                 app.ear.corrected = l;
-                if let Some(s) = app.shown() && s.id == id { listen(app, &s, track) }
+                if let Some(s) = app.shown_with(Some(track)) && s.place() == id { listen(app, &s, track) }
             }
             Err(e) => app.toast(e.0, true),
         }
@@ -149,7 +150,9 @@ fn mend(app: &mut App, s: &Shown, track: Id, m: Mend) {
 
 pub fn window(app: &mut App, ctx: &Context, s: &Shown) {
     if !app.ear.open { return }
-    let Some(t) = app.ear.track.filter(|t| t.0 == s.id).and_then(|t| s.p.track(t.1).ok()) else { app.ear.open = false; return };
+    let Some((_, track)) = app.ear.track.filter(|t| t.0 == s.id) else { app.ear.open = false; return };
+    let s = &app.on(s, track);
+    let Some(t) = app.ear.track.and_then(|t| s.p.track(t.1).ok()) else { app.ear.open = false; return };
     let mut open = true;
     Window::new(format!("What {} sounds like", t.name)).id(eframe::egui::Id::unique("ear")).open(&mut open).default_width(480.0).default_pos(ctx.content_rect().center() - vec2(240.0, 220.0)).resizable(false).collapsible(false).show(ctx, |ui| {
         ui.set_width(480.0);
@@ -194,7 +197,7 @@ pub fn window(app: &mut App, ctx: &Context, s: &Shown) {
             if ui.button("Compare...").on_hover_text("Choose a recording of one note of the real instrument, to see what differs and what would help").clicked() {
                 let (id, song) = (t.id, s.id);
                 app.work("Choosing", || crate::files::FileDialog::new().add_filter("Sound", &kanade_studio::mapping::ENDINGS).pick_file().ok_or(kanade_core::Error(String::new())), move |app, f| {
-                    if let Some(s) = app.shown().filter(|s| s.id == song) { compare(app, &s, id, f) }
+                    if let Some(s) = app.shown_with(Some(id)).filter(|s| s.id == song) { compare(app, &s, id, f) }
                 });
             }
             let drums = t.instrument().is_none_or(|i| kanade_studio::sources::is_kit(i));

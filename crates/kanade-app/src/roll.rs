@@ -273,7 +273,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
     }
     // What is on trial: new notes are outlined, and what goes is struck out.
     let idea = app.sketch(s);
-    let ideas = crate::ideas::within(&app.table(s), &s.p, q.id);
+    let ideas = if s.idea.is_some() { vec![] } else { crate::ideas::within(&app.table(s), &s.p, q.id) };
     if let Some(k) = &idea {
         for (track, n) in &others_of(k, s, &q, channel) { if shape(n).intersects(area) { crate::ideas::dashed(&p, shape(n), alpha(s.p.track(*track).or(k.song.track(*track)).map_or(GOOD, |c| col(c.color)), 110)) } }
         // Notes of the same idea that were switched off one by one can come back.
@@ -564,8 +564,13 @@ fn tools(app: &mut App, ui: &mut Ui, rect: Rect, track: Option<Id>, s: &Shown) {
             }
         }
         let name = |t: Id| s.p.track(t).map_or(RichText::new("?"), |t| RichText::new(&t.name).color(mix(col(t.color), Color32::WHITE, 0.35)));
-        ComboBox::from_id_salt("track").selected_text(name(track)).width(130.0).height(360.0).truncate().show_ui(ui, |ui| for t in s.p.rows().filter(|t| t.instrument().is_some()) {
-            if ui.selectable_label(t.id == track, name(t.id)).clicked() { app.choose(s, t.id) }
+        ComboBox::from_id_salt("track").selected_text(name(track)).width(130.0).height(360.0).truncate().show_ui(ui, |ui| {
+            for t in s.p.rows().filter(|t| t.instrument().is_some()) {
+                if ui.selectable_label(t.id == track, name(t.id)).clicked() { app.choose(s, t.id) }
+            }
+            for t in app.sketch(s).iter().flat_map(|k| &k.tracks).filter(|t| t.instrument().is_some()) {
+                if ui.selectable_label(false, RichText::new(format!("{} (proposed)", t.name)).color(GOOD)).clicked() { app.choose(s, t.id) }
+            }
         }).response.on_hover_text("The track whose notes these are");
         let text = now.as_ref().map_or("No notes".into(), |q| q.name.clone());
         let on = |q: Id| s.p.clips.iter().any(|c| c.track == track && c.pattern() == Some(q));
@@ -630,7 +635,8 @@ fn tools(app: &mut App, ui: &mut Ui, rect: Rect, track: Option<Id>, s: &Shown) {
             Popup::menu(&b).close_behavior(PopupCloseBehavior::CloseOnClickOutside).style(egui::style::StyleModifier::default()).width(330.0).show(|ui| slides(app, ui, track, &scope, chosen.is_empty(), s));
         });
         ui.separator();
-        if ui.button("Comment").on_hover_text("Leave a remark on the chosen notes, or on this part, for yourself or your assistant").clicked() {
+        // About ideas one writes in their own panel.
+        if s.idea.is_none() && ui.button("Comment").on_hover_text("Leave a remark on the chosen notes, or on this part, for yourself or your assistant").clicked() {
             let spot = if chosen.is_empty() { Spot { tracks: vec![], pattern: Some(q.id), from: 0.0, to: q.length, keys: None } } else {
                 let (a, b, lo, hi) = chosen.iter().fold((f64::INFINITY, 0f64, 127, 0), |m, n| (m.0.min(n.start), m.1.max(n.end()), m.2.min(n.pitch), m.3.max(n.pitch)));
                 Spot { tracks: vec![], pattern: Some(q.id), from: a, to: b, keys: Some((lo, hi)) }

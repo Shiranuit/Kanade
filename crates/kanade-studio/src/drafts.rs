@@ -27,6 +27,8 @@ pub struct Draft {
     pub about: String,
     /// How the copy was when the user last saw it, but for what came from the song.
     seen: Arc<Project>,
+    /// The user has changed it by hand.
+    by_hand: bool,
     /// The connection that works on this one now. Another session of the same assistant is not drawn into it.
     now: Option<u64>,
 }
@@ -92,7 +94,7 @@ impl Studio {
         let (id, seen) = (made.id, made.project());
         let mut all = lock(&self.drafts);
         all.iter_mut().filter(|d| d.of == song && d.now == Some(at)).for_each(|d| d.now = None);
-        all.push(Draft { id, of: song, by: by.clone(), base: base.clone(), ready: false, text: String::new(), name, about: String::new(), seen, now: Some(at) });
+        all.push(Draft { id, of: song, by: by.clone(), base: base.clone(), ready: false, text: String::new(), name, about: String::new(), seen, by_hand: false, now: Some(at) });
         id
     }
     /// Begins an idea of this name, or goes back to it: what the assistant does from now on belongs to it. A new one can
@@ -159,13 +161,25 @@ impl Studio {
             Some(Proposal { id, by: d.by.clone(), ready: d.ready, text: d.text.clone(), name: d.name.clone(), about: d.about.clone(), changes: differences(&d.base, &p), song: p })
         }).collect()
     }
-    /// Those that their assistant has changed since the user last saw them, as they were then.
-    pub(crate) fn reworked(&self, song: SongId) -> Vec<(SongId, Arc<Project>)> {
-        lock(&self.drafts).iter_mut().filter(|d| d.of == song).filter_map(|d| {
-            let now = self.workspace.song(d.id).ok()?.project();
+    /// Those that their assistant has changed since the user last saw them, as they were then. And whether the user has
+    /// changed any by hand since.
+    pub(crate) fn reworked(&self, song: SongId) -> (Vec<(SongId, Arc<Project>)>, bool) {
+        let mut own = false;
+        let l = lock(&self.drafts).iter_mut().filter(|d| d.of == song).filter_map(|d| {
+            let it = self.workspace.song(d.id).ok()?;
+            let (now, mine) = { let g = it.lock(); let (steps, at) = g.history(); (g.project().clone(), at > 0 && steps[at].author == Author::User) };
             if Arc::ptr_eq(&now, &d.seen) { return None }
-            Some((d.id, std::mem::replace(&mut d.seen, now)))
-        }).collect()
+            let was = std::mem::replace(&mut d.seen, now);
+            if mine { (d.by_hand, own) = (true, true); return None }
+            Some((d.id, was))
+        }).collect();
+        (l, own)
+    }
+    pub(crate) fn seen_now(&self, draft: SongId) {
+        if let (Some(d), Ok(it)) = (lock(&self.drafts).iter_mut().find(|d| d.id == draft), self.workspace.song(draft)) { d.seen = it.project() }
+    }
+    pub(crate) fn changed_by_hand(&self, draft: SongId) -> bool {
+        lock(&self.drafts).iter().any(|d| d.id == draft && d.by_hand)
     }
     /// How many proposals wait for the user, for all songs.
     pub fn offers(&self) -> usize {

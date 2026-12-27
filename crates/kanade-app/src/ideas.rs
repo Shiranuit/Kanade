@@ -46,6 +46,8 @@ pub struct Sketch {
     pub notes: HashMap<Id, (Vec<Note>, Vec<Note>)>,
     /// What is different about a track, in a word or two.
     pub tags: HashMap<Id, Vec<(String, Color32)>>,
+    /// Every note as it is heard, once somebody asks.
+    heard: std::sync::OnceLock<Arc<Vec<(Id, Note)>>>,
 }
 
 impl Sketch {
@@ -70,7 +72,10 @@ impl Sketch {
         }
         // What falls silent or goes matters most, and stands where there is always room.
         tags.values_mut().for_each(|l| l.sort_by_key(|t| ![WARM, BAD].contains(&t.1)));
-        Self { song: new.clone(), tracks: new.rows().filter(|t| old.track(t.id).is_err()).cloned().collect(), clips, notes, tags }
+        Self { song: new.clone(), tracks: new.rows().filter(|t| old.track(t.id).is_err()).cloned().collect(), clips, notes, tags, heard: Default::default() }
+    }
+    pub fn heard(&self) -> Arc<Vec<(Id, Note)>> {
+        self.heard.get_or_init(|| Arc::new(kanade_core::midi::song_notes(&self.song))).clone()
     }
 }
 
@@ -138,6 +143,8 @@ impl App {
     }
     /// How the song looks with what is on, if anything is.
     pub fn sketch(&mut self, s: &Shown) -> Option<Arc<Sketch>> {
+        // This is the song with all of it already.
+        if s.idea.is_some() { return None }
         let t = self.table(s);
         let song = t.song.as_ref()?;
         if let Some((p, k)) = &self.ideas.sketch && Arc::ptr_eq(p, &s.p) && Arc::ptr_eq(&k.song, song) { return Some(k.clone()) }
@@ -169,15 +176,57 @@ impl App {
     /// Mutes a track, or lets it be heard. One that is only muted on trial loses that change.
     pub fn mute(&mut self, s: &Shown, track: Id) {
         let t = self.table(s);
+        if self.only_proposed(s, track) { return self.listen_only(s, track, false) }
         let own = t.offers.iter().find_map(|o| o.idea.changes.iter().zip(&o.lit).find(|(c, l)| **l == Lit::On && c.part == Part::Side(track, Side::Mute)).map(|(c, _)| (o.idea.id, c.part.clone())));
         match own {
             Some((idea, part)) => self.turn(s, idea, &[part], false),
             None => { self.edit(s, "Mute a track", |p| { let x = p.track_mut(track)?; x.mute = !x.mute; Ok(()) }); }
         }
     }
+    /// Hears a track alone, or all of them again.
+    pub fn solo(&mut self, s: &Shown, track: Id) {
+        if self.only_proposed(s, track) { return self.listen_only(s, track, true) }
+        self.edit(s, "Solo a track", |p| { let x = p.track_mut(track)?; x.solo = !x.solo; Ok(()) });
+    }
+    /// Is this track not in the song itself?
+    fn only_proposed(&self, s: &Shown, track: Id) -> bool {
+        self.studio.song(s.id).is_ok_and(|x| x.project().track(track).is_err())
+    }
+    fn listen_only(&mut self, s: &Shown, track: Id, solo: bool) {
+        if let Err(e) = self.studio.trial_track(s.id, track, solo) { self.toast(e.0, true) }
+    }
+    /// Goes to a proposed clip: its notes, or the recording.
+    pub fn open_offered(&mut self, s: &Shown, c: &Clip) {
+        self.choose(s, c.track);
+        let v = self.view(s);
+        v.clips.clear();
+        match c.pattern() {
+            Some(q) => (v.pattern, v.tab, v.roll.fitted) = (Some(q), Some(Tab::Roll), false),
+            None => (v.piece, v.tab) = (Some(c.id), Some(Tab::Sound)),
+        }
+    }
+    /// The song as the sound editor sees it.
+    pub fn in_nodes(&mut self, s: &Shown) -> Shown {
+        let (track, effect) = (self.view(s).track, self.nodes.effect);
+        let there = self.on(s, track);
+        // An effect of another track is let go there.
+        match effect { Some(e) if there.idea.is_none() && self.sketch(s).is_some_and(|k| k.song.track(track).is_ok_and(|t| t.effects.iter().any(|x| x.id == e))) => self.on(s, e), _ => there }
+    }
     fn comments(&self, s: &Shown, t: &Table) -> Vec<(Option<SongId>, String)> {
         t.offers.iter().map(|o| Some(o.idea.id)).chain([None]).filter_map(|i| Some((i, self.ideas.drafts.get(&(s.id, i))?.trim().to_owned()))).filter(|c| !c.1.is_empty()).collect()
     }
+}
+
+/// Says, above what is only proposed, where changes to it go. Gives the room that is left.
+pub fn above(ui: &Ui, r: Rect, s: &Shown) -> Rect {
+    if s.idea.is_none() { return r }
+    let (line, rest) = r.split_top_bottom_at_y(r.top() + 22.0);
+    let p = ui.painter();
+    p.rect_filled(line, 0.0, mix(GOOD, th().bg, 0.84));
+    dot(p, line.left_center() + vec2(16.0, 0.0), 3.5, GOOD);
+    let text = if line.width() > 620.0 { "Only proposed. What you change here changes the idea, and your song stays as it is until you keep it" } else { "Only proposed. Changes go into the idea" };
+    label(p, text, line.left_center() + vec2(28.0, 0.0), Align2::LEFT_CENTER, 11.5, false, th().text, line.width() - 36.0);
+    rest
 }
 
 /// The line over the song: whether it is heard as it is, and the way back and forth.
@@ -220,7 +269,7 @@ fn row(ui: &mut Ui, id: impl AsIdSalt, text: &str, lit: Lit, c: Color32) -> (boo
 }
 
 fn place(app: &mut App, s: &Shown, c: &Change) {
-    let there: Vec<Id> = c.track.into_iter().filter(|t| s.p.track(*t).is_ok()).collect();
+    let there: Vec<Id> = c.track.into_iter().filter(|t| app.on(s, *t).p.track(*t).is_ok()).collect();
     match c.beats {
         Some((from, to)) => crate::comments::go(app, s, &Spot { tracks: there, pattern: None, from, to, keys: None }),
         None => if let Some(t) = there.first() { app.choose(s, *t); app.view(s).tab = Some(Tab::Playlist) },

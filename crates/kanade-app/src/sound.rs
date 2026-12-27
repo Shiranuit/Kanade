@@ -96,7 +96,7 @@ pub fn choices(app: &mut App, ui: &mut Ui, s: &Shown, onto: Option<Id>) {
     ui.menu_button("Plugins", |ui| plugins(app, ui, s, onto));
     if ui.button("SoundFont...").on_hover_text("A file (.sf2) with many real instruments").clicked() { ask_font(app, onto) }
     if ui.button("Folder of recorded notes...").on_hover_text("Files with notes in their names, such as Koto_D4.wav").clicked() {
-        app.work("Choosing", || FileDialog::new().pick_folder().ok_or(kanade_core::Error(String::new())), move |app, f| if let Some(s) = app.shown() {
+        app.work("Choosing", || FileDialog::new().pick_folder().ok_or(kanade_core::Error(String::new())), move |app, f| if let Some(s) = app.shown_with(onto) {
             match recorded(&f) { Ok((name, i)) => give(app, &s, &name, i, onto), Err(e) => app.toast(e.0, true) }
         });
     }
@@ -118,14 +118,14 @@ pub fn plugins(app: &mut App, ui: &mut Ui, s: &Shown, onto: Option<Id>) {
     });
 }
 pub fn ask_font(app: &mut App, onto: Option<Id>) {
-    app.work("Choosing", || FileDialog::new().add_filter("SoundFont", &["sf2"]).pick_file().ok_or(kanade_core::Error(String::new())), move |app, f| if let Some(s) = app.shown() {
+    app.work("Choosing", || FileDialog::new().add_filter("SoundFont", &["sf2"]).pick_file().ok_or(kanade_core::Error(String::new())), move |app, f| if let Some(s) = app.shown_with(onto) {
         app.browser.read_font(&f);
         let name = f.file_stem().unwrap_or_default().to_string_lossy().into_owned();
         give(app, &s, &name, Instrument::SoundFont { path: f, bank: 0, program: 0 }, onto)
     });
 }
 pub fn ask_drums(app: &mut App, onto: Option<Id>) {
-    app.work("Choosing", || FileDialog::new().add_filter("Sound", &mapping::ENDINGS).pick_files().ok_or(kanade_core::Error(String::new())), move |app, f| if let Some(s) = app.shown() {
+    app.work("Choosing", || FileDialog::new().add_filter("Sound", &mapping::ENDINGS).pick_files().ok_or(kanade_core::Error(String::new())), move |app, f| if let Some(s) = app.shown_with(onto) {
         give(app, &s, "Drums", Instrument::Sampler { zones: mapping::drums(&f, 36), envelope: Envelope::default() }, onto)
     });
 }
@@ -280,7 +280,7 @@ fn recordings(app: &mut App, ui: &mut Ui, r: Rect, track: &Track, s: &Shown) {
     let last = cell(4.0);
     if last.left() + 100.0 < g.right()
         && switch(ui, Rect::from_min_size(last.min + vec2(4.0, 28.0), vec2(96.0, 24.0)), ("reverse", c.id), "Backwards", *reverse, color).on_hover_text("Play it from its end to its beginning").clicked() { timeline::turn(app, s, &[c.id]) }
-    let owner = mixer::Owner { id: c.id, name: "This piece".into(), color, effects: c.effects(), track: None };
+    let owner = mixer::Owner { id: c.id, name: "This piece".into(), color, effects: c.effects(), only: &[], track: None };
     mixer::effects(app, ui, b, &owner, s);
 }
 

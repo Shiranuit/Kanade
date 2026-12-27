@@ -54,6 +54,8 @@ pub struct View {
     pub pattern: Option<Id>,
     /// The chosen track. Every part of the window shows this one.
     pub track: Id,
+    /// A track that went, with its pattern, and the one shown in its place: when it comes back, it is chosen again.
+    lost: Option<(Id, Option<Id>, Id)>,
     /// `None` shows the sends of the chosen track.
     pub effect: Option<Id>,
     /// The chosen recording, and which of its own effects is shown.
@@ -81,7 +83,7 @@ pub struct View {
 impl View {
     fn new(p: &Project) -> Self {
         let first = p.rows().next();
-        Self { left: 0.0, scale: 12.0, top: 0.0, row: 64.0, clips: BTreeSet::new(), pattern: None, track: first.map_or(MASTER, |t| t.id), effect: first.and_then(|t| t.effects.first()).map(|e| e.id), piece: None, piece_effect: None, area: None, under: None, strips_left: 0.0, draft: None, thread: None, answer: String::new(), find_thread: false, all_threads: false, heard: heard(p), tab: None, roll: Default::default(), fitted: false }
+        Self { left: 0.0, scale: 12.0, top: 0.0, row: 64.0, clips: BTreeSet::new(), pattern: None, track: first.map_or(MASTER, |t| t.id), lost: None, effect: first.and_then(|t| t.effects.first()).map(|e| e.id), piece: None, piece_effect: None, area: None, under: None, strips_left: 0.0, draft: None, thread: None, answer: String::new(), find_thread: false, all_threads: false, heard: heard(p), tab: None, roll: Default::default(), fitted: false }
     }
 }
 
@@ -101,6 +103,15 @@ pub struct Shown {
     pub chords: Arc<Vec<ChordSpan>>,
     /// Every note as it is heard, with its track.
     pub notes: Arc<Vec<(Id, Note)>>,
+    /// Set when `p` is the song as it is on trial: changes go into this idea, and `song` is that idea.
+    pub idea: Option<SongId>,
+}
+
+impl Shown {
+    /// The song to ask about what is seen here.
+    pub fn place(&self) -> SongId {
+        self.idea.unwrap_or(self.id)
+    }
 }
 
 /// What can be dragged from one part of the window to another.
@@ -365,16 +376,30 @@ impl App {
 
     /// Chooses a track, and something on it to work with.
     pub fn choose(&mut self, s: &Shown, track: Id) {
+        let there = self.on(s, track);
         let v = self.view(s);
+        v.lost = None;
         if v.track == track { return }
         (v.track, v.roll.fitted) = (track, false);
-        v.effect = s.p.track(track).ok().and_then(|t| t.effects.first()).map(|e| e.id);
+        v.effect = there.p.track(track).ok().and_then(|t| t.effects.first()).map(|e| e.id);
         self.settle(s);
     }
     /// What was chosen may be gone, or belong to another track.
     fn settle(&mut self, s: &Shown) {
+        let song = s;
+        if let Some((track, pattern, instead)) = self.view(s).lost {
+            let back = self.on(s, track).p.track(track).is_ok();
+            let v = self.view(s);
+            if back && v.track == instead { (v.track, v.pattern, v.roll.fitted) = (track, pattern, false) }
+            if back || v.track != instead { v.lost = None }
+        }
+        let s = &self.wide(s);
         let v = self.view(s);
-        if s.p.track(v.track).is_err() { v.track = s.p.rows().next().map_or(MASTER, |t| t.id) }
+        if s.p.track(v.track).is_err() {
+            let instead = s.p.rows().next().map_or(MASTER, |t| t.id);
+            v.lost = Some((v.track, v.pattern, instead));
+            v.track = instead;
+        }
         let on: Vec<_> = { let mut l: Vec<_> = s.p.clips.iter().filter(|c| c.track == v.track).collect(); l.sort_by(|a, b| a.start.total_cmp(&b.start)); l };
         let track = s.p.track(v.track).ok();
         let gone = v.pattern.is_none_or(|q| s.p.pattern(q).is_err());
@@ -390,9 +415,9 @@ impl App {
         if v.piece.is_some_and(|c| s.p.clip(c).is_err()) { v.piece = None }
         if v.thread.is_some_and(|c| s.p.comment(c).is_err()) { v.thread = None }
         v.clips.retain(|c| s.p.clip(*c).is_ok());
-        let now = heard(&s.p);
+        let now = heard(&song.p);
         let new = now > std::mem::replace(&mut v.heard, now);
-        if new && let Some(r) = s.p.comments.iter().flat_map(|c| &c.thread).filter(|r| r.agent.is_some()).max_by_key(|r| r.at) {
+        if new && let Some(r) = song.p.comments.iter().flat_map(|c| &c.thread).filter(|r| r.agent.is_some()).max_by_key(|r| r.at) {
             let text: String = r.text.chars().take(120).collect();
             self.toast(format!("{} answered: {text}", r.agent.as_deref().unwrap_or("Assistant")), false);
         }
@@ -404,16 +429,40 @@ impl App {
         Some(v.track).filter(|t| plays(*t)).or_else(|| s.p.clips.iter().find(|c| c.pattern().is_some() && c.pattern() == v.pattern).map(|c| c.track)).or_else(|| s.p.rows().map(|t| t.id).find(|t| plays(*t)))
     }
 
+    /// The song as something can be seen in it. A track, a pattern or an effect that is only proposed is seen in the song
+    /// on trial, and changes to it go into the idea it comes from.
+    pub fn on(&mut self, s: &Shown, id: Id) -> Shown {
+        let has = |p: &Project| p.track(id).is_ok() || p.pattern(id).is_ok() || p.effects().any(|e| e.id == id);
+        if s.idea.is_some() || has(&s.p) { return s.clone() }
+        let Some(k) = self.sketch(s).filter(|k| has(&k.song)) else { return s.clone() };
+        let Some(idea) = self.table(s).home(&s.p, id) else { return s.clone() };
+        let Ok(song) = self.studio.song(idea) else { return s.clone() };
+        Shown { song, p: k.song.clone(), notes: k.heard(), idea: Some(idea), ..s.clone() }
+    }
+    /// The same for what is chosen: the track, or the pattern in the piano roll.
+    pub fn wide(&mut self, s: &Shown) -> Shown {
+        let v = self.view(s);
+        let (track, pattern) = (v.track, v.pattern);
+        let there = self.on(s, track);
+        match pattern { Some(q) if there.idea.is_none() => self.on(s, q), _ => there }
+    }
+    /// The shown song, as something can be seen in it.
+    pub fn shown_with(&mut self, id: Option<Id>) -> Option<Shown> {
+        let s = self.shown()?;
+        Some(match id { Some(i) => self.on(&s, i), None => s })
+    }
+
     /// Changes the shown song as one step.
     pub fn edit<T>(&mut self, s: &Shown, label: &str, change: impl FnOnce(&mut Project) -> Result<T>) -> Option<T> {
-        let r = s.song.lock().edit(Author::User, label, change);
+        let r = match s.idea { Some(i) => self.studio.edit_idea(s.id, i, None, label, change), None => s.song.lock().edit(Author::User, label, change) };
         r.map_err(|e| self.toast(e.0, true)).ok()
     }
 
     /// Changes the shown song while something is being dragged: all of it is one step.
     pub fn drag<T>(&mut self, s: &Shown, gesture: &str, label: &str, change: impl FnOnce(&mut Project) -> Result<T>) -> Option<T> {
-        self.gesture = Some((s.id, Instant::now()));
-        let r = s.song.lock().drag(Author::User, &format!("{gesture} {}", self.presses), label, change);
+        self.gesture = Some((s.place(), Instant::now()));
+        let gesture = format!("{gesture} {}", self.presses);
+        let r = match s.idea { Some(i) => self.studio.edit_idea(s.id, i, Some(&gesture), label, change), None => s.song.lock().drag(Author::User, &gesture, label, change) };
         r.map_err(|e| self.toast(e.0, true)).ok()
     }
 
@@ -449,7 +498,9 @@ impl App {
             self.now = Some(w.song);
             let Some(s) = self.shown() else { return };
             use kanade_studio::tools::Panel;
-            let on = w.track.or_else(|| s.p.clips.iter().find(|c| w.pattern.is_some() && c.pattern() == w.pattern).map(|c| c.track));
+            // Something that is only proposed is found on trial.
+            let there = [w.track, w.pattern, w.effect].into_iter().flatten().map(|i| self.on(&s, i)).find(|x| x.idea.is_some()).unwrap_or(s.clone());
+            let on = w.track.or_else(|| there.p.clips.iter().find(|c| w.pattern.is_some() && c.pattern() == w.pattern).map(|c| c.track));
             if let Some(t) = on { self.choose(&s, t) }
             if let Some(c) = w.comment { comments::open(self, &s, c) }
             if let Some(r) = &w.hear {
@@ -458,7 +509,7 @@ impl App {
                 self.taste(r);
             }
             if let Some(e) = w.effect {
-                if let Some(t) = s.p.tracks.iter().find(|t| t.effects.iter().any(|x| x.id == e)) { self.choose(&s, t.id) }
+                if let Some(t) = there.p.tracks.iter().find(|t| t.effects.iter().any(|x| x.id == e)) { self.choose(&s, t.id) }
                 self.view(&s).effect = Some(e);
                 self.nodes.effect = Some(e);
             } else if w.track.is_some() { self.nodes.effect = None }
@@ -629,7 +680,7 @@ impl App {
                 (c, n)
             }
         };
-        Some(Shown { id, status: live.status(), clock: p.clock(), song, p, live, chords, notes })
+        Some(Shown { id, status: live.status(), clock: p.clock(), song, p, live, chords, notes, idea: None })
     }
 
     /// Plays a recording once, beside the song.
@@ -707,12 +758,13 @@ impl App {
         if tab.is_some() { self.view(s).tab = tab }
         match self.focus {
             Focus::Timeline => timeline::keys(self, s),
-            Focus::Roll => roll::keys(self, s),
-            Focus::Nodes => crate::nodes::keys(self, s),
+            Focus::Roll => { let s = self.wide(s); roll::keys(self, &s) }
+            Focus::Nodes => { let s = self.in_nodes(s); crate::nodes::keys(self, &s) }
         }
     }
 
     pub fn play_or_stop(&mut self, s: &Shown) {
+        let s = &self.wide(s);
         let open = self.places.contains_key(&Tab::Roll);
         let pattern = self.view(s).pattern.filter(|q| open && s.p.pattern(*q).is_ok());
         // Space plays what one is working on.
@@ -723,11 +775,18 @@ impl App {
             _ => s.live.play(None),
         }
     }
+    /// What the user did last to the idea that is looked at comes first.
+    fn undone_there(&mut self, s: &Shown, back: bool) -> Option<String> {
+        let idea = self.wide(s).idea?;
+        self.studio.undo_idea(s.id, idea, back)
+    }
     pub fn undo(&mut self, s: &Shown) {
+        if let Some(l) = self.undone_there(s, true) { return self.toast(format!("Undone in the idea: {l}"), false) }
         let done = s.song.lock().undo();
         if let Some(l) = done { self.toast(format!("Undone: {l}"), false) }
     }
     pub fn redo(&mut self, s: &Shown) {
+        if let Some(l) = self.undone_there(s, false) { return self.toast(format!("Redone in the idea: {l}"), false) }
         let done = s.song.lock().redo();
         if let Some(l) = done { self.toast(format!("Redone: {l}"), false) }
     }
@@ -1260,6 +1319,7 @@ impl App {
             }
             self.keys(s);
             self.read_levels(s);
+            self.studio.collect_trial(s.id);
             self.ideas_come_and_go(s);
         }
         let title = s.as_ref().map_or("Kanade".into(), |s| format!("{} - Kanade", s.p.name));

@@ -448,6 +448,8 @@ pub enum ProposalDo {
     /// Without an idea, `disable` switches everything off, and `enable` the same on again. Use it only when they ask you to.
     Enable,
     Disable,
+    /// Let the user hear the proposed track `track` alone while it is enabled, or all of them again.
+    Solo,
     /// Only the user can do these. `send`: not convinced yet, everything stays, `text` and `comments` say what is missing.
     Send,
     /// What is enabled goes into the song, the rest is dismissed.
@@ -466,6 +468,7 @@ pub struct ProposalArgs {
     pub from: Option<String>,
     /// Its number, instead of its name.
     pub proposal: Option<SongId>,
+    pub track: Option<Which>,
     /// Numbers of single changes, from the list. All without it.
     pub changes: Option<Vec<usize>>,
     /// Of one changed pattern, only the notes that begin between these beats.
@@ -3125,6 +3128,13 @@ impl Server {
                     let t = s.table(a.song);
                     if t.on == 0 { "The user hears the song as it is".into() } else { format!("The user hears the song with these on trial\n{}", t.words()) }
                 }
+                ProposalDo::Solo => {
+                    let p = s.as_heard(a.song)?;
+                    let id = track(&p, a.track.as_ref().ok_or_else(|| Error("Give `track`".into()))?)?;
+                    if s.song(a.song)?.project().track(id).is_ok() { return fail("This track is in the song itself. Use `track_change` with `solo`") }
+                    s.trial_track(a.song, id, true)?;
+                    if s.table(a.song).solo.contains(&id) { "The user hears this track alone. The same again ends it".into() } else { "The user hears all tracks again".into() }
+                }
                 ProposalDo::Send => { decides("send comments")?; let t = s.table(a.song); s.send_comments(a.song, &comments(&t)?)?; "Sent. All ideas are still there".into() }
                 ProposalDo::Keep => { decides("decide")?; let t = s.table(a.song); s.keep_changes(a.song, &comments(&t)?)?; format!("{} changes are in the song now", t.on) }
             }.into())
@@ -3531,7 +3541,7 @@ impl Server {
                 return fail("A recording is running. End it with `record` first");
             }
             if let Some(notes) = &a.notes {
-                let p = s.song(a.song)?.project();
+                let p = s.as_heard(a.song)?;
                 let c = player(&p, a.track.as_ref().ok_or_else(|| Error("Give `track`".into()))?)?;
                 let keys = notes.iter().map(|n| theory::parse_note(n)).collect::<Result<Vec<_>>>()?;
                 l.ready();
@@ -3541,7 +3551,7 @@ impl Server {
                 return Ok("Played".into());
             }
             if let (Action::Play, Some(q)) = (&a.action, &a.pattern) {
-                let p = s.song(a.song)?.project();
+                let p = s.as_heard(a.song)?;
                 let q = pattern(&p, q)?;
                 let on = a.track.as_ref().map(|w| player(&p, w)).transpose()?;
                 l.ready();
@@ -3713,7 +3723,8 @@ impl Server {
     #[tool(description = "Bring something into view in Kanade's window, to show the user what you mean")]
     async fn show(&self, Parameters(a): Parameters<Show>, call: Call) -> Out {
         self.run(call, move |s, _| {
-            let p = s.song(a.song)?.project();
+            // What is only on trial can be shown too.
+            let p = s.as_heard(a.song)?;
             let v = View {
                 song: a.song,
                 panel: a.panel,

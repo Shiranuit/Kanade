@@ -96,7 +96,52 @@ fn ideas_to_choose_from() {
     let new = tried().tracks.iter().find(|t| t.name == "Drone").unwrap().id;
     studio.trial_track(id, new, true).unwrap();
     assert!(tried().track(new).unwrap().solo && main.project() == was);
+    a.ok("show", json!({"song": s, "track": "Drone", "panel": "piano_roll"}));
+    assert_eq!(studio.view.lock().unwrap().take().unwrap().track, Some(new), "what is on trial can be shown");
+    assert!(a.ok("proposal", json!({"song": s, "action": "solo", "track": "Drone"})).contains("all tracks again") && !tried().track(new).unwrap().solo);
+    assert!(a.ok("proposal", json!({"song": s, "action": "solo", "track": "Drone"})).contains("alone") && a.no("proposal", json!({"song": s, "action": "solo", "track": "Lead"})).contains("track_change"));
+    // Measured on what comes out: the drone sounds, and the lead does not.
+    let l = studio.live(id).unwrap();
+    if let Some(shared) = { l.ready(); l.shared() } {
+        let loud = |track| { let s = l.status(); s.meters.iter().find(|m| m.0 == track).map_or(0.0, |m| shared.take_peak(m.1).into_iter().fold(0.0, f32::max)) };
+        let hear = || {
+            l.play(Some(0.0));
+            std::thread::sleep(Duration::from_millis(400));
+            for t in &tried().tracks { loud(t.id); }
+            std::thread::sleep(Duration::from_millis(400));
+            let r = (loud(new), loud(kanade_core::MASTER), loud(main.project().tracks[1].id));
+            l.stop();
+            r
+        };
+        let (drone, master, lead) = hear();
+        assert!(drone > 0.001 && master > 0.001 && lead < 1e-5, "alone: {drone} {master} {lead}");
+        studio.trial_track(id, new, true).unwrap();
+        l.ready();
+        let (drone, _, lead) = hear();
+        assert!(drone > 0.001 && lead > 0.001, "together: {drone} {lead}");
+        studio.trial_track(id, new, true).unwrap();
+        println!("measured");
+    }
     studio.trial_track(id, new, true).unwrap();
+
+    // The user changes the proposed track by hand: the idea changes and stays on, and the song knows nothing of it.
+    let low = drone.idea.id;
+    let level = || tried().track(new).unwrap().gain_db;
+    let t = now();
+    assert!(t.home(&was, new) == Some(low) && t.home(&was, was.tracks[1].id).is_none());
+    for x in [-3.0, -5.0] { studio.edit_idea(id, low, Some("level"), "Level", |p| { p.track_mut(new)?.gain_db = x; Ok(()) }).unwrap(); }
+    assert!(level() == -5.0 && now().on == 1 && now().note.is_empty() && main.project() == was);
+    let fresh = studio.edit_idea(id, low, None, "Copy a track", |p| p.copy_track(new, true)).unwrap();
+    let o = find("Low drone");
+    assert!(o.lit.iter().all(|l| *l == Lit::On) && tried().track(fresh).is_ok() && tried().clips.iter().any(|c| c.track == fresh), "what is added is on as well: {:?}", o.idea.changes.iter().map(|c| &c.text).zip(&o.lit).collect::<Vec<_>>());
+    assert_eq!(studio.undo_idea(id, low, true).as_deref(), Some("Copy a track"));
+    assert_eq!(studio.undo_idea(id, low, true).as_deref(), Some("Level"));
+    assert!(level() == 0.0 && now().on == 1 && studio.undo_idea(id, low, true).is_none(), "what she did stays");
+    assert_eq!(studio.undo_idea(id, low, false).as_deref(), Some("Level"));
+    assert_eq!(level(), -5.0);
+    // Back, so that the rest finds what she made.
+    studio.undo_idea(id, low, true).unwrap();
+    assert!(studio.undo_idea(id, low, true).is_none() && main.project() == was);
 
     // Single notes of an idea: only the last one, and what it replaces.
     let high = find("Higher end").idea;
@@ -120,7 +165,7 @@ fn ideas_to_choose_from() {
     until("it is shown that she waits", || studio.together.waiting() == [(Author::Agent("Ada".into()), id)]);
     studio.send_comments(id, &[(Some(drone.idea.id), "but softer".into()), (None, "more life. ".into()), (None, " ".into())]).unwrap();
     let t = t.join().unwrap();
-    assert!(t.contains("not convinced") && t.contains("About \"Low drone\" they say: \"but softer\"") && t.contains("They say: \"more life\"") && t.contains("`from`"), "{t}");
+    assert!(t.contains("not convinced") && t.contains("They changed \"Low drone\" by hand") && t.contains("About \"Low drone\" they say: \"but softer\"") && t.contains("They say: \"more life\"") && t.contains("`from`"), "{t}");
     until("she knows", || studio.asked(id) == [(Author::Agent("Ada".into()), true)]);
     until("she no longer waits", || studio.together.waiting().is_empty());
     assert!(a.ok("wait_for_user", json!({"song": s, "seconds": 0.2})).contains("not answered yet"));

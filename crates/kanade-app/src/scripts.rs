@@ -211,6 +211,7 @@ pub fn write(app: &mut App, owner: Id, x: &Patch) {
 
 pub fn window(app: &mut App, ctx: &Context, s: &Shown) {
     let Some((owner, mut text, mut wrong)) = app.scripts.patch.take() else { return };
+    let s = &app.on(s, owner);
     let effect = s.p.effects().any(|e| e.id == owner);
     if !effect && s.p.track(owner).is_err() { return }
     let (mut open, mut done) = (true, false);
