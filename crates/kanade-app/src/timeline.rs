@@ -233,9 +233,12 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
     let lanes = Rect::from_min_max(pos2(ruler.left(), ruler.bottom()), rect.max);
     let heads = Rect::from_min_max(pos2(rect.left(), ruler.bottom()), pos2(ruler.left(), rect.bottom()));
     let rows: Vec<&Track> = s.p.rows().collect();
-    let all = rows.len() as f32;
+    // What an assistant proposes: tracks that are not there yet stand below the others.
+    let idea = app.sketch(s);
+    let coming: &[Track] = idea.as_ref().map_or(&[], |k| &k.tracks);
+    let all = (rows.len() + coming.len()) as f32;
 
-    let end = s.p.end().max(bar * 16.0);
+    let end = s.p.end().max(idea.as_ref().map_or(0.0, |k| k.song.end())).max(bar * 16.0);
     let v = app.view(s);
     if !v.fitted {
         v.fitted = true;
@@ -266,7 +269,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
     let y_of = |i: usize| lanes.top() + i as f32 * row - top;
     let row_at = |y: f32| ((y - lanes.top() + top) / row).floor() as i64;
     let place = |c: &Clip| {
-        let i = rows.iter().position(|t| t.id == c.track).unwrap_or(0);
+        let i = rows.iter().position(|t| t.id == c.track).or_else(|| Some(rows.len() + coming.iter().position(|t| t.id == c.track)?)).unwrap_or(0);
         Rect::from_min_max(pos2(x_of(c.start) + 0.5, y_of(i) + 3.0), pos2(x_of(c.end()) - 0.5, y_of(i) + row - 5.0))
     };
 
@@ -287,7 +290,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
         p.rect_filled(Rect::from_x_y_ranges(x_of(a)..=x_of(b), lanes.y_range()), 0.0, alpha(t.accent, 9));
     }
     lines(&rp, ruler, Rect::from_min_max(pos2(lanes.left(), ruler.bottom() - 5.0), ruler.max), left, scale, bar);
-    lines(&p, Rect::from_min_size(pos2(lanes.left(), -100.0), vec2(1.0, 1.0)), Rect::from_min_max(lanes.min, pos2(lanes.right(), (y_of(rows.len())).min(lanes.bottom()))), left, scale, bar);
+    lines(&p, Rect::from_min_size(pos2(lanes.left(), -100.0), vec2(1.0, 1.0)), Rect::from_min_max(lanes.min, pos2(lanes.right(), (y_of(rows.len() + coming.len())).min(lanes.bottom()))), left, scale, bar);
     let flats = s.p.key.is_some_and(|k| k.flats());
     for c in s.chords.iter() {
         let (a, b) = (x_of(c.start), x_of(c.end));
@@ -337,6 +340,8 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
         let silent = c.mute || track.is_some_and(|t| s.p.is_muted(t) || (single && !s.p.is_solo(t)));
         draw_clip(app, &p, s, c, r, silent, chosen.contains(&c.id), scale);
     }
+
+    if let Some(k) = &idea { propose(app, &p, s, k, &place, scale) }
 
     let r = ui.interact(lanes, ui.scope_id().with("lanes"), Sense::click_and_drag());
     let hit = |at: Pos2| hits.iter().rev().find(|h| h.0.contains(at)).map(|(r, c)| { let e = 7.0_f32.min(r.width() / 4.0); (c.id, if at.x > r.right() - e { 1 } else if at.x < r.left() + e { -1 } else { 0i8 }) });
@@ -562,16 +567,43 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
             }
         }
     }
-    if rows.is_empty() && !DragAndDrop::has_payload_of_type::<Gift>(ui.ctx()) { begin(app, ui, lanes, s) }
+    if rows.is_empty() && coming.is_empty() && !DragAndDrop::has_payload_of_type::<Gift>(ui.ctx()) { begin(app, ui, lanes, s) }
 
     let x = x_of(s.status.beat);
     if x >= lanes.left() - 1.0 {
         playhead(&ui.painter().with_clip_rect(Rect::from_min_max(ruler.min - vec2(7.0, 0.0), lanes.max)), x, ruler.bottom() - 16.0, lanes.bottom());
     }
-    draw_heads(app, ui, heads, rect, s, top, row);
+    draw_heads(app, ui, heads, rect, s, top, row, coming);
 }
 
-fn draw_heads(app: &mut App, ui: &mut Ui, heads: Rect, rect: Rect, s: &Shown, top: f32, row: f32) {
+/// Draws what a proposal would change: what is new is outlined, and what goes is struck out.
+fn propose(app: &App, p: &Painter, s: &Shown, k: &crate::versions::Sketch, place: &impl Fn(&Clip) -> Rect, scale: f32) {
+    use crate::versions::{Mark, dashed, struck};
+    let there = Shown { p: k.song.clone(), ..s.clone() };
+    let mut faint = p.clone();
+    faint.multiply_opacity(0.62);
+    for (c, mark) in &k.clips {
+        let r = place(c);
+        if !r.intersects(p.clip_rect()) { continue }
+        match mark {
+            Mark::New => { draw_clip(app, &faint, &there, c, r, false, false, scale); dashed(p, r, GOOD) }
+            Mark::Gone => struck(p, r),
+            Mark::Inside => {
+                dashed(p, r, GOOD);
+                let (new, gone) = c.pattern().and_then(|q| k.notes.get(&q)).map_or((0, 0), |x| (x.0.len(), x.1.len()));
+                let w = 74f32.min(r.width() - 4.0);
+                if w > 30.0 {
+                    let tag = Rect::from_min_size(pos2(r.right() - w - 2.0, r.bottom() - 16.0), vec2(w, 14.0));
+                    flat(p, tag, 4.0, mix(GOOD, th().bg, 0.15));
+                    label(p, format!("+{new}  -{gone} notes"), tag.center(), Align2::CENTER_CENTER, 9.5, false, th().bg, w - 4.0);
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_heads(app: &mut App, ui: &mut Ui, heads: Rect, rect: Rect, s: &Shown, top: f32, row: f32, coming: &[Track]) {
     let t = th();
     ui.painter().rect_filled(Rect::from_min_max(rect.min, pos2(heads.right(), heads.top())), 0.0, t.panel);
     label(ui.painter(), "TRACKS", rect.min + vec2(16.0, RULER / 2.0), Align2::LEFT_CENTER, 10.5, true, t.faint, 100.0);
@@ -637,7 +669,16 @@ fn draw_heads(app: &mut App, ui: &mut Ui, heads: Rect, rect: Rect, s: &Shown, to
         });
         whole.on_hover_text("Double-click to change how it sounds");
     }
-    let y = heads.top() + rows.len() as f32 * row - top;
+    for (i, k) in coming.iter().enumerate() {
+        let r = Rect::from_min_size(pos2(heads.left(), heads.top() + (rows.len() + i) as f32 * row - top), vec2(HEAD, row - 1.0));
+        if !r.intersects(heads) { continue }
+        p.rect_filled(r, 0.0, mix(GOOD, t.panel, 0.9));
+        crate::versions::dashed(&p, r.shrink(2.0), alpha(GOOD, 150));
+        let small = row < 42.0;
+        label(&p, &k.name, pos2(r.left() + 16.0, if small { r.center().y } else { r.top() + row * 0.33 }), Align2::LEFT_CENTER, 13.0, true, mix(t.text, t.panel, 0.25), HEAD - 26.0);
+        if !small { label(&p, "proposed track", pos2(r.left() + 16.0, r.top() + row * 0.66), Align2::LEFT_CENTER, 10.5, false, GOOD, HEAD - 26.0); }
+    }
+    let y = heads.top() + (rows.len() + coming.len()) as f32 * row - top;
     let plus = button(&ui, Rect::from_min_size(pos2(heads.left() + 10.0, y + 5.0), vec2(HEAD - 20.0, 24.0)), "add", "+ Track", Kind::Ghost, 12.0);
     Popup::menu(&plus).width(220.0).show(|ui| sound::choices(app, ui, s, None));
     p.vline(heads.right() - 0.5, heads.y_range(), Stroke::new(1.0, lift(t.bg, -8)));

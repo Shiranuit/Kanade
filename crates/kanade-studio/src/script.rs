@@ -465,7 +465,7 @@ impl Work {
         }
         if let Some(id) = args.get("song").and_then(|s| s.as_u64()) {
             let looks = Server::looks(tool);
-            args.insert("song".into(), self.studio.place_of_work(id as SongId, &self.by, tool, looks).into());
+            args.insert("song".into(), self.studio.place_of_work(id as SongId, &self.by, 0, tool, looks).into());
         }
         self.server.direct(tool, args, &self.by)
     }

@@ -177,7 +177,8 @@ fn json_change(file: &Path, program: Option<&Path>) -> Result<()> {
             // What the user has set for it besides, such as tools that are left out, stays.
             let mut own = servers.get(NAME).map(|s| Parts::read(s, file)).transpose()?.unwrap_or_default();
             own.set("command", serde_json::json!(p).to_string())?;
-            if !own.get("args").is_some_and(|a| a.contains("\"mcp\"")) { own.set("args", "[\"mcp\"]".into())? }
+            // Antigravity gives up on a tool after 180 seconds.
+            if own.get("args").is_none_or(|a| !a.contains("\"mcp\"") || a.split_whitespace().collect::<String>() == "[\"mcp\"]") { own.set("args", "[\"mcp\", \"--wait\", \"150\"]".into())? }
             own.remove("disabled");
             servers.set(NAME, own.write(2))?;
         }
@@ -210,7 +211,12 @@ fn codex_change(file: &Path, program: Option<&Path>) -> Result<()> {
             if servers.get(NAME).is_none() { servers.insert(NAME, Item::Table(Table::new())); }
             let own = servers.get_mut(NAME).and_then(Item::as_table_like_mut).ok_or_else(odd)?;
             own.insert("command", value(p.display().to_string()));
-            if !own.get("args").and_then(Item::as_array).is_some_and(|a| a.iter().any(|x| x.as_str() == Some("mcp"))) { own.insert("args", value(toml_edit::Array::from_iter(["mcp"]))); }
+            let args: Vec<&str> = own.get("args").and_then(Item::as_array).map(|a| a.iter().filter_map(|x| x.as_str()).collect()).unwrap_or_default();
+            // Codex gives up on a tool after a minute unless told otherwise, too soon for a user who listens to ideas.
+            if !args.contains(&"mcp") || (args == ["mcp"] && own.get("tool_timeout_sec").is_none()) {
+                own.insert("args", value(toml_edit::Array::from_iter(["mcp", "--wait", "300"])));
+                own.insert("tool_timeout_sec", value(330));
+            }
             own.remove("enabled");
         }
         None => { servers.remove(NAME); }
@@ -328,9 +334,9 @@ mod tests {
         codex_change(&f, Some(Path::new(r"C:\My programs\kanade.exe"))).unwrap();
         let t = std::fs::read_to_string(&f).unwrap();
         assert!(own.lines().all(|l| t.contains(&format!("{l}\r\n"))) && !t.replace("\r\n", "").contains('\n'), "{t}");
-        assert!(t.contains("[mcp_servers.kanade]\r\ncommand = 'C:\\My programs\\kanade.exe'\r\nargs = [\"mcp\"]\r\n"), "{t}");
+        assert!(t.contains("[mcp_servers.kanade]\r\ncommand = 'C:\\My programs\\kanade.exe'\r\nargs = [\"mcp\", \"--wait\", \"300\"]\r\ntool_timeout_sec = 330\r\n"), "{t}");
         // What the user adds stays when the program has moved; being switched off does not.
-        std::fs::write(&f, t.replace("[\"mcp\"]\r\n", "[\"mcp\", \"--no-window\"]\r\nenabled = false\r\ntool_timeout_sec = 90\r\n")).unwrap();
+        std::fs::write(&f, t.replace("[\"mcp\", \"--wait\", \"300\"]\r\ntool_timeout_sec = 330\r\n", "[\"mcp\", \"--no-window\"]\r\nenabled = false\r\ntool_timeout_sec = 90\r\n")).unwrap();
         assert!(!codex_entry(&f).unwrap().unwrap().on);
         codex_change(&f, Some(Path::new("D:/kanade.exe"))).unwrap();
         let (t, e) = (std::fs::read_to_string(&f).unwrap(), codex_entry(&f).unwrap().unwrap());
@@ -353,13 +359,13 @@ mod tests {
         for empty in [false, true] {
             if empty { std::fs::write(&f, "").unwrap() }
             json_change(&f, Some(Path::new(r"C:\a b\kanade.exe"))).unwrap();
-            assert_eq!(std::fs::read_to_string(&f).unwrap(), "{\n  \"mcpServers\": {\n    \"kanade\": {\n      \"command\": \"C:\\\\a b\\\\kanade.exe\",\n      \"args\": [\"mcp\"]\n    }\n  }\n}\n");
+            assert_eq!(std::fs::read_to_string(&f).unwrap(), "{\n  \"mcpServers\": {\n    \"kanade\": {\n      \"command\": \"C:\\\\a b\\\\kanade.exe\",\n      \"args\": [\"mcp\", \"--wait\", \"150\"]\n    }\n  }\n}\n");
         }
         let own = "{\n  \"z\": 1.50,\n  \"mcpServers\": {\n    \"other\": { \"command\": \"npx\",  \"args\": [] }\n  },\n  \"a\": null\n}\n";
         std::fs::write(&f, own).unwrap();
         json_change(&f, Some(Path::new("k"))).unwrap();
         let t = std::fs::read_to_string(&f).unwrap();
-        std::fs::write(&f, t.replace("[\"mcp\"]", "[\"mcp\"], \"disabledTools\": [\"record\"], \"disabled\": true")).unwrap();
+        std::fs::write(&f, t.replace("[\"mcp\", \"--wait\", \"150\"]", "[\"mcp\"], \"disabledTools\": [\"record\"], \"disabled\": true")).unwrap();
         assert!(!json_entry(&f).unwrap().unwrap().on);
         json_change(&f, Some(Path::new("k2"))).unwrap();
         let (t, e) = (std::fs::read_to_string(&f).unwrap(), json_entry(&f).unwrap().unwrap());

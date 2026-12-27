@@ -40,7 +40,7 @@ Chord rows: `chords`, such as Am F C G, with a `style`; `compose` suggests some 
 Drum text: `X..x o...`, one character per step: X accent, x normal, o soft, `.` nothing.
 
 GOOD HABITS
-Read the song with song_read before changing it. Check harmony with `harmony`, see a melody as a line with `tune_look`, and find faults with `check`. Try every new sound with `sound_try`: it says whether it is in tune and what a listener would notice, such as a wobble; with `beside`, a recording of the real instrument, also what would bring it closer. Set how loud and how near tracks are with `balance` instead of guessing faders, see with `covered` which track hides which, and with `sections_listen` how sections differ. Look closer with `listen`: it measures loudness and tone balance and returns a picture of the sound. Every change is one undoable step. Before larger changes keep a `version`; offer several ideas for a part as `alternatives`. For many similar changes or calculated notes and curves write a `script`; for a sound of your own begin with a ready-made one (sounds_find without a path, by mood or use) and change its nodes with patch_change, looking with patch_look at what each gives. `compare` measures the song beside a piece the user likes; `origins` keeps the makers and licences of its sounds. `models` adds trained networks, such as one that writes down a hummed tune. Real instruments need varied strength, breathing space and small timing differences (pattern_shape `perform`, for every part once its notes are right). Give each instrument its own register, and place it near or far with level, EQ and a send to a shared reverb. The user can leave comments on parts of the song: song_read lists the open ones, comments_read shows the notes they are about. Do what they ask, answer with comment_write what you changed, and leave closing them to the user. You can also leave comments yourself, to ask or to point something out. Save with song_save; unsaved work is only kept as a recovery copy.
+Read the song with song_read before changing it. Check harmony with `harmony`, see a melody as a line with `tune_look`, and find faults with `check`. Try every new sound with `sound_try`: it says whether it is in tune and what a listener would notice, such as a wobble; with `beside`, a recording of the real instrument, also what would bring it closer. Set how loud and how near tracks are with `balance` instead of guessing faders, see with `covered` which track hides which, and with `sections_listen` how sections differ. Look closer with `listen`: it measures loudness and tone balance and returns a picture of the sound. Every change is one undoable step. Before larger changes keep a `version`; when taste decides, offer two to four ideas with `proposal`, then `wait_for_user`: they hear each and choose, and you hear why. `alternatives` keeps several in the song itself. For many similar changes or calculated notes and curves write a `script`; for a sound of your own begin with a ready-made one (sounds_find without a path, by mood or use) and change its nodes with patch_change, looking with patch_look at what each gives. `compare` measures the song beside a piece the user likes; `origins` keeps the makers and licences of its sounds. `models` adds trained networks, such as one that writes down a hummed tune. Real instruments need varied strength, breathing space and small timing differences (pattern_shape `perform`, for every part once its notes are right). Give each instrument its own register, and place it near or far with level, EQ and a send to a shared reverb. When they say this or here, `user_focus` tells what they have chosen in the window. The user can leave comments on parts of the song: song_read lists the open ones, comments_read shows the notes they are about. Do what they ask, answer with comment_write what you changed, and leave closing them to the user. You can also leave comments yourself, to ask or to point something out. Save with song_save; unsaved work is only kept as a recovery copy.
 Long work, such as an export: give any tool `background`: true and it answers at once with a job number for `jobs`, so other work can go on.
 Plugins may take a while to load. If one waits for the user, open its window with plugin_window and tell the user.";
 
@@ -436,14 +436,17 @@ pub struct ScriptArgs {
 pub enum ProposalDo {
     /// What waits for an answer.
     List,
-    /// Your proposal is complete. Say in `text` what it is for.
+    /// Begin the idea named in `idea`, or go back to it. Your next changes to this song belong to it and not to the song.
+    Begin,
+    /// Your ideas are complete: the user sees them all and chooses. Say in `text` what they are for.
     Ready,
-    /// Give your proposal up.
+    /// Give up the idea named in `idea`, or the one you work on.
     Withdraw,
-    /// Only the user can accept or refuse.
+    /// Only the user can accept, refuse or ask for more of the kind. `text` tells the assistant why.
     Accept,
     Refuse,
-    /// Only for the user: hear the song with the proposal.
+    More,
+    /// Only for the user: hear the song with the proposal, or with some of its `changes`.
     Hear,
 }
 
@@ -451,12 +454,29 @@ pub enum ProposalDo {
 pub struct ProposalArgs {
     pub song: SongId,
     pub action: ProposalDo,
+    /// With `begin`: what is special about this idea, in one sentence. With `ready`: what they are for, or what you ask.
     pub text: Option<String>,
+    /// Short name of the idea, such as "Low drone".
+    pub idea: Option<String>,
+    /// With `begin`: a new idea begins as a copy of this one of yours, not as the song is.
+    pub from: Option<String>,
     /// Number of the proposal, from the list.
     pub proposal: Option<SongId>,
     /// Numbers of single changes, from the list. All without it.
     pub changes: Option<Vec<usize>>,
+    /// Of one changed pattern, only the notes that begin between these beats.
+    pub beats: Option<[f64; 2]>,
 }
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct WaitForUser {
+    pub song: SongId,
+    /// How long to wait at most. As long as your program allows, unless given.
+    pub seconds: Option<f64>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct UserFocus {}
 
 #[derive(Debug, Deserialize, JsonSchema)]
 pub struct CollectionRead {
@@ -1857,6 +1877,8 @@ pub struct Server {
     studio: Arc<Studio>,
     /// The agent's name, once it has said it.
     pub who: Arc<OnceLock<String>>,
+    /// Tells one connection from another.
+    at: u64,
     #[allow(dead_code)]
     tool_router: ToolRouter<Self>,
 }
@@ -1874,6 +1896,8 @@ pub struct Call {
     background: bool,
     /// Works on the thread that calls, as part of what is going on there.
     direct: bool,
+    /// Whether the caller has gone, or given up.
+    gone: Arc<dyn Fn() -> bool + Send + Sync>,
 }
 
 /// Longer than this and the answer is a job number, as many assistants give up waiting after a minute.
@@ -1899,7 +1923,7 @@ macro_rules! tools {
         }
     };
 }
-tools!(patch_look patch_change sound_keep extensions models instruments balance covered sections_listen songs_list song_create song_open song_save song_close song_read song_change track_add track_change pattern_write pattern_read pattern_shape clips_place clips_change effect_add effect_change layer_change collection collection_change collection_place collection_export version alternatives proposal origins scene_change scene_run section_order automation_set plugins_list plugin_params plugin_set plugin_window harmony tune_look playback record compose settings show comments_read comment_write listen sound_try compare check jobs export history midi_import midi_export sounds_find script);
+tools!(patch_look patch_change sound_keep extensions models instruments balance covered sections_listen songs_list song_create song_open song_save song_close song_read song_change track_add track_change pattern_write pattern_read pattern_shape clips_place clips_change effect_add effect_change layer_change collection collection_change collection_place collection_export version alternatives proposal wait_for_user user_focus origins scene_change scene_run section_order automation_set plugins_list plugin_params plugin_set plugin_window harmony tune_look playback record compose settings show comments_read comment_write listen sound_try compare check jobs export history midi_import midi_export sounds_find script);
 
 impl Server {
     pub(crate) fn raw_tools() -> Vec<rmcp::model::Tool> {
@@ -1943,7 +1967,7 @@ impl Server {
     /// Uses a tool on this thread, as part of what is going on here.
     pub(crate) fn direct(&self, tool: &str, args: Map<String, Value>, by: &Author) -> Result<Reply> {
         Self::no_strangers(tool, &args)?;
-        let call = Call { by: by.clone(), what: tool.into(), song: None, background: false, direct: true };
+        let call = Call { by: by.clone(), what: tool.into(), song: None, background: false, direct: true, gone: Arc::new(|| false) };
         let work = std::pin::pin!(self.by_name(tool, Value::Object(args), call));
         // Direct work never waits, so it is done at the first look.
         let std::task::Poll::Ready(done) = work.poll(&mut std::task::Context::from_waker(std::task::Waker::noop())) else { return fail(format!("{tool} cannot be used from a script")) };
@@ -1974,7 +1998,8 @@ fn answer(r: Result<Reply>) -> CallToolResult {
 
 impl Server {
     pub fn new(studio: Arc<Studio>) -> Self {
-        Self { studio, who: Arc::default(), tool_router: Self::tool_router() }
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        Self { studio, who: Arc::default(), at: NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed), tool_router: Self::tool_router() }
     }
 
     /// Older agents say their name once at the start, newer ones with each request.
@@ -1990,11 +2015,17 @@ impl Server {
         if call.direct { return Ok(answer(work(&studio, &call.by))) }
         let job = studio.jobs.begin(call.what, call.by.clone(), call.song);
         let same = job.clone();
+        let (told, by) = (studio.clone(), call.by.clone());
         let done = tokio::task::spawn_blocking(move || same.run(|| work(&studio, &call.by)));
         let long = |why: &str| Ok(CallToolResult::success(vec![ContentBlock::text(format!("Job {} {why}. Ask `jobs` with `job`: {} and `wait` for its result; meanwhile other work can go on", job.id, job.id))]));
         if call.background { return long("has begun") }
         match tokio::time::timeout(PATIENCE, done).await {
-            Ok(r) => Ok(answer(r.unwrap_or_else(|_| fail("Kanade failed while doing this")))),
+            Ok(r) => {
+                let mut out = answer(r.unwrap_or_else(|_| fail("Kanade failed while doing this")));
+                // An assistant that does not wait still learns what the user answered meanwhile.
+                if let Some(t) = call.song.and_then(|s| told.answers(&by, s)) { out.content.push(ContentBlock::text(format!("MEANWHILE: {t}"))) }
+                Ok(out)
+            }
             Err(_) => long("takes longer and goes on"),
         }
     }
@@ -2012,9 +2043,10 @@ impl Server {
         // An assistant that must ask first works on a copy, and need not know.
         if let (Some(id), Some(a)) = (song, &mut request.arguments) {
             let looks = Self::tool_router().get(&request.name).and_then(|t| t.annotations.as_ref()?.read_only_hint) == Some(true);
-            a.insert("song".into(), self.studio.place_of_work(id, &by, &request.name, looks).into());
+            a.insert("song".into(), self.studio.place_of_work(id, &by, self.at, &request.name, looks).into());
         }
-        context.extensions.insert(Call { by, what: request.name.to_string(), song, background, direct: false });
+        let ct = context.ct.clone();
+        context.extensions.insert(Call { by, what: request.name.to_string(), song, background, direct: false, gone: Arc::new(move || ct.is_cancelled()) });
     }
 }
 
@@ -2273,7 +2305,7 @@ impl Server {
     #[tool(description = "Everything in a song: tracks with their sound, level, effects and what is placed on them, patterns, automation, open comments, with their numbers. Notes: pattern_read", annotations(read_only_hint = true))]
     async fn song_read(&self, Parameters(a): Parameters<Only>, call: Call) -> Out {
         self.run(call, move |s, _| {
-            let mut t = text::overview(&s.song(a.song)?.project());
+            let mut t = s.idea_note(a.song) + &text::overview(&s.song(a.song)?.project());
             if let Some(l) = s.running(a.song) {
                 let st = l.status();
                 if !st.problems.is_empty() {
@@ -2944,14 +2976,14 @@ impl Server {
                 let p = s.song(a.song)?.project();
                 find(w.as_ref().ok_or_else(|| Error("Give `version`".into()))?, p.versions.iter().map(|v| (v.id, v.name.as_str())), "version")
             };
-            let only = |what: &str| if main != a.song { fail(format!("The user wants to be asked, so versions cannot be {what}")) } else { Ok(()) };
+            let only = |what: &str| if main != a.song { fail(format!("You work on a proposal now, so versions cannot be {what}")) } else { Ok(()) };
             let name = a.name.as_deref().map(str::trim).filter(|n| !n.is_empty());
             Ok(match a.action {
                 VersionDo::Keep => {
                     s.current(main)?;
                     let name = name.ok_or_else(|| Error("Give `name`".into()))?;
                     let id = s.edit(main, by, &format!("Keep the version {name}"), |p| Ok(p.keep_version(name)))?;
-                    if main != a.song { s.place_of_work(main, by, "version", true); }
+                    if main != a.song { s.follow(a.song) }
                     format!("Version [{id}] {name} is kept with the song")
                 }
                 VersionDo::List => {
@@ -3029,32 +3061,83 @@ impl Server {
         .await
     }
 
-    #[tool(description = "When the user wants to be asked first, your changes to a song are a proposal: say here when it is ready and what it is for, or give it up. The user hears it and accepts or refuses, also in part")]
+    #[tool(description = "Offer the user something to hear before it is in the song. For a choice, `begin` two to four ideas in turn, each with a name, make the changes for each with the usual tools, then say `ready` and use `wait_for_user`: they see each idea drawn into the song, hear it, and choose, also in part. Where the user wants to be asked first, all your changes are a proposal by themselves, and you only say `ready`")]
     async fn proposal(&self, Parameters(a): Parameters<ProposalArgs>, call: Call) -> Out {
         use crate::drafts;
+        let at = self.at;
         self.run(call, move |s, by| {
             let all = s.proposals(a.song);
-            let mine = || s.draft_of(a.song, by).ok_or_else(|| Error("You have no proposal for this song. It begins with your first change".into()));
-            let one = || -> Result<&drafts::Proposal> {
-                if *by != Author::User { return fail("Only the user can answer proposals") }
-                match (a.proposal, &all[..]) { (Some(i), l) => l.iter().find(|p| p.id == i).ok_or_else(|| Error(format!("There is no proposal {i}"))), (None, [one]) => Ok(one), _ => fail("Say which `proposal`") }
+            let mine = || match &a.idea {
+                Some(n) => s.idea_named(a.song, by, n).ok_or_else(|| Error(format!("You have no idea \"{}\"", n.trim()))),
+                None => s.draft_of(a.song, by, at).or_else(|| match &all.iter().filter(|p| p.by == *by).collect::<Vec<_>>()[..] { [one] => Some(one.id), _ => None }).ok_or_else(|| Error("Say which `idea`. `list` shows them".into())),
             };
-            let parts = |p: &drafts::Proposal| a.changes.as_ref().map(|l| drafts::picked(p, l)).transpose();
+            let one = || -> Result<&drafts::Proposal> {
+                if *by != Author::User { return fail("Only the user can answer proposals. `wait_for_user` waits for that") }
+                match (a.proposal, &a.idea, &all[..]) {
+                    (Some(i), _, l) => l.iter().find(|p| p.id == i).ok_or_else(|| Error(format!("There is no proposal {i}"))),
+                    (None, Some(n), l) => l.iter().find(|p| p.name.eq_ignore_ascii_case(n.trim())).ok_or_else(|| Error(format!("There is no idea \"{n}\""))),
+                    (None, None, [one]) => Ok(one),
+                    _ => fail("Say which `proposal`"),
+                }
+            };
+            let song = s.song(a.song)?.project();
+            let parts = |p: &drafts::Proposal| a.changes.as_ref().map(|l| drafts::picked(p, &song, l, a.beats)).transpose();
+            let say = a.text.as_deref().unwrap_or_default();
             Ok(match a.action {
                 ProposalDo::List => if all.is_empty() { "Nothing waits for an answer".into() } else { all.iter().map(drafts::words).collect::<String>() },
-                ProposalDo::Ready => {
-                    let id = mine()?;
-                    s.describe_draft(id, true, a.text.clone())?;
-                    let t = s.proposals(a.song).iter().filter(|p| p.id == id).map(drafts::words).collect::<String>();
-                    format!("The user sees it now\n{t}")
+                ProposalDo::Begin => {
+                    let name = a.idea.as_deref().unwrap_or_default();
+                    let new = s.idea(a.song, by, at, name, a.from.as_deref())?;
+                    if let (Some(t), Some(id)) = (&a.text, s.draft_of(a.song, by, at)) { s.describe_draft(id, t.clone()) }
+                    format!("{} \"{}\". What you change in song {} from now on belongs to this idea, and what you read is the song with it. `begin` the next, or say `ready`", if new { "You begin the idea" } else { "You go on with the idea" }, name.trim(), a.song)
                 }
-                ProposalDo::Withdraw => { s.refuse(mine()?, None)?; "Given up. The song is as it was".into() }
-                ProposalDo::Accept => { let p = one()?; s.accept(p.id, parts(p)?.as_deref())?; "Accepted".into() }
-                ProposalDo::Refuse => { let p = one()?; s.refuse(p.id, parts(p)?.as_deref())?; "Refused".into() }
-                ProposalDo::Hear => { let p = one()?; s.hear(a.song, Some((p.id, p.song.clone())))?; "The song is heard with the proposal".into() }
+                ProposalDo::Ready => {
+                    let l = s.offer(a.song, by, a.text.clone())?;
+                    s.get_ready(a.song);
+                    format!("The user sees this now. `wait_for_user` waits for what they choose\n{}", l.iter().map(drafts::words).collect::<String>())
+                }
+                ProposalDo::Withdraw => { s.withdraw(mine()?)?; "Given up. The song is as it was".into() }
+                ProposalDo::Accept => { let p = one()?; s.accept(p.id, parts(p)?.as_deref(), say)?; "Accepted".into() }
+                ProposalDo::Refuse => { let p = one()?; s.refuse(p.id, parts(p)?.as_deref(), say)?; "Refused".into() }
+                ProposalDo::More => { let p = one()?; s.more_like(p.id, say)?; format!("{} is told", p.by) }
+                ProposalDo::Hear => {
+                    let p = one()?;
+                    let what = match parts(p)? { Some(l) => s.with_parts(p.id, &l)?, None => p.song.clone() };
+                    s.hear(a.song, Some((p.id, what)))?;
+                    "The song is heard with the proposal".into()
+                }
             }.into())
         })
         .await
+    }
+
+    #[tool(description = "Wait until the user chooses among your ideas, answers a proposal, or writes a comment; says what they did and why. Use it after `proposal` `ready`, or to go on working together. It ends by itself after a while: then wait again, or end your turn", annotations(read_only_hint = true))]
+    async fn wait_for_user(&self, Parameters(a): Parameters<WaitForUser>, call: Call) -> Out {
+        let s = &self.studio;
+        // Claude Code lets a tool wait for half an hour, and goes on with other things meanwhile. Others give up after a minute.
+        let usual = if self.who.get().is_some_and(|w| w.replace('-', " ").eq_ignore_ascii_case("claude code")) { 1500.0 } else { PATIENCE.as_secs_f64() };
+        let most = Duration::from_secs_f64(a.seconds.filter(|x| x.is_finite()).unwrap_or(usual).clamp(0.0, 1700.0));
+        let began = std::time::Instant::now();
+        let mut waits = None;
+        loop {
+            // What nobody hears is kept for the next time.
+            if (call.gone)() { return Ok(answer(fail("Nobody waits any more"))) }
+            let news = s.song(a.song).map(|x| [s.answers(&call.by, a.song), s.new_comments(&call.by, a.song, &x.project())].into_iter().flatten().collect::<Vec<_>>());
+            match news {
+                Err(e) => return Ok(answer(Err(e))),
+                Ok(l) if !l.is_empty() => return Ok(answer(Ok(l.join("\n").into()))),
+                _ if call.direct => return Ok(answer(Ok("The user has not answered".into()))),
+                _ if began.elapsed() >= most => return Ok(answer(Ok("The user has not answered yet. Wait again, or end your turn: what they answer then comes with the next tool you use on this song".into()))),
+                _ => {}
+            }
+            waits.get_or_insert_with(|| s.together.wait(&call.by, a.song));
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+    }
+
+    #[tool(description = "What the user looks at and has chosen in Kanade's window right now: notes, clips, a stretch, the track, the playhead. Look here first when they say \"this\", \"here\" or \"these notes\"", annotations(read_only_hint = true))]
+    async fn user_focus(&self, Parameters(_): Parameters<UserFocus>, call: Call) -> Out {
+        self.run(call, move |s, _| Ok(s.focus_words().into())).await
     }
 
     #[tool(description = "Where the sounds of a song come from: who made them and under which licence, read from what lies beside the files or noted by you. Note only what you know for certain. Writes a list of credits")]
@@ -3627,8 +3710,10 @@ impl Server {
 
     #[tool(description = "Comments on parts of the song, with their answers and the notes they are about", annotations(read_only_hint = true))]
     async fn comments_read(&self, Parameters(a): Parameters<CommentsRead>, call: Call) -> Out {
-        self.run(call, move |s, _| {
+        self.run(call, move |s, by| {
             let p = s.song(a.song)?.project();
+            // Read here, they are no news for `wait_for_user`.
+            let _ = s.new_comments(by, a.song, &p);
             let list: Vec<&Comment> = p.comments.iter().filter(|c| a.all || !c.done).collect();
             if list.is_empty() {
                 return Ok(format!("No comments{}", if p.comments.is_empty() { "" } else { " are open. `all` shows those that are done" }).into());

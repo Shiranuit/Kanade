@@ -252,12 +252,12 @@ impl App {
         // Redraws when an agent changes something, and otherwise lets the computer rest.
         let (watched, paint, there) = (Arc::downgrade(&studio), ctx.clone(), agents.as_ref().ok().cloned());
         std::thread::spawn(move || {
-            let mut last = (0, 0, vec![]);
+            let mut last = (0, 0, 0, vec![]);
             loop {
                 std::thread::sleep(Duration::from_millis(60));
                 let Some(s) = watched.upgrade() else { break };
                 let songs = s.workspace.songs();
-                let now = (songs.len(), songs.iter().map(|x| x.lock().revision()).sum::<u64>(), there.as_ref().map_or(vec![], |a| a.names()));
+                let now = (songs.len(), songs.iter().map(|x| x.lock().revision()).sum::<u64>(), s.offers() + 1000 * s.together.waiting().len(), there.as_ref().map_or(vec![], |a| a.names()));
                 if now != last {
                     last = now;
                     paint.request_repaint();
@@ -477,6 +477,19 @@ impl App {
                 Panel::Scripts => Tab::Scripts,
             }).or(v.tab);
         }
+    }
+
+    /// Tells assistants what the user looks at and has chosen, so that "this" means something.
+    fn point(&mut self, s: Option<&Shown>) {
+        let f = s.map(|s| {
+            let mut seen: Vec<String> = self.places.keys().map(|t| t.name().to_owned()).collect();
+            seen.sort();
+            let at_work = match self.focus { Focus::Timeline => Tab::Playlist, Focus::Roll => Tab::Roll, Focus::Nodes => Tab::Nodes }.name().to_owned();
+            let idea = self.versions.looked.filter(|_| crate::versions::offered(self, s));
+            let v = self.view(s);
+            kanade_studio::together::Focus { song: s.id, seen, at_work, track: Some(v.track), pattern: v.pattern, notes: if v.pattern.is_some() { v.roll.chosen.clone() } else { vec![] }, clips: v.clips.iter().copied().collect(), area: v.area.clone(), comment: v.thread, idea }
+        });
+        self.studio.together.look(f);
     }
 
     pub fn watch_mouse(&mut self, ui: &Ui) {
@@ -754,7 +767,9 @@ impl App {
             x -= 80.0;
         }
         let names = self.agents.as_ref().map(|a| a.names()).unwrap_or_default();
+        let waits = self.studio.together.waiting();
         let (text, c) = match names.len() {
+            _ if !waits.is_empty() => (format!("{} waits for you", waits[0].0), WARM),
             0 => ("No agent".to_string(), t.faint),
             1 => (names[0].clone(), GOOD),
             n => (format!("{n} agents"), GOOD),
@@ -774,6 +789,7 @@ impl App {
                     ui.label("Any assistant that speaks MCP can work here, each on its own song or together with you.");
                 } else {
                     names.iter().for_each(|n| { ui.label(format!("{n} is connected")); });
+                    if !waits.is_empty() { ui.label("It goes on as soon as you choose among its ideas, or write a comment on a part of the song."); }
                     ui.separator();
                 }
                 ui.label("Command for any other program that speaks MCP:");
@@ -1148,6 +1164,7 @@ impl App {
                     "collection" => v.tab = Some(Tab::Collection),
                     "scripts" => v.tab = Some(Tab::Scripts),
                     "versions" => v.tab = Some(Tab::Versions),
+                    w if w.starts_with("idea") => self.versions.looked = self.studio.proposals(s.id).get(w[4..].parse().unwrap_or(0)).map(|p| p.id),
                     "comments" => v.tab = Some(Tab::Comments),
                     "helper" => v.tab = Some(Tab::Helper),
                     "out" => self.layout.take_out(Tab::Mixer),
@@ -1254,10 +1271,19 @@ impl App {
         self.top_bar(ui, top, s.as_ref());
         let (tabs, rest) = rest.split_top_bottom_at_y(rest.top() + 30.0);
         self.tabs(ui, tabs);
+        let rest = match &s {
+            Some(s) if crate::versions::offered(self, s) => {
+                let (bar, rest) = rest.split_top_bottom_at_y(rest.top() + 40.0);
+                crate::versions::offer(self, ui, bar, s);
+                rest
+            }
+            _ => rest,
+        };
         match &s {
             Some(s) => dock::show(self, ui, rest, s),
             None => self.welcome(ui, rest),
         }
+        self.point(s.as_ref());
         self.carried(ui);
         if let Some(s) = &s { self.recording(ui, rest, s) }
         dialogs::show(self, ui, s.as_ref());

@@ -209,6 +209,71 @@ fn an_extension_asks_first(h: &mut Hand) {
     h.choose("Done");
 }
 
+/// An assistant offers ideas: they are drawn into the song, heard, taken note by note, or chosen.
+fn ideas_are_offered(h: &mut Hand) {
+    use kanade_core::{Author, Note};
+    h.app.create();
+    h.rest();
+    let s = h.shown();
+    let (studio, ada) = (h.app.studio.clone(), Author::Agent("Ada".into()));
+    let (track, pattern) = h.app.edit(&s, "Begin", |p| {
+        let t = p.add_track("Lead", Source::Instrument(Arc::new(kanade_core::Instrument::Synth(Default::default()))));
+        let q = p.add_pattern("Tune", 4.0);
+        p.pattern_mut(q)?.notes = vec![Note::new(0.0, 1.0, 72, 90), Note::new(1.0, 1.0, 74, 90)];
+        p.add_clip(t, 0.0, 4.0, kanade_core::Content::Pattern { pattern: q })?;
+        Ok((t, q))
+    }).unwrap();
+    assert!(!h.sees("The song"));
+    studio.propose(s.id, &ada, "Higher end", "", |p| { let q = p.pattern_mut(pattern)?; q.notes[1].pitch = 79; q.notes.push(Note::new(2.0, 1.0, 81, 90)); Ok(()) }).unwrap();
+    studio.propose(s.id, &ada, "Low drone", "Calm", |p| { p.add_track("Drone", Source::Instrument(Arc::new(kanade_core::Instrument::Synth(Default::default())))); Ok(()) }).unwrap();
+    let s = h.shown();
+    h.app.choose(&s, track);
+    h.app.view(&s).tab = Some(Page::Roll);
+    h.rest();
+    // The first is drawn at once, and nothing of it is in the song.
+    for x in ["The song", "Higher end", "Low drone", "Higher end:  +2 -1 notes"] { assert!(h.sees(x), "{x}") }
+    assert_eq!(h.song().pattern(pattern).unwrap().notes.len(), 2);
+    let s = h.shown();
+    let k = h.app.sketch(&s).unwrap();
+    assert!(k.tracks.is_empty() && k.clips.len() == 1);
+    // A click on a new note takes it, and with it goes the one it replaces.
+    let spot = |h: &mut Hand, start: f64, pitch: u8| { let s = h.shown(); let v = &h.app.view(&s).roll; let (x, y) = (54.0 + ((start - v.left) as f32 + 0.5) * v.scale, 42.0 + 38.0 + (127 - pitch) as f32 * v.row - v.top + v.row / 2.0); h.on(Page::Roll, x, y) };
+    let at = spot(h, 1.0, 79);
+    h.click(at);
+    h.rest();
+    let pitches = |h: &mut Hand| h.song().pattern(pattern).unwrap().notes.iter().map(|n| n.pitch).collect::<Vec<_>>();
+    assert_eq!(pitches(h), [72, 79]);
+    // A right click refuses the other one, and that was all of this idea.
+    let at = spot(h, 2.0, 81);
+    h.go(at);
+    h.press(PointerButton::Secondary, true);
+    h.press(PointerButton::Secondary, false);
+    h.rest();
+    assert_eq!((pitches(h), studio.proposals(s.id).len()), (vec![72, 79], 1));
+    // The other is chosen in the bar, which draws and plays it; then it is taken.
+    h.choose("Low drone");
+    h.wait();
+    assert!(h.sees("proposed track"));
+    // Assistants know what is chosen.
+    h.key(egui::Key::A, Modifiers::COMMAND);
+    h.rest();
+    let t = studio.focus_words();
+    assert!(t.contains("Lead") && t.contains("the idea \"Low drone\" by Ada"), "{t}");
+    h.choose("Accept");
+    h.rest();
+    assert!(h.song().tracks.iter().any(|t| t.name == "Drone") && h.song().track(track).is_ok() && studio.proposals(s.id).is_empty());
+    assert!(!h.sees("proposed track") && !h.sees("The song"));
+    // Two that are left there for the random part, and one refused with a reason.
+    studio.propose(s.id, &ada, "One", "", |p| { p.track_mut(track)?.pan = 0.5; Ok(()) }).unwrap();
+    h.choose("Refuse...");
+    h.frame(vec![Event::Text("too wide".into())]);
+    h.key(egui::Key::Enter, Modifiers::NONE);
+    h.rest();
+    assert!(studio.proposals(s.id).is_empty());
+    for n in ["Two", "Three"] { studio.propose(s.id, &ada, n, "", |p| { let q = p.pattern_mut(pattern)?; q.notes.push(Note::new(3.0, 1.0, if n == "Two" { 60 } else { 84 }, 90)); q.notes.remove(0); Ok(()) }).unwrap() }
+    h.rest();
+}
+
 #[test]
 fn a_person_can_make_a_song_and_a_random_one_breaks_nothing() {
     let folder = std::env::temp_dir().join(format!("kanade-window-{}", std::process::id()));
@@ -506,6 +571,8 @@ fn a_person_can_make_a_song_and_a_random_one_breaks_nothing() {
     h.key(egui::Key::S, Modifiers::COMMAND);
     h.wait();
     assert!(!s.song.lock().is_dirty() && folder.join(format!("{}.kanade", s.p.name)).exists());
+
+    ideas_are_offered(&mut h);
 
     // Now anything, anywhere.
     let mut n: u64 = std::env::var("KANADE_SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(7);

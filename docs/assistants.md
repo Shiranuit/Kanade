@@ -17,6 +17,7 @@ For any other program that speaks MCP, the command is `kanade` with the argument
 - The assistant joins the Kanade that is running, and sees the same songs as you.
 - If none is running, the first tool it uses opens one. Starting a session alone does not.
 - `kanade mcp --no-window` works without a window.
+- `--wait 300` says that the program lets a tool wait for you for 300 seconds. **Connect** sets this for Codex, with the longer `tool_timeout_sec` it needs, and for Antigravity. Without it, waiting ends after 50 seconds and the assistant waits again. Claude Code needs nothing.
 - Everything stays on your computer, in a private channel. Nothing is opened to the network.
 
 Several assistants can work at once, on different songs or on the same one.
@@ -25,17 +26,30 @@ Several assistants can work at once, on different songs or on the same one.
 
 ## Working together
 
+**Ideas to choose from.** Ask for them: "Give me three ideas for a bass here". The assistant makes each beside your song, and a bar over the song offers them:
+
+- Click an idea to hear it, at the same place and equally loud. *The song* plays yours again.
+- New notes and tracks are outlined in green, and what would go is struck out in red.
+- *Choose this one* puts it into the song, and the others go. *More like this...* and *None of these...* tell the assistant why, if you write a few words.
+- *Details* lists every change. Hear one by itself, accept it or refuse it. In the piano roll, a click accepts a single note and a right-click refuses it.
+
+**"This" and "here".** The assistant can see what you have chosen in the window: notes, clips, a stretch, a track. So "make this warmer" is enough.
+
+**Waiting for you.** After offering something, an assistant can wait: the top of the window says so. It goes on as soon as you choose, refuse or write a comment. If it has stopped waiting, it learns your answer when you next write to it, since a program cannot wake an assistant by itself.
+
 **Comments.** Choose some notes or a stretch of a track and write what should change: "warmer", "this enters too early". The assistant finds the comment with the notes it is about, does the work and answers in the thread. You close it.
 
 **Undo.** Every change is a step in the history, with the name of who made it.
 
-**Proposals.** Assistants change songs directly. If you would rather decide, turn on *Assistants ask me first* in the *Versions* panel. Their work then waits as a proposal: hear it before and after, and accept or refuse it, also piece by piece.
+**Asking first.** Assistants change songs directly unless they offer ideas. If you would rather decide every time, turn on *Assistants ask me first* in the *Versions* panel. All their work then waits for you in the same way.
 
 **Recording** starts only when you have asked for it, and the window always shows it.
 
 ## Good requests
 
 > Write a calm village theme in D minor, about a minute long: a flute with long notes over strings. Check it, and tell me what you would improve.
+
+> Give me three ideas for what the strings do in the chosen bars, and wait until I pick one.
 
 > Read my comments in this song and do what they ask.
 
@@ -59,10 +73,10 @@ Assistants learn the details by themselves. This list shows what is possible.
 | Trained networks, such as one that hears notes | [`models`](models.md) |
 | Mixing | `effect_add` `effect_change` `balance` |
 | Listening | `listen` `check` `compare` `sections_listen` `covered` `playback` `record` |
-| Ideas | `version` `alternatives` `proposal` |
+| Ideas | `proposal` `alternatives` `version` |
 | Scenes | `scene_change` `scene_run` |
 | Collections | `collection` `collection_change` `collection_place` `collection_export` |
-| Together | `comments_read` `comment_write` `show` |
+| Together | `wait_for_user` `user_focus` `comments_read` `comment_write` `show` |
 | Export and more | `export` `script` `jobs` `settings` |
 
 **Panels of extensions** are text for an assistant: it opens one with `extensions`, fills in its fields and presses its buttons. So "find me a deep gong I may sell in a game" works with the Sound finder. It can also allow an extension what it wants, unless you turn that off under *Settings > Extensions*. It never sees your keys, and can never start a program that was fetched.

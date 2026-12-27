@@ -115,17 +115,17 @@ fn assistants_ask_first() {
     studio.hear(id, None).unwrap();
     // The bass is accepted, the level is not.
     let part = |w: &str| ada.changes.iter().find(|c| c.text.contains(w)).unwrap().part.clone();
-    studio.accept(ada.id, Some(&[part("Low")])).unwrap();
+    studio.accept(ada.id, Some(&[part("Low")]), "").unwrap();
     let p = main.project();
     assert!(p.tracks.iter().any(|t| t.name == "Bass") && p.clips.len() == 2 && p.tracks[1].gain_db == 0.0 && p.tracks[1].pan == -0.5);
     let left = studio.proposals(id);
     let ada = left.iter().find(|p| p.by.to_string() == "Ada").unwrap();
     assert_eq!(ada.changes.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["Lead: -4.0 dB"]);
-    studio.refuse(ada.id, Some(&[ada.changes[0].part.clone()])).unwrap();
+    studio.refuse(ada.id, Some(&[ada.changes[0].part.clone()]), "").unwrap();
     // Nothing is left of it, so it is over. The other one is accepted as a whole, as one step.
     let bob = &studio.proposals(id)[..];
     assert!(bob.len() == 1 && bob[0].by.to_string() == "Bob");
-    studio.accept(bob[0].id, None).unwrap();
+    studio.accept(bob[0].id, None, "").unwrap();
     assert!(main.project().bpm() == 80.0 && studio.proposals(id).is_empty());
     main.lock().undo();
     assert!(main.project().bpm() == 100.0 && main.project().track(MASTER).is_ok());

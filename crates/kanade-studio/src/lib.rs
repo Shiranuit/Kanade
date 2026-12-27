@@ -31,6 +31,7 @@ pub mod settings;
 pub mod tools;
 pub mod text;
 pub mod timbre;
+pub mod together;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -84,6 +85,7 @@ pub struct Studio {
     copied: Mutex<HashMap<SongId, u64>>,
     /// Proposals that wait for an answer.
     drafts: Mutex<Vec<drafts::Draft>>,
+    pub together: together::Together,
     /// How loud songs are, for a few that were measured lately.
     measured: Mutex<Vec<(Arc<Project>, f64)>>,
     /// What was read from files that are not open, with their age and size.
@@ -127,7 +129,7 @@ impl Studio {
     pub fn new(home: &Path) -> Arc<Self> {
         let settings = Arc::new(Shelf::open(home.join("settings.json")));
         kanade_engine::packs::look_in(&sources::folder(home));
-        let studio = Arc::new(Self { workspace: Workspace::new(home.join("samples")), cores: cores::Cores::new(settings.clone()), jobs: Default::default(), kept: Arc::new(kept::Kept::new(home.join("kept"), settings.clone())), settings, view: Mutex::default(), recordings: home.join("recordings"), live: Mutex::default(), origins: home.join("origins.json"), scripts: home.join("scripts"), recovery: home.join("recovery"), own_sounds: home.join("sounds"), extensions: home.join("extensions"), models: home.join("models"), instruments: sources::folder(home), fetching: Mutex::default(), wished: Mutex::default(), downloads: home.join("downloads"), desks: Default::default(), sounds: Mutex::default(), broken: ready::prepare(&home.join("extensions")), copied: Mutex::default(), facts: Mutex::default(), drafts: Mutex::default(), measured: Mutex::default() });
+        let studio = Arc::new(Self { workspace: Workspace::new(home.join("samples")), cores: cores::Cores::new(settings.clone()), jobs: Default::default(), kept: Arc::new(kept::Kept::new(home.join("kept"), settings.clone())), settings, view: Mutex::default(), recordings: home.join("recordings"), live: Mutex::default(), origins: home.join("origins.json"), scripts: home.join("scripts"), recovery: home.join("recovery"), own_sounds: home.join("sounds"), extensions: home.join("extensions"), models: home.join("models"), instruments: sources::folder(home), fetching: Mutex::default(), wished: Mutex::default(), downloads: home.join("downloads"), desks: Default::default(), sounds: Mutex::default(), broken: ready::prepare(&home.join("extensions")), copied: Mutex::default(), facts: Mutex::default(), drafts: Mutex::default(), together: Default::default(), measured: Mutex::default() });
         let weak = Arc::downgrade(&studio);
         std::thread::spawn(move || {
             let mut failed = Default::default();
@@ -221,6 +223,7 @@ impl Studio {
         self.workspace.close(id, discard)?;
         // Taken out first: ending the sound takes a moment and must not hold up others.
         for d in open { let _ = self.end_draft(d); }
+        self.together.forget(id);
         let old = lock(&self.live).remove(&id);
         drop(old);
         self.drop_copy(id);

@@ -19,7 +19,7 @@
 ## Why Kanade
 
 - **No knowledge of music software needed.** One track is one instrument. A new song shows the way, and Kanade suggests chords, checks your notes and says in plain words what is wrong with a mix.
-- **Made for assistants.** Over 50 [MCP tools](docs/assistants.md). Leave a comment on a few bars, and your assistant reads it, does the work and answers.
+- **Made for assistants.** Over 50 [MCP tools](docs/assistants.md). Ask for three ideas, see and hear each in your song, and choose. Leave a comment on a few bars, and your assistant reads it, does the work and answers.
 - **It hears for those who cannot.** Kanade measures tuning, balance, loudness and tone, so assistants and beginners know how something sounds.
 - **Ready for games and films.** Seamless loops, layers that fit to the sample, scenes, sections, and [descriptions for engines](docs/export.md).
 - **Sounds with nothing to buy.** Synths, pads, drums and effects are included, and real recorded instruments, from violin to harp, are a [free download](docs/sounds.md#real-instruments) that Kanade offers you. Open any of them in the [sound editor](docs/sound-editor.md), and change it with nodes and wires while it plays.

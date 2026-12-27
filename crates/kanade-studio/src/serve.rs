@@ -99,10 +99,11 @@ async fn meet(stream: Stream, studio: Arc<Studio>, agents: Arc<Agents>) {
     *lock(&agents.left) = Some(Instant::now());
 }
 
-/// Joins an agent on stdin and stdout to Kanade. `launch` starts one when a tool is used and none runs.
-pub fn bridge(channel: &str, launch: impl Fn() -> io::Result<()>) -> Result<()> {
+/// Joins an agent on stdin and stdout to Kanade. `launch` starts one when a tool is used and none runs. `patience` says for
+/// how many seconds the agent's program lets a tool wait for the user, when that is known.
+pub fn bridge(channel: &str, patience: Option<u32>, launch: impl Fn() -> io::Result<()>) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-    let done = runtime.block_on(relay(channel, launch, stdin(), stdout()));
+    let done = runtime.block_on(relay(channel, patience, launch, stdin(), stdout()));
     // Reading from stdin cannot be interrupted, so nothing waits for it.
     runtime.shutdown_background();
     done.map_err(|e| Error(format!("The connection to Kanade failed: {e}")))
@@ -176,7 +177,7 @@ fn failed(id: &Value, why: &str) -> String {
     json!({"jsonrpc": "2.0", "id": id, "result": {"content": [{"type": "text", "text": why}], "isError": true}}).to_string()
 }
 
-async fn relay(channel: &str, launch: impl Fn() -> io::Result<()>, input: impl AsyncRead + Unpin + Send + 'static, mut output: impl AsyncWrite + Unpin) -> io::Result<()> {
+async fn relay(channel: &str, patience: Option<u32>, launch: impl Fn() -> io::Result<()>, input: impl AsyncRead + Unpin + Send + 'static, mut output: impl AsyncWrite + Unpin) -> io::Result<()> {
     let (tell, mut said) = queue(64);
     tokio::spawn(hear(input, tell.clone(), Said::Agent, Some(Said::AgentLeft)));
     let (near, far) = duplex(1 << 16);
@@ -213,8 +214,12 @@ async fn relay(channel: &str, launch: impl Fn() -> io::Result<()>, input: impl A
                     }
                 }
             }
-            Said::Agent(line) => {
-                let v: Value = serde_json::from_str(&line).unwrap_or_default();
+            Said::Agent(mut line) => {
+                let mut v: Value = serde_json::from_str(&line).unwrap_or_default();
+                if let (Some(n), Some("wait_for_user")) = (patience, v["params"]["name"].as_str()) && let Some(a) = v["params"]["arguments"].as_object_mut() && a.get("seconds").is_none_or(Value::is_null) {
+                    a.insert("seconds".into(), n.into());
+                    line = v.to_string();
+                }
                 let method = v["method"].as_str().unwrap_or_default();
                 let call = method == "tools/call";
                 // Newer agents begin with "server/discover".
@@ -288,7 +293,7 @@ mod tests {
             let (input, output) = split(far);
             tokio::task::LocalSet::new().run_until(async move {
                 let channel = id.clone();
-                let work = tokio::task::spawn_local(async move { relay(&channel, launch, input, output).await });
+                let work = tokio::task::spawn_local(async move { relay(&channel, None, launch, input, output).await });
                 let (from, mut to) = split(near);
                 let mut from = BufReader::new(from).lines();
                 let mut n = 0;

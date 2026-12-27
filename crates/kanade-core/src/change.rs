@@ -17,6 +17,8 @@ pub enum Part {
     Rows,
     Layer(Id),
     Pattern(Id),
+    /// Some notes of a pattern: these go, and those come.
+    Notes { pattern: Id, gone: Vec<Note>, new: Vec<Note> },
     /// What is placed on a track.
     Clips(Id),
     Automation(Id),
@@ -62,7 +64,7 @@ fn many(n: usize, one: &str) -> String {
 }
 
 /// What notes were added and removed.
-fn notes(old: &[Note], new: &[Note]) -> (Vec<Note>, Vec<Note>) {
+pub fn notes(old: &[Note], new: &[Note]) -> (Vec<Note>, Vec<Note>) {
     let without = |a: &[Note], b: &[Note]| {
         let mut b = b.to_vec();
         a.iter().filter(|n| match b.iter().position(|x| x == *n) { Some(i) => { b.swap_remove(i); false } None => true }).copied().collect::<Vec<_>>()
@@ -189,6 +191,23 @@ pub fn differences(old: &Project, new: &Project) -> Vec<Change> {
     out
 }
 
+impl Part {
+    /// The same the other way round, for taking it back.
+    pub fn back(&self) -> Self {
+        match self {
+            Self::Notes { pattern, gone, new } => Self::Notes { pattern: *pattern, gone: new.clone(), new: gone.clone() },
+            x => x.clone(),
+        }
+    }
+}
+
+/// Those notes that a new one takes the place of: one at the same time, of the same or the nearest height.
+pub fn replaced(new: &Note, gone: &[Note]) -> Option<Note> {
+    let near = |n: &&Note| (n.pitch as i32 - new.pitch as i32).abs();
+    gone.iter().filter(|n| n.pitch == new.pitch && n.start < new.end() - 1e-6 && n.end() > new.start + 1e-6).min_by(|a, b| (a.start - new.start).abs().total_cmp(&(b.start - new.start).abs()))
+        .or_else(|| gone.iter().filter(|n| (n.start - new.start).abs() < 1e-6).min_by_key(near)).copied()
+}
+
 impl Project {
     /// Makes one part what it is in `new`, where it differs from `old`. Whatever else has changed here since stays.
     /// Parts it cannot do without come along, such as the track of new notes.
@@ -230,7 +249,8 @@ impl Project {
                     let q = self.pattern_mut(*id)?;
                     fields!(q, a, b; name length theme swell);
                     for n in minus { if let Some(i) = q.notes.iter().position(|x| *x == n) { q.notes.remove(i); } }
-                    q.notes.extend(plus);
+                    // Some may be here already, when parts of this were taken before.
+                    for n in plus { if !q.notes.contains(&n) { q.notes.push(n) } }
                     q.sort();
                 }
                 (_, Ok(_), false) => {
@@ -242,6 +262,12 @@ impl Project {
                 }
                 _ => {}
             },
+            Part::Notes { pattern, gone, new } => {
+                let q = self.pattern_mut(*pattern)?;
+                for n in gone { if let Some(i) = q.notes.iter().position(|x| x == n) { q.notes.remove(i); } }
+                for n in new { if !q.notes.contains(n) { q.notes.push(*n) } }
+                q.sort();
+            }
             Part::Clips(track) => {
                 let ids: Vec<Id> = old.clips.iter().chain(&new.clips).filter(|c| c.track == *track).map(|c| c.id).collect();
                 let same = |id: Id| old.clips.iter().find(|c| c.id == id) == new.clips.iter().find(|c| c.id == id);

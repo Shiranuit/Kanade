@@ -40,6 +40,16 @@ use std::time::Duration;
 use kanade_core::Result;
 use kanade_studio::{Studio, home, serve};
 
+/// Whether a window opens, and how long the assistant's program lets a tool wait. `None` for words it does not know.
+fn bridge(words: &[&str]) -> Option<(bool, Option<u32>)> {
+    match words {
+        [] => Some((true, None)),
+        ["--no-window", rest @ ..] => Some((false, bridge(rest)?.1)),
+        ["--wait", n, rest @ ..] => Some((bridge(rest)?.0, Some(n.parse().ok()?))),
+        _ => None,
+    }
+}
+
 fn main() -> ExitCode {
     // Without a console, what went wrong would be lost.
     let usual = std::panic::take_hook();
@@ -51,11 +61,10 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
     let done = match words[..] {
-        ["mcp"] => serve::bridge(&serve::channel(), || launch(&[])),
-        ["mcp", "--no-window"] => serve::bridge(&serve::channel(), || launch(&["serve"])),
+        ["mcp", ref more @ ..] if let Some((window, patience)) = bridge(more) => serve::bridge(&serve::channel(), patience, || launch(if window { &[] } else { &["serve"] })),
         ["serve"] => alone(),
         _ if words.iter().all(|w| w.to_lowercase().ends_with(".kanade")) => app::run(args.iter().map(PathBuf::from).collect()),
-        _ => kanade_core::fail("Usage: kanade [mcp [--no-window] | serve | song.kanade ...]"),
+        _ => kanade_core::fail("Usage: kanade [mcp [--no-window] [--wait seconds] | serve | song.kanade ...]"),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,

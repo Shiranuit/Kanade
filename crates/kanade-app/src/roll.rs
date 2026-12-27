@@ -269,6 +269,21 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
             label(&p, things.and_then(|l| l.get(&n.pitch).cloned()).unwrap_or_else(|| note_name(n.pitch, flats)), pos2(r.left() + 4.0, r.center().y), Align2::LEFT_CENTER, 8.6, true, Color32::from_black_alpha(180), r.width() - 6.0);
         }
     }
+    // What an assistant proposes: new notes are outlined, and what goes is struck out.
+    let idea = app.sketch(s);
+    if let Some(k) = &idea {
+        for (track, n) in &others_of(k, s, &q, channel) { if shape(n).intersects(area) { crate::versions::dashed(&p, shape(n), alpha(s.p.track(*track).or(k.song.track(*track)).map_or(GOOD, |c| col(c.color)), 110)) } }
+        if let Some((new, gone)) = k.notes.get(&q.id) {
+            for n in gone { crate::versions::struck(&p, shape(n)) }
+            for n in new {
+                let r = shape(n);
+                if !r.intersects(area) { continue }
+                p.rect_filled(r, 2.5, alpha(GOOD, 90));
+                crate::versions::dashed(&p, r, GOOD);
+                if row >= 13.0 && r.width() > 26.0 { label(&p, note_name(n.pitch, flats), pos2(r.left() + 4.0, r.center().y), Align2::LEFT_CENTER, 8.6, true, t.text, r.width() - 6.0); }
+            }
+        }
+    }
     // Where the pitch goes, for notes that slide or waver.
     let second = s.p.bpm() / 60.0;
     for n in q.notes.iter().filter(|n| !n.bend.none()) {
@@ -366,6 +381,7 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
             None => {}
         }
     }
+    if idea.as_ref().is_some_and(|k| proposed(app, ui, area, &q, k, &shape, s)) { return }
     let (down, up, other, m, at) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_released(), i.pointer.secondary_down(), i.modifiers, i.pointer.latest_pos()));
     let Some(at) = at else { return };
     if r.contains_pointer() && (down || ui.input(|i| i.pointer.secondary_pressed())) { app.focus = Focus::Roll }
@@ -449,6 +465,56 @@ pub fn show(app: &mut App, ui: &mut Ui, rect: Rect, s: &Shown) {
         && let Some(c) = s.p.clips.iter().find(|c| c.pattern() == Some(q.id)) {
             s.live.seek((c.start - c.offset + snap(ui, beat_at(at.x), scale, bar.min(1.0))).max(0.0));
         }
+}
+
+/// What other tracks would play while this pattern does, where that is new.
+fn others_of(k: &crate::versions::Sketch, s: &Shown, q: &Pattern, own: Id) -> Vec<(Id, Note)> {
+    let Some(c) = s.p.clips.iter().find(|c| c.pattern() == Some(q.id)) else { return vec![] };
+    let from = c.start - c.offset;
+    let mut l = vec![];
+    for (c, mark) in &k.clips {
+        if *mark != crate::versions::Mark::New || c.track == own || c.end() <= from || c.start >= from + q.length { continue }
+        let Some(p) = c.pattern().and_then(|x| k.song.pattern(x).ok()) else { continue };
+        let mut notes = vec![];
+        kanade_core::midi::place(&p.notes, p.length, c.start - from, c.length, c.offset, &mut notes);
+        l.extend(notes.into_iter().map(|n| (c.track, n)));
+    }
+    l
+}
+
+/// Lets the user take single notes of a proposal, or all of them here. Says whether the mouse is busy with that.
+fn proposed(app: &mut App, ui: &Ui, area: Rect, q: &Pattern, k: &crate::versions::Sketch, shape: &impl Fn(&Note) -> Rect, s: &Shown) -> bool {
+    let Some((new, gone)) = k.notes.get(&q.id) else { return false };
+    if !matches!(app.view(s).roll.drag, Drag::None) { return false }
+    let mut busy = false;
+    let end = k.only_gone(q.id);
+    let list = new.iter().map(|n| (true, *n)).chain(end.iter().map(|n| (false, *n)));
+    for (i, (comes, n)) in list.enumerate() {
+        let r = shape(&n).intersect(area);
+        if !r.is_positive() { continue }
+        let x = ui.interact(r, ui.scope_id().with(("proposed", i)), Sense::click()).on_hover_cursor(CursorIcon::PointingHand);
+        busy |= x.hovered() || x.is_pointer_button_down_on();
+        let one = |k: &crate::versions::Sketch| if comes { k.single(q.id, Some(n), None) } else { k.single(q.id, None, Some(n)) };
+        if x.clicked() { app.answer_part(s, k.id, true, one(k)); return true }
+        if x.secondary_clicked() { app.answer_part(s, k.id, false, one(k)); return true }
+        x.on_hover_text(format!("{} {}. Click to accept this note only, right-click to refuse it", k.by, if comes { "proposes this note" } else { "would take this note away" }));
+    }
+    // All of them at once.
+    let text = format!("{}+{} -{} notes", if k.name.is_empty() { String::new() } else { format!("{}:  ", k.name) }, new.len(), gone.len());
+    let w = ui.painter().layout_no_wrap(text.clone(), FontId::proportional(12.0 * 1.1), th().text).size().x.min(280.0) + 2.0;
+    let r = Rect::from_min_size(pos2(area.right() - w - 196.0, area.top() + 8.0), vec2(w + 186.0, 30.0));
+    if r.left() < area.left() { return busy }
+    let p = ui.painter().with_clip_rect(area);
+    shadow(&p, r, 7.0, 10, 2, 110);
+    plate(&p, r, 7.0, lift(th().raised, 12), th().raised, Some(mix(GOOD, th().bg, 0.4)));
+    let cover = ui.interact(r, ui.scope_id().with("proposed notes"), Sense::click());
+    label(&p, text, r.left_center() + vec2(10.0, 0.0), Align2::LEFT_CENTER, 12.0, false, th().text, w);
+    let all = || kanade_core::Part::Notes { pattern: q.id, gone: gone.clone(), new: new.clone() };
+    let yes = button(ui, Rect::from_min_size(pos2(r.right() - 168.0, r.top() + 4.0), vec2(82.0, 22.0)), "take notes", "Accept all", Kind::Accent, 11.5).on_hover_text("These notes go into the song. The rest of the proposal still waits");
+    let no = button(ui, Rect::from_min_size(pos2(r.right() - 82.0, r.top() + 4.0), vec2(76.0, 22.0)), "leave notes", "Refuse all", Kind::Plain, 11.5).on_hover_text("These notes go from the proposal. The rest of it still waits");
+    if yes.clicked() { app.answer_part(s, k.id, true, all()) }
+    if no.clicked() { app.answer_part(s, k.id, false, all()) }
+    busy || cover.contains_pointer()
 }
 
 /// Lets a key sound while it is held, one at a time.

@@ -56,7 +56,7 @@ fn an_agent_gets_through_a_whole_song() {
     let list = tools["result"]["tools"].as_array().unwrap();
     for t in list {
         assert_eq!(t["inputSchema"]["type"], "object", "{t}");
-        let free = ["songs_list", "song_create", "song_open", "plugins_list", "sounds_find", "settings", "collection", "collection_change", "collection_export", "check", "jobs", "script", "sound_try", "patch_look", "sound_keep", "extensions", "models", "instruments"].contains(&t["name"].as_str().unwrap());
+        let free = ["songs_list", "user_focus", "song_create", "song_open", "plugins_list", "sounds_find", "settings", "collection", "collection_change", "collection_export", "check", "jobs", "script", "sound_try", "patch_look", "sound_keep", "extensions", "models", "instruments"].contains(&t["name"].as_str().unwrap());
         assert!(free || t["inputSchema"]["required"].as_array().unwrap().contains(&json!("song")), "{} names its song", t["name"]);
     }
     println!("{} tools, {} characters", list.len(), tools["result"].to_string().len());

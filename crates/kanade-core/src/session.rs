@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crate::{Project, Result};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Author {
     User,
     /// An agent, by the name it gave when it connected.
